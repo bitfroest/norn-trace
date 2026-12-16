@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.1] - 2026-12-16
+
+### Added
+- Built-in ETW value map table (`crates/norn-core/data/etw-maps.tsv`):
+  value maps and bit maps of the providers norn-trace decodes with built-in
+  templates plus Windows Update, USO, Autopilot/Provisioning,
+  DeviceManagement-Enterprise-Diagnostics, CSP/ConfigManager and AAD, and the
+  map name of each event field. Generated with TDH on GitHub Windows runners
+  (`examples/etw_map_dump.rs`, workflow `etw-maps.yml`,
+  `tools/merge_etw_maps.py`). Linux and macOS now resolve these maps too, and
+  fields of template-decoded events get their value names.
+  `NORN_TRACE_NO_BUNDLED_MAPS=1` switches the table off.
+- Map resolution order: embedded in the trace > installed on this Windows
+  machine (TDH) > built-in table.
+
+### Fixed
+- Value maps are resolved per bundle/analysis (cache in the bundle's schema
+  pool). Before, the per-process live cache could hand a map embedded in one
+  bundle to another bundle analysed later in the same window.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
@@ -30,7 +50,7 @@
 ### Known gaps
 - No bundled value-map table: no public manifest dump with value maps under a
   usable license was found (see THIRD_PARTY_NOTICES). Off Windows, fields of
-  events decoded with a built-in template stay numeric.
+  events decoded with a built-in template stay numeric (closed in 0.3.1).
 - WPP events and compressed ETL buffers: unchanged (gap).
 
 ## [0.2.0] - 2026-12-16

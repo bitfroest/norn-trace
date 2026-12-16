@@ -75,8 +75,17 @@ was copied from any of the projects below.
   the TDH functions `TdhGetManifestEventInformation` and
   `TdhGetEventMapInformation` follow the public Windows SDK documentation
   (tdh.h on learn.microsoft.com). Maps are read at run time from the trace or
-  from the manifests installed on the user's Windows machine; norn-trace ships
-  no map table.
+  from the manifests installed on the user's Windows machine.
+* crates/norn-core/data/etw-maps.tsv (built-in value map table) is generated
+  by crates/norn-core/examples/etw_map_dump.rs with the public TDH API
+  (TdhEnumerateProviders, TdhEnumerateManifestProviderEvents,
+  TdhGetManifestEventInformation, TdhGetEventMapInformation) from the
+  provider manifests that are installed on stock GitHub-hosted Windows
+  runners (workflow .github/workflows/etw-maps.yml; the Windows builds are
+  listed in the file). The manifest data is Microsoft's (Copyright (c)
+  Microsoft Corporation); only facts are taken: provider GUID and name,
+  event id, version, field name, map name, values and value names. No trace
+  or customer data is involved.
 * Projects checked and NOT used: dissect.etl (AGPL-3.0), etw-reader and
   ferrisetw (need the Windows API), win-etl-rs (not published).
   For value maps also checked and not used: repnz/etw-providers-docs and
