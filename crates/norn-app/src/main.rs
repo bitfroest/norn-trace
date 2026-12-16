@@ -105,7 +105,7 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
     if s.analysis.is_none() {
         s.masked = true;
     }
-    // the previous analysis (and its temporary work directory) is dropped here
+    // the previous analysis (its in-memory contents and spill folder) is dropped here
     s.analysis = Some(a);
     s.filter_key.clear();
     s.filtered.clear();
