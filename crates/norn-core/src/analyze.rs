@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub inputs: Vec<PathBuf>,
     pub rules_dir: Option<PathBuf>,
@@ -27,6 +27,26 @@ pub struct Options {
     /// all lines of IME/PSADT sources, key lines of MSI logs and only
     /// warnings/errors of everything else.
     pub full_text: bool,
+    /// Unpack into this (new or empty) folder and keep it; otherwise a temporary
+    /// work directory is used and removed with the analysis.
+    pub keep_extracted: Option<PathBuf>,
+    /// Write the unpacked package to a work directory at all.
+    pub extract: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            inputs: Vec::new(),
+            rules_dir: None,
+            tz: None,
+            last_run: false,
+            etl: true,
+            full_text: false,
+            keep_extracted: None,
+            extract: true,
+        }
+    }
 }
 
 /// A rule hit (before rendering).
@@ -69,6 +89,12 @@ pub struct Analysis {
     pub duration_ms: u128,
     pub last_run_from: Option<DateTime<Utc>>,
     pub archives: Vec<(String, String, usize)>,
+    /// Every file of the unpacked package.
+    pub tree: Vec<input::TreeEntry>,
+    /// Work directory with the unpacked package (removed on drop unless kept).
+    pub workdir: Option<input::WorkDir>,
+    /// Schemas embedded in the ETL files (for decoding single files later).
+    pub etl_pool: crate::etw::SchemaPool,
 }
 
 impl Analysis {
@@ -110,9 +136,25 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let started = Instant::now();
     let mut t = Instant::now();
     let rules = rules::load(opts.rules_dir.as_deref())?;
-    let bundle = input::collect(&opts.inputs, opts.etl)?;
+    let workdir = match (&opts.keep_extracted, opts.extract) {
+        (Some(p), _) => Some(input::WorkDir::keep_at(p)?),
+        (None, true) => Some(input::WorkDir::temp()?),
+        (None, false) => None,
+    };
+    let mut bundle = input::collect_into(&opts.inputs, opts.etl, workdir)?;
+    let workdir = bundle.workdir.take();
+    let tree = std::mem::take(&mut bundle.tree);
     phase("collect", &mut t);
     let mut gaps = bundle.gaps.clone();
+    if let Some(w) = &workdir {
+        if let Some(e) = &w.first_error {
+            gaps.push(Gap {
+                what: format!("{} Dateien beim Entpacken ins Arbeitsverzeichnis", w.errors),
+                why: format!("nicht schreibbar (z. B. {e})"),
+                impact: "diese Dateien fehlen in der Explorer-Ansicht; die Auswertung selbst ist nicht betroffen".into(),
+            });
+        }
+    }
     let mut sources = Vec::new();
     let mut all: Vec<Event> = Vec::new();
     let mut jumps = Vec::new();
@@ -123,20 +165,40 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut dsreg_state: Option<dsreg::DsregState> = None;
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
+    let mut etl_agg = EtlAggregate::default();
 
-    let parsed = parse_all(&bundle.files, opts.etl, opts.full_text);
+    // Schemas embedded in merged traces apply to every ETL file of the bundle.
+    let mut pool = crate::etw::SchemaPool::default();
+    if opts.etl {
+        for f in bundle.files.iter().filter(|f| f.kind == FileKind::Etl) {
+            pool.collect(&f.data);
+        }
+    }
+    phase("etl-schemas", &mut t);
+    let ctx = parse::Ctx {
+        etl: opts.etl,
+        full: opts.full_text,
+        pool: &pool,
+    };
+    let parsed = parse_all(&bundle.files, &ctx);
     for (f, p) in bundle.files.iter().zip(parsed) {
         if f.kind == FileKind::Etl {
             etl_count += 1;
+            if let Some(st) = &p.etl {
+                etl_agg.add(&f.path, st);
+            }
             if let Some(e) = &p.error {
-                etl_note = e.clone();
-                sources.push(SourceInfo {
-                    file: f.path.clone(),
-                    kind: "etl".into(),
-                    events: 0,
-                    note: format!("{} KB, nicht dekodiert", f.size / 1024),
-                });
-                continue;
+                if !opts.etl {
+                    etl_note = e.clone();
+                    sources.push(SourceInfo {
+                        file: f.path.clone(),
+                        kind: "etl".into(),
+                        events: 0,
+                        note: format!("{} KB, nicht dekodiert", f.size / 1024),
+                        status: Some("nicht dekodiert".into()),
+                    });
+                    continue;
+                }
             }
         }
         if let Some(err) = &p.error {
@@ -169,6 +231,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             kind: p.kind.clone(),
             events: p.events.len(),
             note: p.note.clone(),
+            status: p.status.clone(),
         });
         all.extend(p.events);
     }
@@ -181,6 +244,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             impact: "Windows-Update-/ETW-Ablauf fehlt in der Zeitachse".into(),
         });
     }
+    gaps.extend(etl_agg.gaps());
     for (what, code) in &bundle.no_results {
         let expl = codes::db().explain(*code);
         let why = match expl.first() {
@@ -357,7 +421,132 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         duration_ms: started.elapsed().as_millis(),
         last_run_from,
         archives: bundle.archives,
+        tree,
+        workdir,
+        etl_pool: pool,
     })
+}
+
+/// Events, files, first and last time of one undecoded provider.
+type UndecodedStat = (usize, usize, Option<i64>, Option<i64>);
+
+/// ETL statistics over all files, for the gap list.
+#[derive(Default)]
+struct EtlAggregate {
+    /// (provider, kind) -> (events, files, first, last)
+    undecoded: BTreeMap<(String, &'static str), UndecodedStat>,
+    raw: BTreeMap<String, usize>,
+    raw_files: usize,
+    compressed: Vec<String>,
+    /// kind -> files with undecodable events of that kind
+    undecoded_files: BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+}
+
+impl EtlAggregate {
+    fn add(&mut self, file: &str, st: &crate::etw::FileStats) {
+        use crate::etw::Kind;
+        let wpp = st.count(Kind::Wpp);
+        let classic = st.count(Kind::Classic);
+        for (prov, n) in &st.undecoded_providers {
+            let kind = if wpp >= classic { "WPP" } else { "MOF" };
+            self.undecoded_files
+                .entry(kind)
+                .or_default()
+                .insert(file.to_string());
+            let e = self
+                .undecoded
+                .entry((prov.clone(), kind))
+                .or_insert((0, 0, None, None));
+            e.0 += n;
+            e.1 += 1;
+            e.2 = match (e.2, st.first) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            e.3 = match (e.3, st.last) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        if st.count(Kind::ManifestRaw) > 0 {
+            self.raw_files += 1;
+            *self
+                .raw
+                .entry(file.rsplit('/').next().unwrap_or(file).to_string())
+                .or_default() += st.count(Kind::ManifestRaw);
+        }
+        if st.compressed_buffers > 0 {
+            self.compressed.push(file.to_string());
+        }
+    }
+
+    fn gaps(&self) -> Vec<Gap> {
+        let mut out = Vec::new();
+        let fmt = |t: Option<i64>| {
+            t.and_then(crate::etw::filetime_utc)
+                .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_else(|| "?".into())
+        };
+        // one gap per kind; the providers with the most events are named
+        const NAMED: usize = 10;
+        for kind in ["WPP", "MOF"] {
+            let mut provs: Vec<(&String, &UndecodedStat)> = self
+                .undecoded
+                .iter()
+                .filter(|((_, k), _)| *k == kind)
+                .map(|((p, _), v)| (p, v))
+                .collect();
+            if provs.is_empty() {
+                continue;
+            }
+            provs.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(b.0)));
+            let total: usize = provs.iter().map(|p| p.1 .0).sum();
+            let first = provs.iter().filter_map(|p| p.1 .2).min();
+            let last = provs.iter().filter_map(|p| p.1 .3).max();
+            let files = self.undecoded_files.get(kind).map_or(0, |f| f.len());
+            let mut list: Vec<String> = provs
+                .iter()
+                .take(NAMED)
+                .map(|(p, (n, f, a, b))| {
+                    format!("{p}: {n} in {f} Datei(en), {} bis {}", fmt(*a), fmt(*b))
+                })
+                .collect();
+            if provs.len() > NAMED {
+                list.push(format!("und {} weitere Provider", provs.len() - NAMED));
+            }
+            out.push(Gap {
+                what: format!(
+                    "{total} {kind}-Ereignisse von {} Provider(n) in {files} ETL-Datei(en), {} bis {} — {}",
+                    provs.len(),
+                    fmt(first),
+                    fmt(last),
+                    list.join("; ")
+                ),
+                why: if kind == "WPP" {
+                    "WPP-Ereignisse brauchen die TMF-/PDB-Formatdateien des Herstellers; ohne sie ist nur Provider, Zeit und Anzahl bekannt".into()
+                } else {
+                    "klassische MOF-Ereignisse ohne Klassenbeschreibung; Inhalt nicht dekodierbar".into()
+                },
+                impact: "Inhalt dieser Ereignisse fehlt in Zeitachse und Regeln".into(),
+            });
+        }
+        if !self.raw.is_empty() {
+            let total: usize = self.raw.values().sum();
+            out.push(Gap {
+                what: format!("{total} Manifest-Ereignisse ohne Schema in {} ETL-Datei(en)", self.raw_files),
+                why: "für diese Provider/Event-IDs ist weder im Paket noch in den eingebauten Vorlagen ein Schema vorhanden".into(),
+                impact: "nur Provider, Event-ID, Level und Rohfelder (Zeichenketten/Zahlen geschätzt) verfügbar".into(),
+            });
+        }
+        for f in &self.compressed {
+            out.push(Gap {
+                what: f.clone(),
+                why: "ETL mit komprimierten Puffern (Compressed Mode) wird nicht dekodiert".into(),
+                impact: "Ereignisse dieser Puffer fehlen".into(),
+            });
+        }
+        out
+    }
 }
 
 fn agent_start_re() -> &'static Regex {
@@ -427,7 +616,7 @@ fn registry_facts(
 }
 
 /// Parse all files on a small worker pool; results keep input order.
-fn parse_all(files: &[crate::input::BundleFile], etl: bool, full: bool) -> Vec<parse::Parsed> {
+fn parse_all(files: &[crate::input::BundleFile], ctx: &parse::Ctx) -> Vec<parse::Parsed> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     let workers = std::thread::available_parallelism()
@@ -445,7 +634,7 @@ fn parse_all(files: &[crate::input::BundleFile], etl: bool, full: bool) -> Vec<p
                 if i >= files.len() {
                     break;
                 }
-                let p = parse::parse_file(&files[i], etl, full);
+                let p = parse::parse_file(&files[i], ctx);
                 out.lock().expect("parse results")[i] = Some(p);
             });
         }

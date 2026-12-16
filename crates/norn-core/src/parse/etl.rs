@@ -1,15 +1,198 @@
-//! ETL (ETW binary traces). Decoded only on Windows, with the built-in `tracerpt.exe`
-//! (opt-in via `--etl`). Experimental: the CSV layout of tracerpt is parsed generically.
+//! ETL (ETW binary traces): native decoding with [`crate::etw`] on every
+//! platform. On Windows, `tracerpt.exe` stays available as fallback for files
+//! the native reader cannot frame.
 
+use crate::etw::{self, EtwEvent, FileStats, Kind, SchemaPool};
 use crate::model::{Event, Level, TzBasis};
+use regex::Regex;
+use std::sync::OnceLock;
 
-/// Decode an ETL file. Returns events or a reason why it was not possible.
-pub fn decode(data: &[u8], source: &str, file: &str) -> Result<Vec<Event>, String> {
-    imp::decode(data, source, file)
+/// Result of decoding one ETL file.
+pub struct EtlResult {
+    pub events: Vec<Event>,
+    pub stats: FileStats,
+    /// Events not taken over by the keep filter.
+    pub filtered: usize,
+    /// "nativ" or "tracerpt"
+    pub method: &'static str,
 }
 
-pub fn platform_supported() -> bool {
-    cfg!(windows)
+/// Fields that carry no information for the analysis.
+fn noise_field(name: &str) -> bool {
+    name.starts_with("PartA_") || name.starts_with("__TlgCV__") || name == "wilActivity"
+}
+
+/// Render one decoded ETW event as a normalized event.
+pub fn to_event(e: &EtwEvent, source: &str, file: &str) -> Event {
+    let mut msg = String::with_capacity(160);
+    if e.kind == Kind::ManifestRaw
+        || e.kind == Kind::ManifestEmbedded
+        || e.kind == Kind::ManifestTemplate
+        || e.id != 0
+    {
+        msg.push_str(&format!("[EventID {}] ", e.id));
+    } else {
+        msg.push_str("[ETW] ");
+    }
+    msg.push_str(&e.provider_label());
+    if !e.event_name.is_empty() {
+        msg.push_str(" · ");
+        msg.push_str(&e.event_name);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(m) = &e.message {
+        if !m.is_empty() {
+            parts.push(m.clone());
+        }
+    }
+    let fields: Vec<String> = e
+        .fields
+        .iter()
+        .filter(|(k, v)| !v.is_empty() && !noise_field(k))
+        .take(40)
+        .map(|(k, v)| format!("{k}={}", hex_codes(v)))
+        .collect();
+    if !fields.is_empty() {
+        parts.push(fields.join("; "));
+    }
+    if !parts.is_empty() {
+        msg.push_str(": ");
+        msg.push_str(&parts.join(" | "));
+    }
+    match e.kind {
+        Kind::ManifestRaw => msg.push_str(" (ohne Schema, Rohfelder)"),
+        Kind::Wpp => msg.push_str(" (WPP, ohne TMF nicht dekodierbar)"),
+        Kind::Classic => msg.push_str(" (klassisches MOF-Ereignis, nicht dekodierbar)"),
+        _ if !e.complete => msg.push_str(" (Nutzdaten nur teilweise dekodiert)"),
+        _ => {}
+    }
+    let mut ev = Event::new(source, file, e.ordinal, msg);
+    if let Some(t) = e.filetime.and_then(etw::filetime_utc) {
+        ev.utc = Some(t);
+        ev.local = Some(t.naive_utc());
+        ev.offset_min = Some(0);
+        ev.tz = TzBasis::Explicit;
+    }
+    ev.component = e.provider_label();
+    ev.thread = if e.event_name.is_empty() {
+        e.id.to_string()
+    } else {
+        e.event_name.clone()
+    };
+    ev.level = match e.level {
+        1 | 2 => Level::Error,
+        3 => Level::Warning,
+        _ => Level::Info,
+    };
+    ev
+}
+
+/// Windows Update writes codes as "[80070005]"; render them as "[0x80070005]"
+/// so that rules and the code database see the usual form.
+fn hex_codes(v: &str) -> std::borrow::Cow<'_, str> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    if !v.contains('[') {
+        return std::borrow::Cow::Borrowed(v);
+    }
+    let re = R.get_or_init(|| Regex::new(r"\[([8C][0-9A-Fa-f]{7})\]").unwrap());
+    re.replace_all(v, "[0x$1]")
+}
+
+/// Milestones by event name (provider · event).
+fn re_keep_head() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(fail|error|exception|abort|timeout|denied|rollback|reboot|restart|",
+            r"installresult|downloadresult|scanresult|commit|enroll|autopilot|\besp\b|ztd|oobe)"
+        ))
+        .unwrap()
+    })
+}
+
+/// Milestones and problems by message text.
+fn re_keep_text() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(\*failed\*|\bfatal\b|\bfail(ed|ure|s)?\b|\berror\b|exception|timed? ?out|",
+            r"access (is )?denied|rollback|reboot (is )?required|restart (is )?required|",
+            r"install(ation)? (started|succeeded|successful|failed|complete)|exit code = |title = )"
+        ))
+        .unwrap()
+    })
+}
+
+fn re_bad_hr() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\b0x[8C][0-9A-F]{7}\b").unwrap())
+}
+
+/// Default keep filter (without `--full`): warnings/errors, failing status codes,
+/// milestone events (install result, reboot, enrollment, Autopilot, ...) and
+/// messages that report a failure.
+pub fn keep(e: &EtwEvent, ev: &Event) -> bool {
+    if matches!(e.kind, Kind::Wpp | Kind::Classic) {
+        return false;
+    }
+    if ev.level >= Level::Warning {
+        return true;
+    }
+    let (head, body) = ev.message.split_once(": ").unwrap_or((&ev.message, ""));
+    re_keep_head().is_match(head) || re_bad_hr().is_match(body) || re_keep_text().is_match(body)
+}
+
+/// Decode an ETL file natively (all platforms); tracerpt fallback on Windows.
+pub fn decode(
+    data: &[u8],
+    pool: &SchemaPool,
+    source: &str,
+    file: &str,
+    full: bool,
+    cap: usize,
+) -> Result<EtlResult, String> {
+    let mut events = Vec::new();
+    let mut filtered = 0usize;
+    let res = etw::decode_file(data, Some(pool), |e| {
+        if matches!(e.kind, Kind::Wpp | Kind::Classic) {
+            return;
+        }
+        let ev = to_event(&e, source, file);
+        if (full && events.len() < cap) || (!full && keep(&e, &ev)) {
+            events.push(ev);
+        } else {
+            filtered += 1;
+        }
+    });
+    match res {
+        Ok(stats) => Ok(EtlResult {
+            events,
+            stats,
+            filtered,
+            method: "nativ",
+        }),
+        Err(native) => match imp::decode(data, source, file) {
+            Ok(events) => Ok(EtlResult {
+                events,
+                stats: FileStats::default(),
+                filtered: 0,
+                method: "tracerpt",
+            }),
+            Err(fallback) => Err(format!("ETL nicht lesbar: {native} ({fallback})")),
+        },
+    }
+}
+
+/// Decode every event of an ETL file (for the file reader of the window).
+pub fn decode_all(
+    data: &[u8],
+    pool: Option<&SchemaPool>,
+    source: &str,
+    file: &str,
+) -> Result<(Vec<Event>, FileStats), String> {
+    let mut events = Vec::new();
+    let stats = etw::decode_file(data, pool, |e| events.push(to_event(&e, source, file)))?;
+    Ok((events, stats))
 }
 
 /// Parse tracerpt CSV output (exported for tests).
@@ -154,7 +337,7 @@ mod imp {
 mod imp {
     use super::*;
     pub fn decode(_data: &[u8], _source: &str, _file: &str) -> Result<Vec<Event>, String> {
-        Err("ETL wird nur unter Windows (tracerpt.exe) dekodiert".into())
+        Err("kein tracerpt-Fallback ausserhalb von Windows".into())
     }
 }
 

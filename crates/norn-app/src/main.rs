@@ -7,7 +7,7 @@
 
 use norn_core::analyze::{self, Analysis};
 use norn_core::model::Level;
-use norn_core::{codes, render, report, update};
+use norn_core::{codes, explore, render, report, update};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -27,6 +27,8 @@ struct Session {
     filter_key: String,
     filtered: Vec<usize>,
     update: Option<update::Available>,
+    /// File currently shown in the explorer.
+    view: Option<explore::FileView>,
 }
 
 struct AppState {
@@ -81,6 +83,9 @@ struct OpenArgs {
     paths: Vec<String>,
     #[serde(default)]
     last_run: bool,
+    /// Keep every log line (max. 300000 per file) and every ETL event.
+    #[serde(default)]
+    full: bool,
 }
 
 /// Analyse the given paths and return the report (masked per current setting).
@@ -88,11 +93,9 @@ struct OpenArgs {
 async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json::Value, String> {
     let opts = analyze::Options {
         inputs: args.paths.iter().map(PathBuf::from).collect(),
-        rules_dir: None,
-        tz: None,
         last_run: args.last_run,
-        etl: cfg!(windows),
-        full_text: false,
+        full_text: args.full,
+        ..Default::default()
     };
     let a = tauri::async_runtime::spawn_blocking(move || analyze::run(&opts))
         .await
@@ -102,10 +105,96 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
     if s.analysis.is_none() {
         s.masked = true;
     }
+    // the previous analysis (and its temporary work directory) is dropped here
     s.analysis = Some(a);
     s.filter_key.clear();
     s.filtered.clear();
+    s.view = None;
     report_json(&s)
+}
+
+#[tauri::command]
+fn explorer_tree(state: State<'_, AppState>) -> Result<Vec<explore::TreeItem>, String> {
+    let s = lock(&state);
+    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+    Ok(explore::tree(a, s.masked))
+}
+
+/// Open a file of the package in the reader; rows come page by page.
+#[tauri::command]
+async fn explorer_open(app: tauri::AppHandle, id: usize) -> Result<explore::FileView, String> {
+    let app2 = app.clone();
+    let view = tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        let s = lock(&state);
+        let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+        explore::open(a, id, s.masked)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let state = app.state::<AppState>();
+    let mut s = lock(&state);
+    let mut view = view;
+    let rows = std::mem::take(&mut view.rows);
+    let meta = view.clone();
+    view.rows = rows;
+    s.view = Some(view);
+    Ok(meta)
+}
+
+#[tauri::command]
+fn explorer_rows(
+    state: State<'_, AppState>,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<explore::Row>, String> {
+    let s = lock(&state);
+    let v = s.view.as_ref().ok_or("keine Datei geöffnet")?;
+    Ok(v.rows
+        .iter()
+        .skip(offset)
+        .take(limit.min(MAX_PAGE))
+        .cloned()
+        .collect())
+}
+
+#[tauri::command]
+fn explorer_search(state: State<'_, AppState>, text: String) -> Vec<usize> {
+    let s = lock(&state);
+    s.view
+        .as_ref()
+        .map(|v| explore::search(v, &text))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn explorer_detail(state: State<'_, AppState>, pos: usize) -> Result<explore::RowDetail, String> {
+    let s = lock(&state);
+    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+    let v = s.view.as_ref().ok_or("keine Datei geöffnet")?;
+    explore::row_detail(a, v, pos, s.masked).ok_or_else(|| "Zeile nicht gefunden".into())
+}
+
+#[derive(Serialize)]
+struct Located {
+    id: usize,
+    line: usize,
+}
+
+/// Explorer file and line of an event (jump from a finding or the log view).
+#[tauri::command]
+fn explorer_locate(state: State<'_, AppState>, idx: usize) -> Option<Located> {
+    let s = lock(&state);
+    let a = s.analysis.as_ref()?;
+    explore::locate_event(a, idx).map(|(id, line)| Located { id, line })
+}
+
+/// Row position of a line in the open file (nearest at or after it).
+#[tauri::command]
+fn explorer_pos(state: State<'_, AppState>, line: usize) -> Option<usize> {
+    let s = lock(&state);
+    let v = s.view.as_ref()?;
+    v.rows.iter().position(|r| r.line >= line)
 }
 
 fn report_json(s: &Session) -> Result<serde_json::Value, String> {
@@ -118,6 +207,7 @@ fn report_json(s: &Session) -> Result<serde_json::Value, String> {
 fn set_mask(state: State<'_, AppState>, masked: bool) -> Result<serde_json::Value, String> {
     let mut s = lock(&state);
     s.masked = masked;
+    s.view = None;
     report_json(&s)
 }
 
@@ -426,7 +516,7 @@ fn main() {
     let startup = std::env::args()
         .skip(1)
         .find(|a| !a.starts_with('-') && std::path::Path::new(a).exists());
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             session: Mutex::new(Session {
@@ -448,10 +538,26 @@ fn main() {
             export,
             check_update,
             apply_update,
-            open_url
+            open_url,
+            explorer_tree,
+            explorer_open,
+            explorer_rows,
+            explorer_search,
+            explorer_detail,
+            explorer_locate,
+            explorer_pos
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("norn-trace window failed to start");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            // Drop the analysis: removes its temporary work directory.
+            let state = handle.state::<AppState>();
+            let mut s = lock(&state);
+            s.view = None;
+            s.analysis = None;
+        }
+    });
 }
 
 #[cfg(test)]

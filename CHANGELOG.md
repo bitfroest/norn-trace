@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- Native ETL reader in `norn-core` (no Windows API, all platforms): buffers,
+  logfile header, QPC / system-time / CPU-cycle clocks converted to UTC,
+  provider GUID, event ID, level, opcode, task, keyword, PID/TID.
+- Payload decoding: TraceLogging completely (self-describing metadata);
+  manifest events via schemas embedded in merged traces (pooled across all
+  files of a package) or via templates generated from public manifest data
+  (`tools/gen_etw_templates.py`); otherwise provider, ID, level and raw fields.
+  WPP events are counted and reported as a gap (provider, time range, count).
+- ETL events go into timeline, log view and rules; "Quellen & Lücken" shows
+  per ETL file: dekodiert / teilweise / WPP-Lücke / leer.
+- 9 ETL rules: WU install/scan/download failures, failed WU calls, USO errors,
+  Autopilot errors, MDM errors, failed CSP commands, events lost while tracing.
+- End-to-end pipeline: every archive level is unpacked into a private temporary
+  working folder that is removed after the run; `--keep-extracted DIR` keeps it.
+- Window: new main view "Explorer" (folder tree incl. resolved archives with
+  finding badges and gap markers, virtual-scrolling reader with highlighted
+  finding rows, jump bar and search, detail pane with finding, rule and code
+  explanation); evidence links of findings open the Explorer at the line.
+- Window option "Alle Zeilen" (same as `--full`).
+
+### Changed
+- ETL decoding is on by default; `--no-etl` turns it off. `tracerpt.exe` is
+  only a fallback on Windows. `--etl` is accepted and does nothing.
+- GitHub Actions bumped to Node-24 versions (checkout v7, upload-artifact v7,
+  download-artifact v8).
+
+### Known gaps
+- WPP events cannot be decoded (need private TMF/PDB); reported as gap.
+- Compressed ETL buffers are not supported (reported as gap).
+- Value maps of embedded schemas are not resolved (numbers shown).
+- Manifest events of providers without public manifest data show raw fields.
+- A temporary working folder left behind by a crash is not cleaned up later.
+
 ## [0.1.0] - 2026-12-16
 
 First release.
@@ -28,13 +64,13 @@ First release.
 
 ### Known gaps
 - ETL files are decoded only on Windows with `--etl` via `tracerpt.exe`
-  (experimental); elsewhere they are reported as a gap.
+  (experimental); elsewhere they are reported as a gap. (Fixed in 0.2.0.)
 - Quantum-compressed CABs are not supported (reported as a gap).
 - No unit test with a synthetic `.evtx` file yet; the evtx path is exercised
   only by real diagnostics packages.
 - Self-update verifies the SHA-256 checksum but there is no code signature.
 - The log viewer shows the lines kept by the analysis (all IME/PSADT lines,
   MSI key lines, warnings/errors of other sources); `--full` exists in the CLI
-  but not yet as a window option.
+  but not yet as a window option. (Fixed in 0.2.0.)
 - Time-zone inference needs at least one log with an explicit offset; without
   one, times are shown as UTC and flagged.

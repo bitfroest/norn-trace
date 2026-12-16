@@ -1,5 +1,7 @@
 //! Input collection: folders, single files, Intune "Collect diagnostics" ZIPs,
-//! nested ZIP/CAB archives. Produces an in-memory bundle of relevant files plus gaps.
+//! nested ZIP/CAB archives. Produces an in-memory bundle of relevant files plus gaps,
+//! and (optionally) writes every unpacked member into a work directory so that the
+//! window can show the real folder structure of the package.
 
 use crate::model::Gap;
 use crate::text::decode_name;
@@ -30,6 +32,190 @@ pub struct BundleFile {
     pub data: Vec<u8>,
 }
 
+/// One file of the unpacked package (relevant or not).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TreeEntry {
+    /// Path inside the bundle, archive levels separated by '/'.
+    pub path: String,
+    pub size: u64,
+    /// log | evtx | etl | reg | results.xml | other
+    pub kind: &'static str,
+    /// Where the file lies on disk (work directory or original input), if available.
+    #[serde(skip)]
+    pub disk: Option<std::path::PathBuf>,
+}
+
+pub fn kind_label(k: Option<FileKind>) -> &'static str {
+    match k {
+        Some(FileKind::Log) => "log",
+        Some(FileKind::Evtx) => "evtx",
+        Some(FileKind::Etl) => "etl",
+        Some(FileKind::Reg) => "reg",
+        Some(FileKind::ResultsXml) => "results.xml",
+        None => "other",
+    }
+}
+
+/// Work directory for unpacked members. A temporary one is removed when the
+/// value is dropped (only this directory, which norn-trace created itself);
+/// one given with `--keep-extracted` is kept.
+#[derive(Debug)]
+pub struct WorkDir {
+    pub path: std::path::PathBuf,
+    pub keep: bool,
+    used: std::collections::HashSet<std::path::PathBuf>,
+    pub errors: usize,
+    pub first_error: Option<String>,
+    pub bytes: u64,
+}
+
+impl WorkDir {
+    /// Fresh temporary directory below the system temp folder.
+    pub fn temp() -> Result<WorkDir, String> {
+        let base = std::env::temp_dir();
+        for n in 0..100u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let p = base.join(format!(
+                "norn-trace-{}-{:08x}{}",
+                std::process::id(),
+                nanos,
+                n
+            ));
+            // create_dir fails if it exists: the directory is always our own
+            if std::fs::create_dir(&p).is_ok() {
+                return Ok(WorkDir::new(p, false));
+            }
+        }
+        Err("kein temporäres Arbeitsverzeichnis anlegbar".into())
+    }
+
+    /// Directory given by the user: must be new or empty; never removed.
+    pub fn keep_at(p: &Path) -> Result<WorkDir, String> {
+        if p.exists() {
+            let empty = std::fs::read_dir(p)
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .next()
+                .is_none();
+            if !empty {
+                return Err(format!(
+                    "--keep-extracted: Ordner {} ist nicht leer",
+                    p.display()
+                ));
+            }
+        } else {
+            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        Ok(WorkDir::new(p.to_path_buf(), true))
+    }
+
+    fn new(path: std::path::PathBuf, keep: bool) -> WorkDir {
+        WorkDir {
+            path,
+            keep,
+            used: Default::default(),
+            errors: 0,
+            first_error: None,
+            bytes: 0,
+        }
+    }
+
+    /// Disk path for a bundle path (components made safe for every OS).
+    fn target(&mut self, logical: &str) -> std::path::PathBuf {
+        let mut p = self.path.clone();
+        for c in logical.split('/').filter(|c| !c.is_empty()) {
+            p.push(safe_component(c));
+        }
+        let mut cand = p.clone();
+        let mut n = 2;
+        while self.used.contains(&cand) {
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            cand = p.with_file_name(format!("{name}~{n}"));
+            n += 1;
+        }
+        self.used.insert(cand.clone());
+        cand
+    }
+
+    /// Write one member; returns its disk path.
+    fn write(&mut self, logical: &str, data: &[u8]) -> Option<std::path::PathBuf> {
+        let t = self.target(logical);
+        let res = t
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|_| std::fs::write(&t, data));
+        match res {
+            Ok(()) => {
+                self.bytes += data.len() as u64;
+                Some(t)
+            }
+            Err(e) => {
+                self.errors += 1;
+                if self.first_error.is_none() {
+                    self.first_error = Some(format!("{logical}: {e}"));
+                }
+                None
+            }
+        }
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// One path component that is valid on Windows, Linux and macOS.
+fn safe_component(c: &str) -> String {
+    let mut s: String = c
+        .chars()
+        .map(|ch| match ch {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\' => '_',
+            ch if (ch as u32) < 0x20 => '_',
+            ch => ch,
+        })
+        .collect();
+    while s.ends_with('.') || s.ends_with(' ') {
+        s.pop();
+    }
+    if s.is_empty() || s == "." || s == ".." {
+        s = "_".into();
+    }
+    let upper = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit())
+    {
+        s.insert(0, '_');
+    }
+    if s.len() > 120 {
+        // keep the extension, shorten the middle
+        let ext = s
+            .rsplit_once('.')
+            .map(|x| x.1.to_string())
+            .unwrap_or_default();
+        let mut cut = 100;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let h = s
+            .bytes()
+            .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+        s = format!("{}~{h:08x}.{ext}", &s[..cut]);
+    }
+    s
+}
+
 #[derive(Debug, Default)]
 pub struct Bundle {
     pub files: Vec<BundleFile>,
@@ -40,11 +226,36 @@ pub struct Bundle {
     pub skipped: usize,
     /// "(NN) No Results - Error [0x...] <what>" entries of an Intune diagnostics ZIP.
     pub no_results: Vec<(String, u32)>,
-    /// Read ETL payloads (only useful where they can be decoded, i.e. Windows with --etl).
+    /// Read ETL payloads (off with --no-etl).
     pub read_etl: bool,
+    /// Every file of the unpacked package.
+    pub tree: Vec<TreeEntry>,
+    pub workdir: Option<WorkDir>,
 }
 
 impl Bundle {
+    /// Record a member of the package (and write it to the work directory).
+    fn record(&mut self, logical: &str, kind: Option<FileKind>, data: Option<&[u8]>, size: u64) {
+        let disk = match (self.workdir.as_mut(), data) {
+            (Some(w), Some(d)) => w.write(logical, d),
+            _ => None,
+        };
+        self.tree.push(TreeEntry {
+            path: logical.to_string(),
+            size,
+            kind: kind_label(kind),
+            disk,
+        });
+    }
+    fn record_on_disk(&mut self, logical: &str, kind: Option<FileKind>, p: &Path, size: u64) {
+        self.tree.push(TreeEntry {
+            path: logical.to_string(),
+            size,
+            kind: kind_label(kind),
+            disk: Some(p.to_path_buf()),
+        });
+    }
+
     /// Record an ETL member without its payload; returns true if handled.
     fn etl_placeholder(&mut self, logical: &str, kind: FileKind, size: u64) -> bool {
         if kind == FileKind::Etl && !self.read_etl {
@@ -98,8 +309,18 @@ fn is_cab(name: &str) -> bool {
 
 /// Collect all inputs.
 pub fn collect(paths: &[std::path::PathBuf], read_etl: bool) -> Result<Bundle, String> {
+    collect_into(paths, read_etl, None)
+}
+
+/// Collect all inputs; unpacked members are written to `workdir`.
+pub fn collect_into(
+    paths: &[std::path::PathBuf],
+    read_etl: bool,
+    workdir: Option<WorkDir>,
+) -> Result<Bundle, String> {
     let mut b = Bundle {
         read_etl,
+        workdir,
         ..Default::default()
     };
     for p in paths {
@@ -165,8 +386,12 @@ fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
     }
     let Some(kind) = classify(logical).or_else(|| is_cab(logical).then_some(FileKind::Log)) else {
         b.skipped += 1;
+        b.record_on_disk(logical, None, p, size);
         return;
     };
+    if !is_cab(logical) {
+        b.record_on_disk(logical, Some(kind), p, size);
+    }
     if b.etl_placeholder(logical, kind, size) {
         return;
     }
@@ -175,17 +400,32 @@ fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
         return;
     }
     match std::fs::read(p) {
-        Ok(data) => add_member(b, logical, kind, data, depth),
+        Ok(data) => add_member_ext(b, logical, kind, data, depth, true),
         Err(e) => gap_unreadable(b, logical, &e.to_string()),
     }
 }
 
 fn add_member(b: &mut Bundle, logical: &str, kind: FileKind, data: Vec<u8>, depth: usize) {
+    add_member_ext(b, logical, kind, data, depth, false)
+}
+
+/// `recorded`: the member was already entered into the tree (files of input folders).
+fn add_member_ext(
+    b: &mut Bundle,
+    logical: &str,
+    kind: FileKind,
+    data: Vec<u8>,
+    depth: usize,
+    recorded: bool,
+) {
     if is_cab(logical) {
         read_cab(data, logical, b, depth);
     } else if is_zip(logical) {
         read_zip(Cursor::new(data), logical, b, depth);
     } else {
+        if !recorded {
+            b.record(logical, Some(kind), Some(&data), data.len() as u64);
+        }
         b.files.push(BundleFile {
             path: logical.to_string(),
             kind,
@@ -259,13 +499,23 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
         let nested = is_zip(&name) || is_cab(&name);
         let Some(kind) = classify(&name).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
+            if b.workdir.is_some() && f.size() <= MAX_FILE {
+                let mut data = Vec::with_capacity(f.size() as usize);
+                if f.read_to_end(&mut data).is_ok() {
+                    b.record(&member, None, Some(&data), data.len() as u64);
+                    continue;
+                }
+            }
+            b.record(&member, None, None, f.size());
             continue;
         };
         if b.etl_placeholder(&member, kind, f.size()) {
+            b.record(&member, Some(kind), None, f.size());
             continue;
         }
         if f.size() > MAX_FILE {
             gap_too_big(b, &member, f.size());
+            b.record(&member, Some(kind), None, f.size());
             continue;
         }
         let mut data = Vec::with_capacity(f.size() as usize);
@@ -300,24 +550,33 @@ fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
     b.archives
         .push((logical.into(), "cab".into(), fast.members.len()));
     let mut wanted: Vec<(usize, String, FileKind)> = Vec::new();
+    let mut extra: Vec<(usize, String)> = Vec::new();
     for (i, m) in fast.members.iter().enumerate() {
         let clean = m.name.replace('\\', "/");
         let member = format!("{logical}/{clean}");
         let nested = is_zip(&clean) || is_cab(&clean);
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
+            if b.workdir.is_some() && (m.size as u64) <= MAX_FILE {
+                extra.push((i, member));
+            } else {
+                b.record(&member, None, None, m.size as u64);
+            }
             continue;
         };
         if b.etl_placeholder(&member, kind, m.size as u64) {
+            b.record(&member, Some(kind), None, m.size as u64);
             continue;
         }
         if m.size as u64 > MAX_FILE {
             gap_too_big(b, &member, m.size as u64);
+            b.record(&member, Some(kind), None, m.size as u64);
             continue;
         }
         wanted.push((i, member, kind));
     }
-    let idx: Vec<usize> = wanted.iter().map(|w| w.0).collect();
+    let mut idx: Vec<usize> = wanted.iter().map(|w| w.0).collect();
+    idx.extend(extra.iter().map(|e| e.0));
     let mut failed: Vec<(usize, String)> = Vec::new();
     for folder in 0..fast.members.iter().map(|m| m.folder + 1).max().unwrap_or(0) {
         let mut got: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -325,11 +584,19 @@ fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
             let done: Vec<usize> = got.iter().map(|g| g.0).collect();
             for &i in &idx {
                 if fast.members[i].folder == folder && !done.contains(&i) {
-                    failed.push((i, e.clone()));
+                    if let Some((_, member)) = extra.iter().find(|x| x.0 == i) {
+                        b.record(member, None, None, fast.members[i].size as u64);
+                    } else {
+                        failed.push((i, e.clone()));
+                    }
                 }
             }
         }
         for (i, d) in got {
+            if let Some((_, member)) = extra.iter().find(|e| e.0 == i) {
+                b.record(member, None, Some(&d), d.len() as u64);
+                continue;
+            }
             let (_, member, kind) = wanted.iter().find(|w| w.0 == i).expect("wanted");
             add_member(b, member, *kind, d, depth + 1);
         }
@@ -400,13 +667,23 @@ fn read_cab_slow(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
         let nested = is_zip(&clean) || is_cab(&clean);
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
+            let mut buf = Vec::new();
+            let ok = b.workdir.is_some()
+                && (size as u64) <= MAX_FILE
+                && cab
+                    .read_file(&name)
+                    .and_then(|mut r| r.read_to_end(&mut buf))
+                    .is_ok();
+            b.record(&member, None, ok.then_some(&buf[..]), size as u64);
             continue;
         };
         if b.etl_placeholder(&member, kind, size as u64) {
+            b.record(&member, Some(kind), None, size as u64);
             continue;
         }
         if size as u64 > MAX_FILE {
             gap_too_big(b, &member, size as u64);
+            b.record(&member, Some(kind), None, size as u64);
             continue;
         }
         let mut buf = Vec::with_capacity(size as usize);

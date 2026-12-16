@@ -36,6 +36,58 @@ pub struct Parsed {
     pub error: Option<String>,
     /// Events dropped by the keep filter.
     pub filtered: usize,
+    /// Decoding status for binary formats (ETL): dekodiert / teilweise / WPP-Lücke.
+    pub status: Option<String>,
+    /// ETL statistics.
+    pub etl: Option<crate::etw::FileStats>,
+}
+
+fn etl_note(r: &etl::EtlResult) -> String {
+    use crate::etw::Kind;
+    if r.method == "tracerpt" {
+        return format!("über tracerpt.exe dekodiert, {} Einträge", r.events.len());
+    }
+    let s = &r.stats;
+    let mut parts = Vec::new();
+    for (k, label) in [
+        (Kind::TraceLogging, "TraceLogging"),
+        (Kind::ManifestEmbedded, "Manifest (Schema im Paket)"),
+        (Kind::ManifestTemplate, "Manifest (eingebaute Vorlage)"),
+        (Kind::ManifestRaw, "Manifest ohne Schema (Rohfelder)"),
+        (Kind::Wpp, "WPP (nicht dekodierbar)"),
+        (Kind::Classic, "MOF (nicht dekodierbar)"),
+    ] {
+        let n = s.count(k);
+        if n > 0 {
+            parts.push(format!("{label} {n}"));
+        }
+    }
+    let mut note = format!(
+        "nativ: {} Ereignisse ({}), {} übernommen",
+        s.events(),
+        if parts.is_empty() {
+            "keine".to_string()
+        } else {
+            parts.join(", ")
+        },
+        r.events.len()
+    );
+    if s.incomplete > 0 {
+        note.push_str(&format!(", {} nur teilweise dekodiert", s.incomplete));
+    }
+    if s.compressed_buffers > 0 {
+        note.push_str(&format!(
+            ", {} komprimierte Puffer nicht lesbar",
+            s.compressed_buffers
+        ));
+    }
+    if s.header.events_lost > 0 || s.header.buffers_lost > 0 {
+        note.push_str(&format!(
+            ", beim Aufzeichnen verloren: {} Ereignisse, {} Puffer",
+            s.header.events_lost, s.header.buffers_lost
+        ));
+    }
+    note
 }
 
 fn re_rot() -> &'static Regex {
@@ -67,10 +119,7 @@ pub fn source_name(path: &str, kind: FileKind) -> String {
         }
         FileKind::Reg => "registry".into(),
         FileKind::ResultsXml => "results".into(),
-        FileKind::Etl => {
-            let parent = lower.rsplit('/').nth(1).unwrap_or("");
-            format!("etl:{}", re_prefix().replace(parent, ""))
-        }
+        FileKind::Etl => format!("etl:{}", etl_source(&lower)),
         FileKind::Log => {
             if lower.contains("/(") && lower.contains(") command ")
                 || lower.starts_with("(") && lower.contains(") command ")
@@ -93,6 +142,23 @@ pub fn source_name(path: &str, kind: FileKind) -> String {
     }
 }
 
+/// Logical name of an ETL trace: file stem without rotation numbers, dates or
+/// GUIDs ("windowsupdate", "updatesessionorchestration",
+/// "diagnosticlogcsp_collector_autopilot"); the folder name if nothing is left.
+fn etl_source(lower: &str) -> String {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let tail = R.get_or_init(|| Regex::new(r"[._-](\d|[0-9a-f]{8}-[0-9a-f]{4}-).*$").unwrap());
+    let base = lower.rsplit('/').next().unwrap_or(lower);
+    let stem = base.trim_end_matches(".etl");
+    let cut = tail.replace(stem, "").to_string();
+    let guid_like = cut.len() >= 8 && cut.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    if cut.is_empty() || guid_like {
+        let parent = lower.rsplit('/').nth(1).unwrap_or("");
+        return re_prefix().replace(parent, "").to_string();
+    }
+    cut
+}
+
 pub fn keep_all(source: &str) -> bool {
     KEEP_ALL.contains(&source) || source.starts_with("evtx:")
 }
@@ -101,18 +167,27 @@ pub fn keep_all(source: &str) -> bool {
 /// Upper bound of lines kept per file when every line is kept (`full`).
 pub const FULL_CAP: usize = 300_000;
 
-pub fn parse_file(f: &BundleFile, etl: bool, full: bool) -> Parsed {
+/// Settings shared by all files of one run.
+pub struct Ctx<'a> {
+    pub etl: bool,
+    pub full: bool,
+    /// Schemas embedded in the ETL files of the bundle.
+    pub pool: &'a crate::etw::SchemaPool,
+}
+
+pub fn parse_file(f: &BundleFile, ctx: &Ctx) -> Parsed {
     let source = source_name(&f.path, f.kind);
     let mut p = Parsed::default();
     let t0 = std::time::Instant::now();
-    parse_inner(f, etl, full, source, &mut p);
+    parse_inner(f, ctx, source, &mut p);
     if std::env::var_os("NORN_TRACE_TIMING").is_some() && t0.elapsed().as_millis() > 300 {
         eprintln!("[timing]   {} ms {}", t0.elapsed().as_millis(), f.path);
     }
     p
 }
 
-fn parse_inner(f: &BundleFile, etl: bool, full: bool, source: String, p: &mut Parsed) {
+fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
+    let full = ctx.full;
     match f.kind {
         FileKind::Evtx => {
             p.kind = "evtx".into();
@@ -145,19 +220,47 @@ fn parse_inner(f: &BundleFile, etl: bool, full: bool, source: String, p: &mut Pa
         }
         FileKind::Etl => {
             p.kind = "etl".into();
-            if !etl {
-                p.error = Some(if etl::platform_supported() {
-                    "ETL nicht dekodiert (Option --etl nicht gesetzt)".into()
-                } else {
-                    "ETL (ETW-Binärformat) wird nur unter Windows mit --etl über tracerpt.exe dekodiert".into()
-                });
+            if !ctx.etl {
+                p.error = Some("ETL nicht dekodiert (Option --no-etl gesetzt)".into());
             } else {
-                match etl::decode(&f.data, &source, &f.path) {
-                    Ok(ev) => {
-                        p.note = format!("über tracerpt.exe dekodiert, {} Einträge", ev.len());
-                        p.events = ev;
+                match etl::decode(&f.data, ctx.pool, &source, &f.path, full, FULL_CAP) {
+                    Ok(r) => {
+                        p.filtered = r.filtered;
+                        p.note = etl_note(&r);
+                        p.status = Some(if r.method == "tracerpt" {
+                            "dekodiert (tracerpt)".into()
+                        } else {
+                            r.stats.status().into()
+                        });
+                        let lost = (r.stats.header.events_lost, r.stats.header.buffers_lost);
+                        let last = r.stats.last;
+                        p.etl = Some(r.stats);
+                        p.events = r.events;
+                        if lost.0 > 0 || lost.1 > 0 {
+                            let mut ev = Event::new(
+                                &source,
+                                &f.path,
+                                0,
+                                format!(
+                                    "[ETL] Sitzung: beim Aufzeichnen verloren: {} Ereignisse, {} Puffer",
+                                    lost.0, lost.1
+                                ),
+                            );
+                            if let Some(t) = last.and_then(crate::etw::filetime_utc) {
+                                ev.utc = Some(t);
+                                ev.local = Some(t.naive_utc());
+                                ev.offset_min = Some(0);
+                                ev.tz = crate::model::TzBasis::Explicit;
+                            }
+                            ev.level = Level::Warning;
+                            ev.component = "ETW".into();
+                            p.events.push(ev);
+                        }
                     }
-                    Err(e) => p.error = Some(e),
+                    Err(e) => {
+                        p.status = Some("nicht lesbar".into());
+                        p.error = Some(e);
+                    }
                 }
             }
         }
@@ -267,6 +370,21 @@ mod tests {
                 FileKind::Log
             ),
             "cmd:windir_system32_ipconfig_exe_all"
+        );
+    }
+
+    #[test]
+    fn etl_source_names() {
+        let n = |p: &str| source_name(p, FileKind::Etl);
+        assert_eq!(n("x.zip/(82) FoldersFiles windir_logs_WindowsUpdate/WindowsUpdate.20260101.000000.001.1.etl"), "etl:windowsupdate");
+        assert_eq!(n("x/(67) FoldersFiles programdata_usoshared_logs_System/UpdateSessionOrchestration.00000000-1111-2222-3333-444444444444.4.etl"), "etl:updatesessionorchestration");
+        assert_eq!(
+            n("m.cab/DiagnosticLogCSP_Collector_Autopilot_2026_1_2_3_4_5.etl"),
+            "etl:diagnosticlogcsp_collector_autopilot"
+        );
+        assert_eq!(
+            n("x/(85) FoldersFiles some_Folder/00000000-1111-2222-3333-444444444444.etl"),
+            "etl:some_folder"
         );
     }
 

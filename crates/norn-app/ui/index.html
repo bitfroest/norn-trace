@@ -10,6 +10,7 @@
   <div class="brand">norn-trace <span id="version" class="muted"></span></div>
   <nav id="nav">
     <button data-view="findings" class="active">Befunde</button>
+    <button data-view="explorer">Explorer</button>
     <button data-view="flows">Abläufe</button>
     <button data-view="timeline">Zeitachse</button>
     <button data-view="sources">Quellen &amp; Lücken</button>
@@ -19,6 +20,7 @@
     <button id="open-file" title="Intune-Diagnose-ZIP oder Log öffnen">Öffnen…</button>
     <button id="open-folder" title="Ordner öffnen (MDMDiagReport, IME-Logs)">Ordner…</button>
     <label class="toggle" title="Personenbezogene Daten maskieren (Standard: an)"><input type="checkbox" id="mask" checked> Maskieren</label>
+    <label class="toggle" title="Alle Logzeilen und alle ETL-Ereignisse übernehmen (wie --full; langsamer). Wirkt beim nächsten Öffnen, ein geöffnetes Paket wird neu analysiert."><input type="checkbox" id="full"> Alle Zeilen</label>
     <div class="menu">
       <button id="export-btn" disabled>Export ▾</button>
       <div class="menu-items" id="export-menu" hidden>
@@ -39,7 +41,7 @@
     <div class="drop">
       <h1>Intune-Diagnose-ZIP hierher ziehen</h1>
       <p>oder <button id="open-file2">Datei öffnen…</button> / <button id="open-folder2">Ordner öffnen…</button></p>
-      <p class="muted">Gelesen werden: Intune «Diagnose sammeln»-ZIP, MDMDiagReport-Ordner, IME-Logs, .evtx, .cab, .reg, dsregcmd, PSADT- und MSI-Logs.<br>
+      <p class="muted">Gelesen werden: Intune «Diagnose sammeln»-ZIP, MDMDiagReport-Ordner, IME-Logs, .evtx, .etl, .cab, .reg, dsregcmd, PSADT- und MSI-Logs.<br>
       Alles bleibt auf diesem Gerät. Netzwerk nur für «Update».</p>
       <p id="codes-count" class="muted"></p>
     </div>
@@ -58,6 +60,33 @@
     <div id="cluster-list"></div>
   </section>
 
+  <section id="explorer" class="view explorer" hidden>
+    <div class="ex-tree">
+      <div class="ex-tools">
+        <input type="search" id="ex-filter" placeholder="Dateien filtern…">
+        <label class="toggle" title="Nur Dateien mit Befunden oder Lücken"><input type="checkbox" id="ex-only"> nur auffällige</label>
+      </div>
+      <div id="ex-tree" class="ex-tree-list"></div>
+    </div>
+    <div class="ex-reader">
+      <div class="ex-head">
+        <div id="ex-path" class="mono ex-path muted">Datei links auswählen</div>
+        <div class="ex-tools">
+          <input type="search" id="ex-search" placeholder="In Datei suchen… (Enter = nächster Treffer)">
+          <span id="ex-hits" class="muted"></span>
+          <button id="ex-prev" title="Vorheriger Befund">▲ Befund</button>
+          <button id="ex-next" title="Nächster Befund">▼ Befund</button>
+        </div>
+        <div id="ex-note" class="muted"></div>
+      </div>
+      <div class="ex-body">
+        <div id="ex-scroll" class="log-scroll ex-scroll" tabindex="0"><div id="ex-spacer"></div><div id="ex-rows"></div></div>
+        <div id="ex-map" class="ex-map" title="Treffer in der Datei (Klick springt)"></div>
+      </div>
+    </div>
+    <div id="ex-detail" class="ex-detail"><p class="muted">Zeile wählen: Befund, Code-Erklärung und Regel erscheinen hier.</p></div>
+  </section>
+
   <section id="flows" class="view" hidden>
     <div class="filters"><label><input type="checkbox" id="flows-failed"> nur fehlerhafte</label></div>
     <div id="flow-list"></div>
@@ -74,7 +103,7 @@
     <h2>Zeit</h2><div id="time-note"></div>
     <h2>Gerät</h2><div id="device-list"></div>
     <h2>Quellen</h2>
-    <table class="grid"><thead><tr><th>Datei</th><th>Art</th><th>Einträge</th><th>Hinweis</th></tr></thead><tbody id="src-body"></tbody></table>
+    <table class="grid"><thead><tr><th>Datei</th><th>Art</th><th>Status</th><th>Einträge</th><th>Hinweis</th></tr></thead><tbody id="src-body"></tbody></table>
     <h2>Archive</h2><div id="arch-list"></div>
   </section>
 

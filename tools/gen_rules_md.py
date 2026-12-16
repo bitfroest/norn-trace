@@ -21,11 +21,11 @@ out = ["# Rules", "",
        "    regex: '(?i)...'           # on the first 4 KB of the record",
        "    not: '...'                 # optional exclusion",
        "    source: '^(appworkload)$'  # optional: logical source (rotation suffix removed)",
-       "    component: '...'           # optional: CMTrace component",
+       "    component: '...'           # optional: CMTrace component (ETL: provider name)",
        "    level: warning             # optional minimum level",
        "  # or instead of match: detector: <built-in detector>",
        "  cause: \"...\"", "  fix: \"...\"", "  refs: [https://...]",
-       "  tests: { match: ['...'], no_match: ['...'], source: appworkload }", "```", "",
+       "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...' }", "```", "",
        "Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, "
        "`time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`.", "", "## Built-in rules", ""]
 for r in rules:

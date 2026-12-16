@@ -12,6 +12,7 @@ const MAX_PX = 8000000;
 
 let report = null;
 let current = "empty";
+let lastPaths = null;
 let log = { total: 0, pages: new Map(), query: null, sel: null, pending: new Set(), gen: 0 };
 const codeCache = new Map();
 
@@ -37,6 +38,12 @@ function sevLabel(s) {
   return { blocker: "Blocker", warning: "Warnung", context: "Kontext", noise: "Rauschen" }[s] || s;
 }
 
+function statusBadge(st) {
+  if (!st) return "";
+  const cls = /^dekodiert/.test(st) ? "ok" : /teilweise/.test(st) ? "part" : "gap";
+  return `<span class="st ${cls}">${esc(st)}</span>`;
+}
+
 // ---------- views
 function show(view) {
   if (!report && view !== "empty") view = "empty";
@@ -44,6 +51,7 @@ function show(view) {
   for (const v of document.querySelectorAll(".view")) v.hidden = v.id !== view;
   for (const b of document.querySelectorAll("#nav button")) b.classList.toggle("active", b.dataset.view === view);
   if (view === "logs") { renderLogs(); $("log-scroll").focus(); }
+  if (view === "explorer") renderReader();
 }
 for (const b of document.querySelectorAll("#nav button")) b.addEventListener("click", () => show(b.dataset.view));
 
@@ -53,9 +61,11 @@ async function openPaths(paths) {
   status("Analysiere " + paths.join(", ") + " …");
   document.body.style.cursor = "progress";
   try {
-    report = await invoke("open_paths", { args: { paths } });
+    report = await invoke("open_paths", { args: { paths, full: $("full").checked } });
+    lastPaths = paths;
     resetLog();
     await loadSources();
+    await loadTree();
     renderAll();
     status(`${report.summary.events} Einträge aus ${report.summary.files} Dateien in ${(report.summary.duration_ms / 1000).toFixed(1)} s`);
     $("export-btn").disabled = false;
@@ -82,14 +92,18 @@ T.event.listen("tauri://drag-drop", (e) => {
   openPaths(e.payload.paths || []);
 });
 
-// ---------- masking
+// ---------- masking / full mode
 $("mask").addEventListener("change", async (e) => {
   if (!report) return;
   report = await invoke("set_mask", { masked: e.target.checked });
   log.pages.clear();
   renderAll();
   if (current === "logs") renderLogs();
+  const keep = ex.id;
+  await loadTree();
+  if (keep != null) await openFile(keep, ex.selLine);
 });
+$("full").addEventListener("change", () => { if (lastPaths) openPaths(lastPaths); });
 
 // ---------- export
 $("export-btn").onclick = (e) => { e.stopPropagation(); $("export-menu").hidden = !$("export-menu").hidden; };
@@ -209,7 +223,7 @@ function renderSources() {
   $("gap-list").innerHTML = report.gaps.map((g) => `<div class="card warning"><h3>Lücke: ${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">Keine Lücken erkannt.</p>';
   $("time-note").textContent = report.summary.time_note;
   $("device-list").innerHTML = report.device.map(([k, v]) => `<div><span class="muted">${esc(k)}:</span> ${esc(v)}</div>`).join("") || '<p class="muted">Keine Gerätedaten.</p>';
-  $("src-body").innerHTML = report.sources.map((s) => `<tr><td class="mono">${esc(s.file)}</td><td>${esc(s.kind)}</td><td>${s.events}</td><td>${esc(s.note)}</td></tr>`).join("");
+  $("src-body").innerHTML = report.sources.map((s) => `<tr><td class="mono">${esc(s.file)}</td><td>${esc(s.kind)}</td><td>${statusBadge(s.status)}</td><td>${s.events}</td><td>${esc(s.note)}</td></tr>`).join("");
   $("arch-list").innerHTML = report.archives.map(([n, k, c]) => `<div class="mono">${esc(n)} <span class="muted">(${esc(k)}, ${c} Einträge)</span></div>`).join("");
 }
 
@@ -218,7 +232,13 @@ document.addEventListener("click", async (e) => {
   const ref = e.target.closest("a.ref");
   if (ref) { invoke("open_url", { url: ref.dataset.url }).catch((x) => status(String(x), true)); return; }
   const ev = e.target.closest("[data-event]");
-  if (ev && !e.target.closest("#log-rows")) jumpTo(Number(ev.dataset.event));
+  if (!ev || e.target.closest("#log-rows")) return;
+  const idx = Number(ev.dataset.event);
+  // Evidence of findings opens the file in the explorer; flows/timeline go to the log view.
+  if (ev.classList.contains("ev") && e.target.closest("#finding-list")) {
+    if (await explorerJump(idx)) return;
+  }
+  jumpTo(idx);
 });
 
 // ---------- scroll geometry (linear up to MAX_PX, scaled above)
@@ -354,6 +374,294 @@ $("log-scroll").addEventListener("keydown", async (e) => {
   await renderLogs();
   showDetail(r.idx);
 });
+
+// ---------- explorer
+const XPAGE = 500;
+let ex = { items: [], id: null, meta: null, pages: new Map(), pending: new Set(), gen: 0, sel: null, selLine: null, hits: [], hitPos: -1, open: new Set([""]) };
+
+async function loadTree() {
+  ex.items = report ? await invoke("explorer_tree") : [];
+  ex.id = null; ex.meta = null; ex.pages.clear(); ex.sel = null; ex.hits = [];
+  $("ex-path").textContent = "Datei links auswählen";
+  $("ex-note").textContent = ""; $("ex-hits").textContent = "";
+  $("ex-detail").innerHTML = '<p class="muted">Zeile wählen: Befund, Code-Erklärung und Regel erscheinen hier.</p>';
+  // open folders on the way to files with findings
+  ex.open = new Set([""]);
+  for (const it of ex.items) if (it.blocker || it.warning) {
+    const parts = it.path.split("/");
+    for (let i = 1; i < parts.length; i++) ex.open.add(parts.slice(0, i).join("/"));
+  }
+  renderTree();
+}
+
+function buildTree(items) {
+  const root = { name: "", path: "", dirs: new Map(), files: [], b: 0, w: 0, gap: 0 };
+  for (const it of items) {
+    const parts = it.path.split("/");
+    let n = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const p = parts.slice(0, i + 1).join("/");
+      if (!n.dirs.has(parts[i])) n.dirs.set(parts[i], { name: parts[i], path: p, dirs: new Map(), files: [], b: 0, w: 0, gap: 0 });
+      n = n.dirs.get(parts[i]);
+      n.b += it.blocker; n.w += it.warning; n.gap += it.gap ? 1 : 0;
+    }
+    n.files.push(it);
+  }
+  return root;
+}
+
+function badges(b, w, gap) {
+  return (b ? `<span class="bd b" title="${b} Blocker-Treffer">${b}</span>` : "") +
+    (w ? `<span class="bd w" title="${w} Warnungs-Treffer">${w}</span>` : "") +
+    (gap ? `<span class="bd gap" title="nicht (vollständig) dekodiert">∅</span>` : "");
+}
+
+function renderTree() {
+  const q = $("ex-filter").value.toLowerCase();
+  const only = $("ex-only").checked;
+  const items = ex.items.filter((it) => (!q || it.path.toLowerCase().includes(q)) && (!only || it.blocker || it.warning || it.gap));
+  const root = buildTree(items);
+  const forceOpen = !!q || only;
+  const node = (d) => {
+    const dirs = [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const files = d.files.slice().sort((a, b) => a.path.localeCompare(b.path));
+    let h = "<ul>";
+    for (const c of dirs) {
+      const open = forceOpen || ex.open.has(c.path);
+      h += `<li><div class="tn dir" data-dir="${esc(c.path)}"><span class="tw">${open ? "▾" : "▸"}</span><span class="nm" title="${esc(c.path)}">${esc(c.name)}</span>${badges(c.b, c.w, c.gap)}</div>${open ? node(c) : ""}</li>`;
+    }
+    for (const f of files) {
+      const name = f.path.split("/").pop();
+      h += `<li><div class="tn ${f.kind === "other" ? "other" : ""} ${f.id === ex.id ? "sel" : ""}" data-id="${f.id}" title="${esc(f.path)} · ${f.size} Bytes${f.status ? " · " + esc(f.status) : ""}${f.events ? " · " + f.events + " Einträge übernommen" : ""}"><span class="tw"></span><span class="nm">${esc(name)}</span>${f.status && f.kind === "etl" ? statusBadge(f.status) : ""}${badges(f.blocker, f.warning, f.gap)}</div></li>`;
+    }
+    return h + "</ul>";
+  };
+  $("ex-tree").innerHTML = items.length ? node(root) : '<p class="muted" style="padding:6px">Keine Dateien.</p>';
+}
+$("ex-filter").addEventListener("input", renderTree);
+$("ex-only").addEventListener("change", renderTree);
+$("ex-tree").addEventListener("click", (e) => {
+  const d = e.target.closest("[data-dir]");
+  if (d) {
+    const p = d.dataset.dir;
+    if (ex.open.has(p)) ex.open.delete(p); else ex.open.add(p);
+    renderTree();
+    return;
+  }
+  const f = e.target.closest("[data-id]");
+  if (f) openFile(Number(f.dataset.id));
+});
+
+async function openFile(id, line) {
+  ex.gen++;
+  ex.id = id; ex.pages.clear(); ex.pending.clear(); ex.sel = null; ex.hits = []; ex.hitPos = -1;
+  renderTree();
+  $("ex-note").textContent = "lädt …";
+  try {
+    ex.meta = await invoke("explorer_open", { id });
+  } catch (e) {
+    ex.meta = null;
+    $("ex-path").textContent = ex.items[id] ? ex.items[id].path : "";
+    $("ex-note").textContent = String(e);
+    renderReader();
+    return;
+  }
+  $("ex-path").textContent = ex.meta.path;
+  $("ex-path").title = ex.meta.path;
+  $("ex-note").textContent = `${ex.meta.note || ""}${ex.meta.note ? " · " : ""}${ex.meta.total} Zeilen${ex.meta.truncated ? " (gekürzt)" : ""} · ${ex.meta.marks.length} mit Befunden`;
+  $("ex-scroll").scrollTop = 0;
+  if ($("ex-search").value) await runSearch();
+  if (line != null) {
+    const pos = await invoke("explorer_pos", { line });
+    if (pos != null) { selectRow(pos); exScrollTo(pos); }
+  }
+  await renderReader();
+  renderMap();
+}
+
+function exScaled() { return ex.meta && ex.meta.total * ROW_H > MAX_PX; }
+function exVisible() { return Math.ceil($("ex-scroll").clientHeight / ROW_H) + 2; }
+function exTopToFirst(top) {
+  if (!exScaled()) return Math.floor(top / ROW_H);
+  const range = Math.max(1, MAX_PX - $("ex-scroll").clientHeight);
+  return Math.max(0, Math.min(ex.meta.total - 1, Math.round((top / range) * Math.max(0, ex.meta.total - exVisible() + 2))));
+}
+function exPosToTop(pos) {
+  if (!exScaled()) return pos * ROW_H;
+  return (pos / Math.max(1, ex.meta.total - exVisible() + 2)) * Math.max(1, MAX_PX - $("ex-scroll").clientHeight);
+}
+function exScrollTo(pos) {
+  const sc = $("ex-scroll");
+  sc.scrollTop = Math.max(0, exPosToTop(pos) - (exScaled() ? 0 : sc.clientHeight / 3));
+}
+async function exFetch(p) {
+  if (ex.pages.has(p) || ex.pending.has(p)) return;
+  ex.pending.add(p);
+  const gen = ex.gen;
+  try {
+    const rows = await invoke("explorer_rows", { offset: p * XPAGE, limit: XPAGE });
+    if (gen === ex.gen) ex.pages.set(p, rows);
+  } finally { ex.pending.delete(p); }
+}
+let exQueued = false;
+async function renderReader() {
+  const sc = $("ex-scroll");
+  if (!ex.meta || ex.meta.mode === "binary") {
+    $("ex-spacer").style.height = "0px";
+    $("ex-rows").innerHTML = "";
+    $("ex-map").innerHTML = "";
+    return;
+  }
+  const first = exTopToFirst(sc.scrollTop);
+  const count = exVisible();
+  const p0 = Math.floor(first / XPAGE), p1 = Math.floor((first + count) / XPAGE);
+  await exFetch(p0);
+  if (p1 !== p0) await exFetch(p1);
+  $("ex-spacer").style.height = Math.min(ex.meta.total * ROW_H, MAX_PX) + "px";
+  const hitSet = new Set(ex.hits);
+  const out = [];
+  for (let i = first; i < Math.min(first + count, ex.meta.total); i++) {
+    const r = (ex.pages.get(Math.floor(i / XPAGE)) || [])[i % XPAGE];
+    if (!r) continue;
+    out.push(`<div class="xr ${r.level} ${r.mark ? "m-" + r.mark : ""} ${hitSet.has(i) ? "hit" : ""} ${i === ex.sel ? "sel" : ""}" data-pos="${i}"><span class="ln">${r.line}</span><span class="tx">${withCodes(r.text)}</span></div>`);
+  }
+  const box = $("ex-rows");
+  box.style.transform = `translateY(${exScaled() ? sc.scrollTop : first * ROW_H}px)`;
+  box.innerHTML = out.join("");
+  renderViewport();
+}
+$("ex-scroll").addEventListener("scroll", () => {
+  if (exQueued) return;
+  exQueued = true;
+  requestAnimationFrame(() => { exQueued = false; renderReader(); });
+});
+window.addEventListener("resize", () => { if (current === "explorer") { renderReader(); renderMap(); } });
+
+function renderMap() {
+  const map = $("ex-map");
+  if (!ex.meta || !ex.meta.total) { map.innerHTML = ""; return; }
+  const h = map.clientHeight || 1;
+  const tot = ex.meta.total;
+  const marks = new Map(); // pixel -> severity (worst wins)
+  const rank = { blocker: 0, warning: 1, context: 2 };
+  for (const [pos, sev] of ex.meta.marks) {
+    const y = Math.floor((pos / tot) * (h - 3));
+    if (!marks.has(y) || rank[sev] < rank[marks.get(y)]) marks.set(y, sev);
+  }
+  const hits = new Set(ex.hits.slice(0, 20000).map((p) => Math.floor((p / tot) * (h - 2))));
+  let html = '<div class="vp" id="ex-vp"></div>';
+  for (const y of hits) html += `<i class="hit" style="top:${y}px"></i>`;
+  for (const [y, sev] of marks) html += `<i class="${sev}" style="top:${y}px"></i>`;
+  map.innerHTML = html;
+  renderViewport();
+}
+function renderViewport() {
+  const vp = $("ex-vp");
+  if (!vp || !ex.meta || !ex.meta.total) return;
+  const h = $("ex-map").clientHeight;
+  const first = exTopToFirst($("ex-scroll").scrollTop);
+  vp.style.top = (first / ex.meta.total) * h + "px";
+  vp.style.height = Math.max(3, (exVisible() / ex.meta.total) * h) + "px";
+}
+$("ex-map").addEventListener("click", (e) => {
+  if (!ex.meta || !ex.meta.total) return;
+  const r = $("ex-map").getBoundingClientRect();
+  const pos = Math.floor(((e.clientY - r.top) / r.height) * ex.meta.total);
+  // snap to the nearest mark within a few pixels
+  const tol = Math.ceil((4 / r.height) * ex.meta.total);
+  let best = null;
+  for (const [p] of ex.meta.marks) if (Math.abs(p - pos) <= tol && (best == null || Math.abs(p - pos) < Math.abs(best - pos))) best = p;
+  const target = best ?? pos;
+  if (best != null) selectRow(best);
+  exScrollTo(target);
+  renderReader();
+});
+
+function selectRow(pos) {
+  ex.sel = pos;
+  invoke("explorer_detail", { pos }).then(renderRowDetail).catch((e) => { $("ex-detail").textContent = String(e); });
+  for (const r of document.querySelectorAll("#ex-rows .xr")) r.classList.toggle("sel", Number(r.dataset.pos) === pos);
+}
+$("ex-rows").addEventListener("click", (e) => {
+  const r = e.target.closest(".xr");
+  if (r) selectRow(Number(r.dataset.pos));
+});
+$("ex-scroll").addEventListener("keydown", (e) => {
+  if (!ex.meta || ex.sel == null || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  const np = Math.max(0, Math.min(ex.meta.total - 1, ex.sel + (e.key === "ArrowDown" ? 1 : -1)));
+  selectRow(np);
+  const sc = $("ex-scroll");
+  const first = exTopToFirst(sc.scrollTop);
+  if (np < first + 1 || np > first + exVisible() - 3) exScrollTo(np);
+  renderReader();
+});
+
+function renderRowDetail(d) {
+  ex.selLine = d.line;
+  const fs = d.findings.map((f) => `<div class="card ${f.severity}"><h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}</h3>
+    <dl><dt>Regel</dt><dd>${esc(f.rule_id)}${f.finding != null ? ` · <a class="ref-finding ref" data-finding="${f.finding}">zum Befund</a>` : ""}</dd>
+    <dt>Ursache</dt><dd>${esc(f.cause)}</dd><dt>Abhilfe</dt><dd>${esc(f.fix)}</dd>
+    ${f.refs.length ? `<dt>Quellen</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
+  $("ex-detail").innerHTML = `<div class="muted">Zeile ${d.line}${d.event != null ? ` · <a class="ref" data-log="${d.event}">in der Log-Ansicht</a>` : ""}</div>
+    <pre>${withCodes(d.text)}</pre>
+    ${fs || '<p class="muted">Kein Befund auf dieser Zeile.</p>'}
+    ${d.codes.length ? `<h2>Codes</h2>${codesHtml(d.codes)}` : ""}`;
+}
+$("ex-detail").addEventListener("click", (e) => {
+  const l = e.target.closest("[data-log]");
+  if (l) { e.stopPropagation(); jumpTo(Number(l.dataset.log)); return; }
+  const f = e.target.closest("[data-finding]");
+  if (f) {
+    e.stopPropagation();
+    show("findings");
+    const cards = document.querySelectorAll("#finding-list .card");
+    const fi = report.findings[Number(f.dataset.finding)];
+    for (const c of cards) if (fi && c.textContent.includes(fi.rule_id)) { c.scrollIntoView({ block: "start" }); break; }
+  }
+});
+
+async function runSearch() {
+  const q = $("ex-search").value;
+  ex.hits = q && ex.meta ? await invoke("explorer_search", { text: q }) : [];
+  ex.hitPos = -1;
+  $("ex-hits").textContent = q ? `${ex.hits.length} Treffer` : "";
+  renderMap();
+  renderReader();
+}
+let exSearchTimer = null;
+$("ex-search").addEventListener("input", () => { clearTimeout(exSearchTimer); exSearchTimer = setTimeout(runSearch, 250); });
+$("ex-search").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !ex.hits.length) return;
+  ex.hitPos = (ex.hitPos + (e.shiftKey ? -1 + ex.hits.length : 1)) % ex.hits.length;
+  const pos = ex.hits[ex.hitPos];
+  $("ex-hits").textContent = `${ex.hitPos + 1}/${ex.hits.length} Treffer`;
+  selectRow(pos); exScrollTo(pos); renderReader();
+});
+function stepMark(dir) {
+  if (!ex.meta || !ex.meta.marks.length) return;
+  const cur = ex.sel ?? (dir > 0 ? -1 : ex.meta.total);
+  const list = ex.meta.marks.map((m) => m[0]);
+  const next = dir > 0 ? list.find((p) => p > cur) : [...list].reverse().find((p) => p < cur);
+  const pos = next ?? (dir > 0 ? list[0] : list[list.length - 1]);
+  selectRow(pos); exScrollTo(pos); renderReader();
+}
+$("ex-next").onclick = () => stepMark(1);
+$("ex-prev").onclick = () => stepMark(-1);
+
+/// Open the explorer at the file and line of an event; false if not possible.
+async function explorerJump(idx) {
+  const loc = await invoke("explorer_locate", { idx });
+  if (!loc) return false;
+  show("explorer");
+  const it = ex.items[loc.id];
+  if (it) {
+    const parts = it.path.split("/");
+    for (let i = 1; i < parts.length; i++) ex.open.add(parts.slice(0, i).join("/"));
+  }
+  await openFile(loc.id, loc.line);
+  return true;
+}
 
 // ---------- code tooltips (from the embedded error-code database)
 document.addEventListener("mouseover", async (e) => {

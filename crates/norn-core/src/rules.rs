@@ -29,6 +29,8 @@ pub struct RuleTests {
     pub no_match: Vec<String>,
     /// Source name used for the test events (default: "appworkload").
     pub source: Option<String>,
+    /// Component (provider) of the test events.
+    pub component: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -235,9 +237,11 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
         if r.def.tests.should_match.is_empty() {
             fails.push(format!("{}: kein Testfall (tests.match)", r.def.id));
         }
+        let comp = r.def.tests.component.clone().unwrap_or_default();
         for line in &r.def.tests.should_match {
             let mut ev = Event::new(&src, "test.log", 1, line.clone());
             ev.level = Level::Error;
+            ev.component = comp.clone();
             if !r.matches(&ev) {
                 fails.push(format!("{}: trifft nicht auf «{line}»", r.def.id));
             }
@@ -245,6 +249,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
         for line in &r.def.tests.no_match {
             let mut ev = Event::new(&src, "test.log", 1, line.clone());
             ev.level = Level::Error;
+            ev.component = comp.clone();
             if r.matches(&ev) {
                 fails.push(format!("{}: trifft fälschlich auf «{line}»", r.def.id));
             }

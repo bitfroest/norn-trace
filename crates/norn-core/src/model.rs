@@ -171,6 +171,9 @@ pub struct SourceInfo {
     pub kind: String,
     pub events: usize,
     pub note: String,
+    /// Decoding status of binary formats (ETL: dekodiert / teilweise / WPP-Lücke).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

@@ -441,13 +441,14 @@ pub fn html(r: &Report) -> String {
     }
     let _ = write!(o, "</table>");
 
-    let _ = write!(o, "<h2>Quellen</h2><details><summary>{} Dateien, {} Archive</summary><table><tr><th>Datei</th><th>Format</th><th>Einträge</th><th>Hinweis</th></tr>", r.sources.len(), r.archives.len());
+    let _ = write!(o, "<h2>Quellen</h2><details><summary>{} Dateien, {} Archive</summary><table><tr><th>Datei</th><th>Format</th><th>Status</th><th>Einträge</th><th>Hinweis</th></tr>", r.sources.len(), r.archives.len());
     for src in &r.sources {
         let _ = write!(
             o,
-            "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td class=\"muted\">{}</td></tr>",
+            "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"muted\">{}</td></tr>",
             esc(&src.file),
             esc(&src.kind),
+            esc(src.status.as_deref().unwrap_or("")),
             src.events,
             esc(&src.note)
         );

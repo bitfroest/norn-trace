@@ -5,6 +5,8 @@
 pub mod analyze;
 pub mod cabx;
 pub mod codes;
+pub mod etw;
+pub mod explore;
 pub mod flows;
 pub mod input;
 pub mod mask;
@@ -16,5 +18,8 @@ pub mod rules;
 pub mod text;
 pub mod timeline;
 pub mod update;
+
+#[cfg(test)]
+mod e2e_tests;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

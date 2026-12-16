@@ -1,0 +1,689 @@
+//! Manifest-based events: schema model, decoding of the payload by schema,
+//! parsing of embedded `TRACE_EVENT_INFO` blobs and of the built-in templates.
+//!
+//! Schemas come from two clean sources:
+//! 1. `TRACE_EVENT_INFO` blobs that Windows embeds when it merges a trace
+//!    (classic records of the "EventMetadata" class, see [`EVENT_METADATA_GUID`]).
+//!    Layout per the public tdh.h documentation (`TRACE_EVENT_INFO`,
+//!    `EVENT_PROPERTY_INFO`).
+//! 2. Templates generated from the manifest dumps of airbus-cert/etl-parser
+//!    (Apache-2.0), see `data/etw-templates.tsv` and THIRD_PARTY_NOTICES.
+
+use super::reader::{u16_at, u32_at};
+use super::value::*;
+use super::Guid;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// Class GUID of the "EventMetadata" records that carry `TRACE_EVENT_INFO` blobs.
+pub const EVENT_METADATA_GUID: Guid = Guid([
+    0xc1, 0xf6, 0xcc, 0xbb, 0xd1, 0x6c, 0xc4, 0x48, 0x80, 0xff, 0x83, 0x94, 0x82, 0xe3, 0x76, 0x71,
+]);
+
+// PROPERTY_FLAGS
+const PROPERTY_STRUCT: u32 = 0x1;
+const PROPERTY_PARAM_LENGTH: u32 = 0x2;
+const PROPERTY_PARAM_COUNT: u32 = 0x4;
+const PROPERTY_PARAM_FIXED_LENGTH: u32 = 0x10;
+const PROPERTY_PARAM_FIXED_COUNT: u32 = 0x20;
+
+#[derive(Debug, Clone, Default)]
+pub struct Prop {
+    pub name: String,
+    pub flags: u32,
+    pub in_type: u16,
+    pub out_type: u16,
+    /// Fixed count or index of the count property.
+    pub count: u16,
+    /// Fixed length or index of the length property.
+    pub length: u16,
+    pub struct_start: u16,
+    pub struct_members: u16,
+    /// Multiplier for a length taken from another property (template `B2@`).
+    pub len_scale: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaSource {
+    /// `TRACE_EVENT_INFO` embedded in an ETL file of the same bundle.
+    Embedded,
+    /// Built-in template.
+    Template,
+}
+
+#[derive(Debug, Clone)]
+pub struct Schema {
+    pub provider: String,
+    pub event_name: String,
+    pub channel: String,
+    pub message: String,
+    pub props: Vec<Prop>,
+    pub top: usize,
+    pub source: SchemaSource,
+}
+
+pub struct Decoded {
+    pub fields: Vec<(String, String)>,
+    pub complete: bool,
+    pub message: Option<String>,
+}
+
+/// Decode a payload with a schema.
+pub fn decode(s: &Schema, data: &[u8], ptr: usize) -> Decoded {
+    let mut st = State {
+        s,
+        d: data,
+        cur: 0,
+        ptr,
+        vals: vec![None; s.props.len()],
+        tops: vec![None; s.top],
+        out: Vec::new(),
+    };
+    let mut complete = true;
+    for i in 0..s.top.min(s.props.len()) {
+        match st.prop(i, "", true) {
+            Some(v) => st.tops[i] = v,
+            None => {
+                complete = false;
+                break;
+            }
+        }
+    }
+    if complete && st.cur < data.len() && data[st.cur..].iter().any(|&b| b != 0) {
+        complete = false;
+    }
+    let message = (complete && !s.message.is_empty()).then(|| render_message(&s.message, &st.tops));
+    Decoded {
+        fields: st.out,
+        complete,
+        message,
+    }
+}
+
+struct State<'a> {
+    s: &'a Schema,
+    d: &'a [u8],
+    cur: usize,
+    ptr: usize,
+    vals: Vec<Option<u64>>,
+    tops: Vec<Option<String>>,
+    out: Vec<(String, String)>,
+}
+
+impl State<'_> {
+    fn param(&self, idx: u16) -> Option<usize> {
+        self.vals
+            .get(idx as usize)
+            .copied()
+            .flatten()
+            .map(|v| v as usize)
+    }
+
+    /// Decode property `i`; returns its rendered value (for message inserts).
+    fn prop(&mut self, i: usize, prefix: &str, top: bool) -> Option<Option<String>> {
+        let p = self.s.props.get(i)?.clone();
+        let name = if prefix.is_empty() {
+            p.name.clone()
+        } else {
+            format!("{prefix}.{}", p.name)
+        };
+        let (count, array) = if p.flags & PROPERTY_PARAM_COUNT != 0 {
+            (self.param(p.count)?, true)
+        } else {
+            let fixed = p.flags & PROPERTY_PARAM_FIXED_COUNT != 0 || p.count > 1;
+            (if fixed { p.count as usize } else { 1 }, fixed)
+        };
+        if count > 4096 {
+            return None;
+        }
+        if p.flags & PROPERTY_STRUCT != 0 {
+            for k in 0..count {
+                let sub = if array {
+                    format!("{name}[{k}]")
+                } else {
+                    name.clone()
+                };
+                let start = p.struct_start as usize;
+                for m in start..start + p.struct_members as usize {
+                    self.prop(m, &sub, false)?;
+                }
+            }
+            return Some(None);
+        }
+        let length = if p.flags & PROPERTY_PARAM_LENGTH != 0 {
+            Some(self.param(p.length)? * p.len_scale.max(1) as usize)
+        } else if p.flags & PROPERTY_PARAM_FIXED_LENGTH != 0 || p.length > 0 {
+            Some(p.length as usize)
+        } else {
+            None
+        };
+        let mut vals = Vec::new();
+        for k in 0..count {
+            let (v, num) = self.element(&p, &name, length)?;
+            if k == 0 && !array {
+                self.vals[i] = num;
+            }
+            if k < MAX_ARRAY {
+                vals.push(v);
+            }
+        }
+        let rendered = if array {
+            if count > MAX_ARRAY {
+                vals.push(format!("… ({count})"));
+            }
+            clip(format!("[{}]", vals.join(", ")))
+        } else {
+            vals.pop().unwrap_or_default()
+        };
+        let _ = top;
+        self.out.push((name, rendered.clone()));
+        Some(Some(rendered))
+    }
+
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let s = self.d.get(self.cur..self.cur.checked_add(n)?)?;
+        self.cur += n;
+        Some(s)
+    }
+
+    fn rest(&mut self) -> &[u8] {
+        let s = &self.d[self.cur.min(self.d.len())..];
+        self.cur = self.d.len();
+        s
+    }
+
+    fn element(
+        &mut self,
+        p: &Prop,
+        name: &str,
+        length: Option<usize>,
+    ) -> Option<(String, Option<u64>)> {
+        let o = p.out_type;
+        let hex = matches!(o, 16..=19 | 29 | 31 | 32);
+        Some(match p.in_type {
+            0 => (String::new(), None),
+            1 => {
+                let s = match length {
+                    Some(n) if n > 0 => utf16_len(self.take(n * 2)?),
+                    _ => {
+                        let (s, n) = utf16z(self.d.get(self.cur..)?);
+                        self.cur += n;
+                        s
+                    }
+                };
+                (clip(s), None)
+            }
+            2 => {
+                let s = match length {
+                    Some(n) if n > 0 => lossy8(self.take(n)?).trim_end_matches('\0').to_string(),
+                    _ => {
+                        let (s, n) = ansiz(self.d.get(self.cur..)?);
+                        self.cur += n;
+                        s
+                    }
+                };
+                (clip(s), None)
+            }
+            3 => {
+                let v = self.take(1)?[0] as i8;
+                (v.to_string(), Some(v as u64))
+            }
+            4 => {
+                let v = self.take(1)?[0];
+                let s = if hex {
+                    format!("0x{v:02X}")
+                } else if o == 13 {
+                    (v != 0).to_string()
+                } else {
+                    v.to_string()
+                };
+                (s, Some(v as u64))
+            }
+            5 => {
+                let v = u16_at(self.take(2)?, 0)? as i16;
+                (v.to_string(), Some(v as u64))
+            }
+            6 => {
+                let v = u16_at(self.take(2)?, 0)?;
+                let s = if hex {
+                    format!("0x{v:04X}")
+                } else if o == 22 {
+                    u16::from_be(v).to_string()
+                } else {
+                    v.to_string()
+                };
+                (s, Some(v as u64))
+            }
+            7 => {
+                let v = u32_at(self.take(4)?, 0)? as i32;
+                (fmt_i32(name, v, hex), Some(v as u32 as u64))
+            }
+            8 => {
+                let v = u32_at(self.take(4)?, 0)?;
+                let s = if o == 23 {
+                    let b = v.to_le_bytes();
+                    format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
+                } else if o == 13 {
+                    (v != 0).to_string()
+                } else {
+                    fmt_u32(name, v, hex)
+                };
+                (s, Some(v as u64))
+            }
+            9 => {
+                let v = u64v(self.take(8)?, 0)? as i64;
+                (v.to_string(), Some(v as u64))
+            }
+            10 => {
+                let v = u64v(self.take(8)?, 0)?;
+                let s = if hex {
+                    format!("0x{v:016X}")
+                } else {
+                    v.to_string()
+                };
+                (s, Some(v))
+            }
+            11 => {
+                let b = self.take(4)?;
+                (
+                    f32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string(),
+                    None,
+                )
+            }
+            12 => {
+                let b = self.take(8)?;
+                let mut a = [0u8; 8];
+                a.copy_from_slice(b);
+                (f64::from_le_bytes(a).to_string(), None)
+            }
+            13 => {
+                let v = u32_at(self.take(4)?, 0)?;
+                ((v != 0).to_string(), Some(v as u64))
+            }
+            14 => {
+                let b = match length {
+                    Some(n) => self.take(n)?,
+                    None => self.rest(),
+                };
+                if p.len_scale == 2 {
+                    (clip(utf16_len(b)), None)
+                } else {
+                    (hex_bytes(b), None)
+                }
+            }
+            15 => {
+                let g = guid_at(self.take(16)?, 0)?;
+                (g.to_string(), None)
+            }
+            16 | 30 => {
+                if self.ptr == 4 {
+                    let v = u32_at(self.take(4)?, 0)?;
+                    (format!("0x{v:08X}"), Some(v as u64))
+                } else {
+                    let v = u64v(self.take(8)?, 0)?;
+                    (format!("0x{v:016X}"), Some(v))
+                }
+            }
+            17 => {
+                let v = u64v(self.take(8)?, 0)? as i64;
+                (filetime(v), None)
+            }
+            18 => (systemtime(self.take(16)?)?, None),
+            19 => {
+                let (s, n) = sid(self.d.get(self.cur..)?)?;
+                self.cur += n;
+                (s, None)
+            }
+            32 => {
+                self.take(2 * self.ptr)?;
+                let (s, n) = sid(self.d.get(self.cur..)?)?;
+                self.cur += n;
+                (s, None)
+            }
+            20 => {
+                let v = u32_at(self.take(4)?, 0)?;
+                (format!("0x{v:08X}"), Some(v as u64))
+            }
+            21 => {
+                let v = u64v(self.take(8)?, 0)?;
+                (format!("0x{v:016X}"), Some(v))
+            }
+            22 | 24 => {
+                let raw = u16_at(self.take(2)?, 0)?;
+                let n = if p.in_type == 24 {
+                    raw.swap_bytes()
+                } else {
+                    raw
+                } as usize;
+                (clip(utf16_len(self.take(n)?)), None)
+            }
+            23 | 25 => {
+                let raw = u16_at(self.take(2)?, 0)?;
+                let n = if p.in_type == 25 {
+                    raw.swap_bytes()
+                } else {
+                    raw
+                } as usize;
+                (clip(lossy8(self.take(n)?)), None)
+            }
+            26 => {
+                let b = match length {
+                    Some(n) => self.take(n * 2)?,
+                    None => self.rest(),
+                };
+                (clip(utf16_len(b)), None)
+            }
+            27 => {
+                let b = match length {
+                    Some(n) => self.take(n)?,
+                    None => self.rest(),
+                };
+                (clip(lossy8(b)), None)
+            }
+            28 => {
+                let v = u16_at(self.take(2)?, 0)?;
+                (String::from_utf16_lossy(&[v]), None)
+            }
+            29 => ((self.take(1)?[0] as char).to_string(), None),
+            31 => {
+                let n = u32_at(self.take(4)?, 0)? as usize;
+                (hex_bytes(self.take(n)?), None)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Insert values into an event message template (`%1`, `%2!s!`, `%n`, `%t`, `%%`).
+pub fn render_message(tpl: &str, tops: &[Option<String>]) -> String {
+    let mut out = String::with_capacity(tpl.len() + 32);
+    let b = tpl.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 1 < b.len() {
+            let c = b[i + 1];
+            if c.is_ascii_digit() {
+                let mut j = i + 1;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let n: usize = tpl[i + 1..j].parse().unwrap_or(0);
+                // optional printf-style format spec: !s!
+                if j < b.len() && b[j] == b'!' {
+                    if let Some(k) = tpl[j + 1..].find('!') {
+                        j = j + 1 + k + 1;
+                    }
+                }
+                if let Some(Some(v)) = n.checked_sub(1).and_then(|k| tops.get(k)) {
+                    out.push_str(v);
+                }
+                i = j;
+                continue;
+            }
+            match c {
+                b'n' | b't' | b'r' | b'b' => {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                b'%' => {
+                    out.push('%');
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = tpl[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    let s = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    clip(s)
+}
+
+fn str_at(b: &[u8], off: u32) -> String {
+    if off == 0 || off as usize >= b.len() {
+        return String::new();
+    }
+    utf16z(&b[off as usize..]).0.trim().to_string()
+}
+
+/// Parse a `TRACE_EVENT_INFO` blob; returns the key and the schema.
+pub fn parse_tei(b: &[u8]) -> Option<((Guid, u16, u8), Schema)> {
+    if b.len() < 0x70 {
+        return None;
+    }
+    let provider = Guid::from_le(&b[0..16]);
+    let id = u16_at(b, 0x20)?;
+    let version = b[0x22];
+    let decoding = u32_at(b, 0x30)?;
+    let prov_name = str_at(b, u32_at(b, 0x34)?);
+    let channel = str_at(b, u32_at(b, 0x3C)?);
+    let task = str_at(b, u32_at(b, 0x44)?);
+    let opcode = str_at(b, u32_at(b, 0x48)?);
+    let message = str_at(b, u32_at(b, 0x4C)?);
+    let name_off = u32_at(b, 0x5C)?;
+    let count = u32_at(b, 0x64)? as usize;
+    let top = u32_at(b, 0x68)? as usize;
+    if count > 512 || top > count || b.len() < 0x70 + 24 * count {
+        return None;
+    }
+    let mut props = Vec::with_capacity(count);
+    for k in 0..count {
+        let o = 0x70 + 24 * k;
+        let flags = u32_at(b, o)?;
+        let mut p = Prop {
+            name: str_at(b, u32_at(b, o + 4)?),
+            flags,
+            count: u16_at(b, o + 16)?,
+            length: u16_at(b, o + 18)?,
+            len_scale: 1,
+            ..Default::default()
+        };
+        if flags & PROPERTY_STRUCT != 0 {
+            p.struct_start = u16_at(b, o + 8)?;
+            p.struct_members = u16_at(b, o + 10)?;
+        } else {
+            p.in_type = u16_at(b, o + 8)?;
+            p.out_type = u16_at(b, o + 10)?;
+        }
+        props.push(p);
+    }
+    // Event name: TraceLogging/"EventName" when present (decoding source 3),
+    // otherwise task and opcode names of the manifest.
+    let mut event_name = if decoding == 3 {
+        str_at(b, name_off)
+    } else {
+        String::new()
+    };
+    if event_name.is_empty() {
+        event_name = match (
+            task.is_empty(),
+            opcode.is_empty() || opcode.starts_with("win:"),
+        ) {
+            (false, false) => format!("{task}/{opcode}"),
+            (false, true) => task,
+            (true, false) => opcode,
+            _ => String::new(),
+        };
+    }
+    Some((
+        (provider, id, version),
+        Schema {
+            provider: prov_name,
+            event_name,
+            channel,
+            message,
+            props,
+            top,
+            source: SchemaSource::Embedded,
+        },
+    ))
+}
+
+const PROVIDERS_TSV: &str = include_str!("../../data/etw-providers.tsv");
+const TEMPLATES_TSV: &str = include_str!("../../data/etw-templates.tsv");
+
+/// Provider names from the built-in table.
+pub fn provider_names() -> &'static HashMap<Guid, &'static str> {
+    static M: OnceLock<HashMap<Guid, &'static str>> = OnceLock::new();
+    M.get_or_init(|| {
+        let mut m = HashMap::new();
+        for line in PROVIDERS_TSV.lines() {
+            let mut it = line.split('\t');
+            if it.next() != Some("P") {
+                continue;
+            }
+            if let (Some(g), Some(n)) = (it.next().and_then(Guid::parse), it.next()) {
+                m.insert(g, n);
+            }
+        }
+        // Providers that are not in the generated table but occur in Intune bundles.
+        for (g, n) in EXTRA_PROVIDERS {
+            if let Some(g) = Guid::parse(g) {
+                m.entry(g).or_insert(*n);
+            }
+        }
+        m
+    })
+}
+
+/// Additional public provider names (documented by Microsoft).
+const EXTRA_PROVIDERS: &[(&str, &str)] = &[(
+    "945a8954-c147-4acd-923f-40c45405a658",
+    "Microsoft-Windows-WindowsUpdateClient",
+)];
+
+/// Built-in templates keyed by (provider, event id, version).
+pub fn templates() -> &'static HashMap<(Guid, u16, u8), Schema> {
+    static M: OnceLock<HashMap<(Guid, u16, u8), Schema>> = OnceLock::new();
+    M.get_or_init(|| {
+        let names = provider_names();
+        let mut m = HashMap::new();
+        for line in TEMPLATES_TSV.lines() {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 4 || cols[0] != "E" {
+                continue;
+            }
+            let (Some(g), Ok(id), Ok(ver)) = (
+                Guid::parse(cols[1]),
+                cols[2].parse::<u16>(),
+                cols[3].parse::<u8>(),
+            ) else {
+                continue;
+            };
+            let spec = cols.get(4).copied().unwrap_or("");
+            if let Some(props) = template_props(spec) {
+                let top = props.len();
+                m.insert(
+                    (g, id, ver),
+                    Schema {
+                        provider: names.get(&g).map(|s| s.to_string()).unwrap_or_default(),
+                        event_name: String::new(),
+                        channel: String::new(),
+                        message: String::new(),
+                        props,
+                        top,
+                        source: SchemaSource::Template,
+                    },
+                );
+            }
+        }
+        m
+    })
+}
+
+fn template_props(spec: &str) -> Option<Vec<Prop>> {
+    let mut props: Vec<Prop> = Vec::new();
+    if spec.is_empty() {
+        return Some(props);
+    }
+    for f in spec.split(',') {
+        let (name, ty) = f.split_once(':')?;
+        let mut p = Prop {
+            name: name.to_string(),
+            len_scale: 1,
+            ..Default::default()
+        };
+        let simple = |t: &str| -> Option<u16> {
+            Some(match t {
+                "W" => 1,
+                "A" => 2,
+                "i8" => 3,
+                "u8" => 4,
+                "i16" => 5,
+                "u16" => 6,
+                "i32" => 7,
+                "u32" => 8,
+                "i64" => 9,
+                "u64" => 10,
+                "f32" => 11,
+                "f64" => 12,
+                "G" => 15,
+                "ST" => 18,
+                "SID" => 19,
+                _ => return None,
+            })
+        };
+        if let Some(t) = simple(ty) {
+            p.in_type = t;
+        } else if let Some(n) = ty.strip_prefix("B=") {
+            p.in_type = 14;
+            p.flags = PROPERTY_PARAM_FIXED_LENGTH;
+            p.length = n.parse().ok()?;
+        } else {
+            let r = ty.strip_prefix("B@").or_else(|| ty.strip_prefix("B2@"))?;
+            p.in_type = 14;
+            p.flags = PROPERTY_PARAM_LENGTH;
+            p.length = props.iter().position(|q| q.name == r)? as u16;
+            if ty.starts_with("B2@") {
+                p.len_scale = 2;
+            }
+        }
+        props.push(p);
+    }
+    Some(props)
+}
+
+/// Heuristic rendering of a payload without schema: UTF-16 strings and 32-bit words.
+pub fn raw_fields(d: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut n = 0usize;
+    while i < d.len() && out.len() < 24 {
+        n += 1;
+        // UTF-16 string: at least 3 printable units followed by a terminator
+        let mut j = i;
+        while j + 1 < d.len() {
+            let u = u16::from_le_bytes([d[j], d[j + 1]]);
+            if u == 0 || !(0x20..0xD800).contains(&u) {
+                break;
+            }
+            j += 2;
+        }
+        let units = (j - i) / 2;
+        if units >= 3 && j + 1 < d.len() && d[j] == 0 && d[j + 1] == 0 {
+            out.push((format!("raw{n}"), clip(utf16_len(&d[i..j]))));
+            i = j + 2;
+            continue;
+        }
+        if i + 4 <= d.len() {
+            let v = u32_at(d, i).unwrap_or(0);
+            let s = if v >= 0x8000_0000 {
+                format!("0x{v:08X}")
+            } else {
+                v.to_string()
+            };
+            out.push((format!("raw{n}"), s));
+            i += 4;
+        } else {
+            out.push((format!("raw{n}"), hex_bytes(&d[i..])));
+            break;
+        }
+    }
+    if i < d.len() {
+        out.push(("raw_rest".into(), format!("{} Bytes", d.len() - i)));
+    }
+    out
+}

@@ -11,7 +11,11 @@ code, rules format and this README are English.
 - **Window** (Windows): drag a ZIP onto the window or the exe, browse findings,
   flows, timeline, sources & gaps and a CMTrace-style log viewer (virtual
   scrolling for millions of lines, error-code tooltips, full-text search, jump
-  from a finding to its evidence line). Export to HTML / Markdown / JSON.
+  from a finding to its evidence line) and an **Explorer**: the real folder
+  tree of the package (archives resolved, finding badges, gap markers), a
+  reader for every file (ETL/EVTX as decoded rows, findings highlighted, jump
+  bar, search) and a detail pane with rule and code explanation.
+  Export to HTML / Markdown / JSON.
 - **CLI** (Windows, Linux): `norn-trace analyze …` writes standalone HTML
   (no CDN, light/dark, severity filter), Markdown (ticket text) and JSON.
 - **Nothing leaves the machine.** The only network access is the explicit
@@ -40,7 +44,8 @@ double-clicked. The window is for people, the CLI for scripts and tickets.
 ```text
 norn-trace <zip|folder|file>                 # drag & drop mode: report next to the input
 norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json]
-                   [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--etl] [--full]
+                   [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
+                   [--keep-extracted DIR]
 norn-trace codes <0x87D1041C | -2016345060 | 1603>
 norn-trace rules [--rules DIR]               # self-test built-in (and extra) rules
 norn-trace self-update [--check]
@@ -55,8 +60,12 @@ norn-trace version
 - `--full`: keep every line of every text log (default: all IME/PSADT lines,
   MSI key lines plus the lines before each `Return value 3`, warnings/errors of
   everything else).
-- `--etl` (Windows only, experimental): decode `.etl` via `tracerpt.exe`.
-  Otherwise ETL files are listed as a gap.
+- ETL files are decoded natively on every platform (default). `--no-etl`
+  skips them (they are then listed as a gap). On Windows `tracerpt.exe` is
+  used only as fallback when a file cannot be read natively.
+- Everything (nested ZIP/CAB) is unpacked into a private temporary working
+  folder that is removed when the run ends. `--keep-extracted DIR` keeps the
+  unpacked tree in `DIR` (must be empty or new).
 
 ## What it reads
 
@@ -67,6 +76,7 @@ norn-trace version
 | CMTrace logs | IME (`IntuneManagementExtension`, `AppWorkload`, `AgentExecutor`, `AppActionProcessor`, `HealthScripts`), ConfigMgr-style, PSADT v3/v4 (each with its own time-zone convention). Rotated files are merged. |
 | Plain logs | ISO / US / German timestamps, MSI verbose logs (midnight rollover), Windows Update `ReportingEvents.log`. |
 | `.evtx` | via the `evtx` crate; DeviceManagement-Enterprise-Diagnostics-Provider, ModernDeployment, AAD, MsiInstaller, User Device Registration, Provisioning, Shell-Core in full; System/Application boot markers and level 1–3. |
+| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package) or with a template from public manifest data; other manifest events show provider, ID, level and raw fields. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Quellen & Lücken" shows per ETL: dekodiert / teilweise / WPP-Lücke. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
 | `.reg`, `dsregcmd /status`, command outputs | registry exports (IME `Win32Apps` enforcement state with error codes), join/PRT/MDM state. |
 
 ## Timeline and flows
@@ -84,12 +94,14 @@ payloads. PSADT logs are linked to their app via the IMECache path.
 
 ## Rules
 
-46 YAML rules (21 blocker, 14 warning, 7 context, 4 noise) are embedded;
+55 YAML rules (23 blocker, 19 warning, 9 context, 4 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. Line rules carry their own test
 lines; detector rules (reboot pending after 3010, reboot during install, not
 detected after success, time jump, dsregcmd not joined / no PRT / no MDM) are
-covered by unit tests. See [docs/RULES.md](docs/RULES.md).
+covered by unit tests. ETL rules (`ETL-*`, source `etl:*`) catch Windows Update
+install/scan/download failures with their result code, USO errors, Autopilot
+and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).
 
 ## Error codes
 

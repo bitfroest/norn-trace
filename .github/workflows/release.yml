@@ -14,7 +14,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
       - name: Checks
@@ -28,7 +28,7 @@ jobs:
           mkdir -p dist
           cp target/release/norn-trace dist/norn-trace-x86_64-unknown-linux-gnu
           ./dist/norn-trace-x86_64-unknown-linux-gnu version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: dist/*
@@ -36,7 +36,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: rustup update stable; rustup default stable
       - name: Test
@@ -50,7 +50,7 @@ jobs:
           cp target/release/norn-trace.exe dist/norn-trace-cli-x86_64-pc-windows-msvc.exe
           cp crates/norn-app/target/release/norn-trace-app.exe dist/norn-trace-x86_64-pc-windows-msvc.exe
           ./dist/norn-trace-cli-x86_64-pc-windows-msvc.exe version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist/*
@@ -59,8 +59,8 @@ jobs:
     needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

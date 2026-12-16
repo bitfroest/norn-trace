@@ -2,7 +2,7 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. Rule texts are German (the reports are German); this page lists them as they ship.
 
-46 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+55 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
@@ -15,13 +15,13 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
     regex: '(?i)...'           # on the first 4 KB of the record
     not: '...'                 # optional exclusion
     source: '^(appworkload)$'  # optional: logical source (rotation suffix removed)
-    component: '...'           # optional: CMTrace component
+    component: '...'           # optional: CMTrace component (ETL: provider name)
     level: warning             # optional minimum level
   # or instead of match: detector: <built-in detector>
   cause: "..."
   fix: "..."
   refs: [https://...]
-  tests: { match: ['...'], no_match: ['...'], source: appworkload }
+  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...' }
 ```
 
 Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, `time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`.
@@ -121,6 +121,29 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: Die ESP hat ihr Zeitlimit erreicht, bevor alle verfolgten Apps/Richtlinien fertig waren.
 - Fix: In der Zeitachse die App bzw. Richtlinie suchen, die zuletzt lief; ESP-Zeitlimit und die Liste der blockierenden Apps prüfen.
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors>
+
+### ETL-AUTOPILOT-ERROR — blocker
+
+**Autopilot (ETL): Fehler im ModernDeployment-Ablauf**
+
+- Match: `(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}`
+- Source: `^etl:`
+- Cause: Der Autopilot-/ModernDeployment-Provider meldet einen Fehler (z. B. Profil-Download, ZTD-Registrierung, Self-Deploying/TPM-Attestierung).
+- Fix: Code nachschlagen; Autopilot-Profilzuweisung und Geräte-Hash in Intune, TPM-Status und Netzwerk-Erreichbarkeit (ztd.dds.microsoft.com, login.microsoftonline.com) prüfen.
+- Ref: <https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq>
+- Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors>
+
+### ETL-WU-INSTALL-FAILED — blocker
+
+**Windows Update (ETL): Installation eines Updates fehlgeschlagen**
+
+- Match: `(?i)((install(ation)?|commit)[^\n]{0,160}\bfail(ed|ure|s)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· (InstallResult|DriverInstallResult|Commit|Install)\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult|extendedErrorResult|installResult)=0x[8C][0-9A-F]{7})`
+- Not: `\*FAILED\* \[0x`
+- Source: `^etl:`
+- Cause: Der Windows-Update-Agent bzw. Update Orchestrator meldet einen Fehler beim Installieren oder Übernehmen (Commit) eines Updates. Die Code-Erklärung nennt die Ursache (z. B. 0x80070643 Installationsfehler, 0x800F0922 Systemreservierte Partition/Netz, 0x80240034 Download fehlgeschlagen).
+- Fix: Code in der Erklärung nachschlagen; betroffenes Update in der Zeitachse (ETL Windows Update / USO) suchen. Bei Servicing-Fehlern (0x800F....) DISM /Online /Cleanup-Image /RestoreHealth und CBS.log prüfen; Update-Ring und Neustartfristen in Intune prüfen.
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Ref: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors>
 
 ### INSTALL-NOT-DETECTED — blocker
 
@@ -292,6 +315,63 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Fix: Unter Einstellungen > Konten > Auf Arbeits- oder Schulkonto zugreifen das vorhandene Konto entfernen; danach neu registrieren.
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors>
 
+### ETL-CSP-COMMAND-FAILED — warning
+
+**MDM (ETL): CSP-Befehl fehlgeschlagen (ConfigManager2)**
+
+- Match: `(?i)\bResult=0x[8C][0-9A-F]{7}`
+- Source: `^etl:`
+- Cause: ConfigManager2 verarbeitet die OMA-URI-/CSP-Befehle aus Intune; ein Befehl wurde mit Fehler beendet (z. B. 0x86000011 Knoten nicht gefunden, 0x80070005 Zugriff verweigert, 0x82B00006 nicht unterstützt).
+- Fix: URI im Ereignis mit dem Profil in Intune abgleichen (Tippfehler, Windows-Edition/Version unterstützt den CSP?); Code nachschlagen.
+- Ref: <https://learn.microsoft.com/en-us/windows/client-management/mdm/configuration-service-provider-reference>
+- Ref: <https://learn.microsoft.com/en-us/windows/client-management/oma-dm-protocol-support>
+
+### ETL-MDM-ERROR — warning
+
+**MDM (ETL): DeviceManagement-Provider meldet Fehler**
+
+- Match: `(?i)\b(hresult|hr|result|error\w*|status)=0x[8C][0-9A-F]{7}`
+- Source: `^etl:`
+- Cause: Der MDM-Client (OMA-DM, CSP-Verarbeitung, Win32/MSI-Verteilung über EnterpriseDesktopAppManagement) meldet einen Fehler mit Code.
+- Fix: Code nachschlagen; betroffene Richtlinie/CSP in der Meldung suchen und in Intune den Konfigurationsstatus des Geräts vergleichen.
+- Ref: <https://learn.microsoft.com/en-us/windows/client-management/mdm-diagnose-faq>
+- Ref: <https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants>
+
+### ETL-USO-ERROR — warning
+
+**Update Orchestrator (USO) meldet Fehler**
+
+- Match: `(?i)(FallbackError|Error\w*|Fail\w*)\b[^\n]{0,400}\b(wilResult\.hresult|hr|hresult|LastResult)=0x[8C][0-9A-F]{7}`
+- Source: `^etl:`
+- Cause: Der Update Session Orchestrator (UsoSvc) bzw. die Update-Oberfläche meldet einen Fehler; er steuert Suche, Download, Installation und Neustart für Windows Update for Business.
+- Fix: Code nachschlagen; Zeitpunkt in der Zeitachse mit Windows-Update-ETL und Neustarts vergleichen; Update-Ring-Richtlinien (Aktiv-Stunden, Fristen) prüfen.
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works>
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+
+### ETL-WU-DOWNLOAD-FAILED — warning
+
+**Windows Update (ETL): Download fehlgeschlagen**
+
+- Match: `(?i)(download\w*[^\n]{0,160}\bfail(ed|ure)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Download\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})`
+- Not: `\*FAILED\* \[0x`
+- Source: `^etl:`
+- Cause: Ein Update-Download wurde mit Fehler beendet (BITS/Delivery Optimization, Netz, Speicherplatz, Proxy).
+- Fix: Code nachschlagen; Delivery-Optimization- und BITS-Erreichbarkeit, freien Speicher und Proxy-Einstellungen prüfen.
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq>
+
+### ETL-WU-SCAN-FAILED — warning
+
+**Windows Update (ETL): Suche nach Updates fehlgeschlagen**
+
+- Match: `(?i)(\b(scan|search(ing)?|sync(hroniz\w+)?)\b[^\n]{0,120}\bfail(ed|ure)?\b[^\n]{0,120}0x[8C][0-9A-F]{7}|Exit code = 0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Scan\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})`
+- Not: `\*FAILED\* \[0x`
+- Source: `^etl:`
+- Cause: Die Update-Suche (WSUS/Windows Update for Business/Store) wurde mit Fehler beendet. Häufig: Proxy/Firewall (0x8024402C, 0x80072EE2), Dienst-Endpunkt nicht erreichbar, beschädigte Datenbank (0x8024A000).
+- Fix: Netzwerk- und Proxy-Erreichbarkeit der Update-Endpunkte prüfen (netsh winhttp show proxy im Paket), Richtlinien für Update-Quelle (WSUS vs. WUfB) vergleichen, Code in der Erklärung nachschlagen.
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-troubleshooting>
+
 ### FILE-NOT-FOUND — warning
 
 **Datei nicht gefunden (0x80070002)**
@@ -367,6 +447,28 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: Laut Microsoft-Tabelle der App-Installationsfehler: «The VPP App has an update available» (iOS/iPadOS).
 - Fix: Bei Windows-Geräten den Ablauf der betroffenen App in der Zeitachse prüfen; der Code allein erklärt keinen Windows-Fehler.
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>
+
+### ETL-EVENTS-LOST — context
+
+**ETL: Ereignisse beim Aufzeichnen verloren**
+
+- Severity reason: Verlorene ETW-Ereignisse machen die Zeitachse lückenhaft, sind aber selbst kein Gerätefehler.
+- Match: `beim Aufzeichnen verloren: [1-9]`
+- Source: `^etl:`
+- Cause: Die ETW-Sitzung konnte nicht alle Ereignisse in ihre Puffer schreiben (Puffer voll, Datei-Grenze erreicht).
+- Fix: Abläufe mit Vorsicht lesen; fehlende Schritte können verloren gegangen sein.
+- Ref: <https://learn.microsoft.com/en-us/windows/win32/etw/logging-mode-constants>
+
+### ETL-WU-FAILED-CALL — context
+
+**Windows Update (ETL): interner Aufruf fehlgeschlagen**
+
+- Severity reason: Der Windows-Update-Agent protokolliert viele interne *FAILED*-Aufrufe, die er selbst abfängt (z. B. 0x80070032 bei nicht anwendbaren Regeln); erst Häufung oder Zusammenhang mit einem Installations-/Suchfehler ist relevant.
+- Match: `\*FAILED\* \[0x[8C][0-9A-F]{7}\]`
+- Source: `^etl:`
+- Cause: Interner Fehlerpfad des Windows-Update-Agents (WindowsUpdate.log-Zeile «*FAILED* [Code]»); Bedeutung siehe Code-Erklärung.
+- Fix: Nur weiterverfolgen, wenn derselbe Code bei einer fehlgeschlagenen Suche, einem Download oder einer Installation auftaucht.
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs>
 
 ### IME-WEB-ERROR — context
 

@@ -358,6 +358,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 kind: s.kind.clone(),
                 events: s.events,
                 note: s.note.clone(),
+                status: s.status.clone(),
             })
             .collect(),
         archives: a

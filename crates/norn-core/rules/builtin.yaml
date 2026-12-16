@@ -485,6 +485,179 @@
     match: ['[SendWebRequestInternal] Web Exception occurs when sending network request, non-retryable']
     no_match: ['Web request succeeded']
 
+# --- ETL (native ETW decoding, since 0.2.0). Test lines follow the message
+# format of decoded ETL events: "[ETW] <provider> · <event>: field=value; ..."
+# or "[EventID n] <provider> · <task>: <message> | field=value; ...".
+
+- id: ETL-WU-INSTALL-FAILED
+  severity: blocker
+  title: "Windows Update (ETL): Installation eines Updates fehlgeschlagen"
+  match:
+    source: '^etl:'
+    regex: '(?i)((install(ation)?|commit)[^\n]{0,160}\bfail(ed|ure|s)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· (InstallResult|DriverInstallResult|Commit|Install)\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult|extendedErrorResult|installResult)=0x[8C][0-9A-F]{7})'
+    not: '\*FAILED\* \[0x'
+  cause: "Der Windows-Update-Agent bzw. Update Orchestrator meldet einen Fehler beim Installieren oder Übernehmen (Commit) eines Updates. Die Code-Erklärung nennt die Ursache (z. B. 0x80070643 Installationsfehler, 0x800F0922 Systemreservierte Partition/Netz, 0x80240034 Download fehlgeschlagen)."
+  fix: "Code in der Erklärung nachschlagen; betroffenes Update in der Zeitachse (ETL Windows Update / USO) suchen. Bei Servicing-Fehlern (0x800F....) DISM /Online /Cleanup-Image /RestoreHealth und CBS.log prüfen; Update-Ring und Neustartfristen in Intune prüfen."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+    - https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors
+  tests:
+    source: 'etl:windowsupdate'
+    match:
+      - '[ETW] WUTraceLogging · Deployment: Info=Installation of update {00000000-0000-0000-0000-000000000001}.1 failed with hr=0x80070643'
+      - '[ETW] Microsoft.Windows.Update.Orchestrator.WuProvider · DriverInstallResult: updateId=X; hr=0x800F0922'
+    no_match:
+      - '[ETW] WUTraceLogging · Deployment: Info=Installation of update {00000000-0000-0000-0000-000000000001}.1 succeeded'
+      - '[ETW] Microsoft.Windows.Update.Orchestrator.WuProvider · DriverInstallResult: updateId=X; hr=0x00000000'
+
+- id: ETL-WU-SCAN-FAILED
+  severity: warning
+  title: "Windows Update (ETL): Suche nach Updates fehlgeschlagen"
+  match:
+    source: '^etl:'
+    regex: '(?i)(\b(scan|search(ing)?|sync(hroniz\w+)?)\b[^\n]{0,120}\bfail(ed|ure)?\b[^\n]{0,120}0x[8C][0-9A-F]{7}|Exit code = 0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Scan\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})'
+    not: '\*FAILED\* \[0x'
+  cause: "Die Update-Suche (WSUS/Windows Update for Business/Store) wurde mit Fehler beendet. Häufig: Proxy/Firewall (0x8024402C, 0x80072EE2), Dienst-Endpunkt nicht erreichbar, beschädigte Datenbank (0x8024A000)."
+  fix: "Netzwerk- und Proxy-Erreichbarkeit der Update-Endpunkte prüfen (netsh winhttp show proxy im Paket), Richtlinien für Update-Quelle (WSUS vs. WUfB) vergleichen, Code in der Erklärung nachschlagen."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-troubleshooting
+  tests:
+    source: 'etl:windowsupdate'
+    match:
+      - '[ETW] WUTraceLogging · Agent: Info=Exit code = 0x8024402C'
+      - '[ETW] Microsoft.Windows.Update.Orchestrator.StoreProvider · ScanWithContext: wilActivity.hresult=0x80072EE2'
+    no_match:
+      - '[ETW] WUTraceLogging · Agent: Info=Exit code = 0x00000000'
+      - '[ETW] Microsoft.Windows.Update.Orchestrator.StoreProvider · ScanWithContext: wilActivity.hresult=0x00000000'
+
+- id: ETL-WU-DOWNLOAD-FAILED
+  severity: warning
+  title: "Windows Update (ETL): Download fehlgeschlagen"
+  match:
+    source: '^etl:'
+    regex: '(?i)(download\w*[^\n]{0,160}\bfail(ed|ure)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Download\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})'
+    not: '\*FAILED\* \[0x'
+  cause: "Ein Update-Download wurde mit Fehler beendet (BITS/Delivery Optimization, Netz, Speicherplatz, Proxy)."
+  fix: "Code nachschlagen; Delivery-Optimization- und BITS-Erreichbarkeit, freien Speicher und Proxy-Einstellungen prüfen."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+    - https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq
+  tests:
+    source: 'etl:windowsupdate'
+    match:
+      - '[ETW] WUTraceLogging · DownloadManager: Info=Download job failed for update X with hr=0x80246008'
+    no_match:
+      - '[ETW] WUTraceLogging · DownloadManager: Info=Total download size for update X changed from 1 to 2'
+      - '[ETW] WUTraceLogging · DownloadManager: Info=*FAILED* [0x80240007] download item already removed'
+
+- id: ETL-WU-FAILED-CALL
+  severity: context
+  reason: "Der Windows-Update-Agent protokolliert viele interne *FAILED*-Aufrufe, die er selbst abfängt (z. B. 0x80070032 bei nicht anwendbaren Regeln); erst Häufung oder Zusammenhang mit einem Installations-/Suchfehler ist relevant."
+  title: "Windows Update (ETL): interner Aufruf fehlgeschlagen"
+  match:
+    source: '^etl:'
+    regex: '\*FAILED\* \[0x[8C][0-9A-F]{7}\]'
+  cause: "Interner Fehlerpfad des Windows-Update-Agents (WindowsUpdate.log-Zeile «*FAILED* [Code]»); Bedeutung siehe Code-Erklärung."
+  fix: "Nur weiterverfolgen, wenn derselbe Code bei einer fehlgeschlagenen Suche, einem Download oder einer Installation auftaucht."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs
+  tests:
+    source: 'etl:windowsupdate'
+    match: ['[ETW] WUTraceLogging · Handler: Info=*FAILED* [0x80070032] Method failed [AppxPackage::Initialize:234]']
+    no_match: ['[ETW] WUTraceLogging · Handler: Info=Method succeeded']
+
+- id: ETL-USO-ERROR
+  severity: warning
+  title: "Update Orchestrator (USO) meldet Fehler"
+  match:
+    source: '^etl:'
+    component: '(?i)Update\.Orchestrator|Update\.Ux'
+    regex: '(?i)(FallbackError|Error\w*|Fail\w*)\b[^\n]{0,400}\b(wilResult\.hresult|hr|hresult|LastResult)=0x[8C][0-9A-F]{7}'
+  cause: "Der Update Session Orchestrator (UsoSvc) bzw. die Update-Oberfläche meldet einen Fehler; er steuert Suche, Download, Installation und Neustart für Windows Update for Business."
+  fix: "Code nachschlagen; Zeitpunkt in der Zeitachse mit Windows-Update-ETL und Neustarts vergleichen; Update-Ring-Richtlinien (Aktiv-Stunden, Fristen) prüfen."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+  tests:
+    source: 'etl:updatesessionorchestration'
+    component: 'Microsoft.Windows.Update.Orchestrator.Worker.Errors'
+    match: ['[ETW] Microsoft.Windows.Update.Orchestrator.Worker.Errors · FallbackError: wilResult.hresult=0x80070490; wilResult.fileName=x']
+    no_match: ['[ETW] Microsoft.Windows.Update.Orchestrator.Worker.Errors · FallbackError: wilResult.hresult=0x00000000']
+
+- id: ETL-AUTOPILOT-ERROR
+  severity: blocker
+  title: "Autopilot (ETL): Fehler im ModernDeployment-Ablauf"
+  match:
+    source: '^etl:'
+    component: '(?i)ModernDeployment|Autopilot|CloudExperienceHost'
+    level: error
+    regex: '(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}'
+  cause: "Der Autopilot-/ModernDeployment-Provider meldet einen Fehler (z. B. Profil-Download, ZTD-Registrierung, Self-Deploying/TPM-Attestierung)."
+  fix: "Code nachschlagen; Autopilot-Profilzuweisung und Geräte-Hash in Intune, TPM-Status und Netzwerk-Erreichbarkeit (ztd.dds.microsoft.com, login.microsoftonline.com) prüfen."
+  refs:
+    - https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq
+    - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_autopilot'
+    component: 'Microsoft-Windows-ModernDeployment-Diagnostics-Provider'
+    match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x80070774']
+    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x00000000']
+
+- id: ETL-MDM-ERROR
+  severity: warning
+  title: "MDM (ETL): DeviceManagement-Provider meldet Fehler"
+  match:
+    source: '^etl:'
+    component: '(?i)DeviceManagement-Enterprise-Diagnostics-Provider|EnterpriseDesktopAppManagement'
+    level: warning
+    regex: '(?i)\b(hresult|hr|result|error\w*|status)=0x[8C][0-9A-F]{7}'
+  cause: "Der MDM-Client (OMA-DM, CSP-Verarbeitung, Win32/MSI-Verteilung über EnterpriseDesktopAppManagement) meldet einen Fehler mit Code."
+  fix: "Code nachschlagen; betroffene Richtlinie/CSP in der Meldung suchen und in Intune den Konfigurationsstatus des Geräts vergleichen."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/client-management/mdm-diagnose-faq
+    - https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_deviceprovisioning'
+    component: 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider'
+    match: ['[EventID 404] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider: MDM ConfigurationManager: Command failure status. | HRESULT=0x86000011']
+    no_match: ['[EventID 401] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider: HRESULT=0x00000000']
+
+- id: ETL-CSP-COMMAND-FAILED
+  severity: warning
+  title: "MDM (ETL): CSP-Befehl fehlgeschlagen (ConfigManager2)"
+  match:
+    source: '^etl:'
+    component: '(?i)ConfigManager2'
+    level: warning
+    regex: '(?i)\bResult=0x[8C][0-9A-F]{7}'
+  cause: "ConfigManager2 verarbeitet die OMA-URI-/CSP-Befehle aus Intune; ein Befehl wurde mit Fehler beendet (z. B. 0x86000011 Knoten nicht gefunden, 0x80070005 Zugriff verweigert, 0x82B00006 nicht unterstützt)."
+  fix: "URI im Ereignis mit dem Profil in Intune abgleichen (Tippfehler, Windows-Edition/Version unterstützt den CSP?); Code nachschlagen."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/client-management/mdm/configuration-service-provider-reference
+    - https://learn.microsoft.com/en-us/windows/client-management/oma-dm-protocol-support
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_deviceprovisioning'
+    component: 'Microsoft-WindowsPhone-ConfigManager2'
+    match: ['[EventID 15] Microsoft-WindowsPhone-ConfigManager2: Result=0x86000011']
+    no_match: ['[EventID 15] Microsoft-WindowsPhone-ConfigManager2: Result=0x00000000']
+
+- id: ETL-EVENTS-LOST
+  severity: context
+  reason: "Verlorene ETW-Ereignisse machen die Zeitachse lückenhaft, sind aber selbst kein Gerätefehler."
+  title: "ETL: Ereignisse beim Aufzeichnen verloren"
+  match:
+    source: '^etl:'
+    regex: 'beim Aufzeichnen verloren: [1-9]'
+  cause: "Die ETW-Sitzung konnte nicht alle Ereignisse in ihre Puffer schreiben (Puffer voll, Datei-Grenze erreicht)."
+  fix: "Abläufe mit Vorsicht lesen; fehlende Schritte können verloren gegangen sein."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/win32/etw/logging-mode-constants
+  tests:
+    source: 'etl:windowsupdate'
+    match: ['[ETL] Sitzung: beim Aufzeichnen verloren: 12 Ereignisse, 0 Puffer']
+    no_match: ['[ETL] Sitzung: beim Aufzeichnen verloren: 0 Ereignisse, 0 Puffer']
+
 - id: NOISE-STATE-TRANSITION
   severity: noise
   reason: "Die IME baut beim Start ihre Zustandsmaschine auf und protokolliert dabei alle möglichen Fehlerübergänge; das ist kein aufgetretener Fehler."

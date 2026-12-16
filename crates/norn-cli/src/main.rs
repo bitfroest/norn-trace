@@ -9,7 +9,7 @@ use std::process::ExitCode;
 #[command(
     name = "norn-trace",
     version,
-    about = "Offline-Analyse von Intune-/Windows-Endpoint-Diagnosen (IME-, CMTrace-, PSADT-, MSI-Logs, evtx, Registry, dsregcmd)",
+    about = "Offline-Analyse von Intune-/Windows-Endpoint-Diagnosen (IME-, CMTrace-, PSADT-, MSI-Logs, evtx, ETL, Registry, dsregcmd)",
     after_help = "Ohne Unterbefehl mit genau einem Pfad (z. B. ZIP auf die exe gezogen): wie `analyze <pfad>`, Bericht neben die Eingabe."
 )]
 struct Cli {
@@ -42,9 +42,15 @@ enum Cmd {
         /// Zeitzone der Textlogs ohne Zeitzonenangabe, z. B. +01:00 (Standard: aus dem Paket geschätzt)
         #[arg(long)]
         tz: Option<String>,
-        /// ETL-Dateien unter Windows mit tracerpt.exe dekodieren (experimentell)
+        /// ETL-Dateien NICHT dekodieren (Standard: nativer ETL-Leser auf jeder Plattform)
         #[arg(long)]
+        no_etl: bool,
+        /// Ohne Wirkung (ETL ist seit 0.2.0 Standard), für alte Aufrufe
+        #[arg(long, hide = true)]
         etl: bool,
+        /// Entpacktes Paket in diesen (neuen oder leeren) Ordner schreiben und behalten
+        #[arg(long, value_name = "DIR")]
+        keep_extracted: Option<PathBuf>,
         /// Alle Logzeilen übernehmen (Standard: Info-Zeilen nur aus Kernquellen; max. 300000 je Datei)
         #[arg(long)]
         full: bool,
@@ -96,7 +102,9 @@ fn main() -> ExitCode {
             last_run,
             rules,
             tz,
-            etl,
+            no_etl,
+            etl: _,
+            keep_extracted,
             full,
             quiet,
         } => {
@@ -113,8 +121,10 @@ fn main() -> ExitCode {
                 rules_dir: rules,
                 tz,
                 last_run,
-                etl,
+                etl: !no_etl,
                 full_text: full,
+                keep_extracted,
+                extract: true,
             };
             run_analyze(&opts, out, &format, !no_mask, quiet)
         }

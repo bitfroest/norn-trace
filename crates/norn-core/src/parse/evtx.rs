@@ -25,6 +25,17 @@ pub struct EvtxResult {
 }
 
 pub fn parse(bytes: Vec<u8>, source: &str, file: &str) -> Result<EvtxResult, String> {
+    parse_ext(bytes, source, file, false)
+}
+
+/// `all`: keep every record (file reader of the window); `line` is the record
+/// number in the file, the same in both modes.
+pub fn parse_ext(
+    bytes: Vec<u8>,
+    source: &str,
+    file: &str,
+    all: bool,
+) -> Result<EvtxResult, String> {
     let mut parser = EvtxParser::from_buffer(bytes).map_err(|e| e.to_string())?;
     let mut events = Vec::new();
     let mut total = 0usize;
@@ -65,7 +76,7 @@ pub fn parse(bytes: Vec<u8>, source: &str, file: &str) -> Result<EvtxResult, Str
             || provider.contains("EventLog")
             || provider == "User32")
             && SYSTEM_IDS.contains(&event_id);
-        if !(keep_all || is_boot || (1..=3).contains(&level_num)) {
+        if !(all || keep_all || is_boot || (1..=3).contains(&level_num)) {
             continue;
         }
         let mut msg = format!("[EventID {event_id}] {provider}");
@@ -83,7 +94,7 @@ pub fn parse(bytes: Vec<u8>, source: &str, file: &str) -> Result<EvtxResult, Str
             msg.push_str(": ");
             msg.push_str(&parts.join("; "));
         }
-        let mut ev = Event::new(source, file, 0, msg);
+        let mut ev = Event::new(source, file, total, msg);
         ev.utc = Some(rec.timestamp);
         ev.local = Some(rec.timestamp.naive_utc());
         ev.offset_min = Some(0);
