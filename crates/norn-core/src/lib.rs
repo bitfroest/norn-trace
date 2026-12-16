@@ -1,0 +1,20 @@
+//! norn-trace engine: offline analysis of Microsoft Intune / Windows endpoint
+//! management diagnostics (IME logs, CMTrace logs, PSADT/MSI logs, evtx, registry
+//! exports, dsregcmd), with rules, an error-code database and masking.
+
+pub mod analyze;
+pub mod cabx;
+pub mod codes;
+pub mod flows;
+pub mod input;
+pub mod mask;
+pub mod model;
+pub mod parse;
+pub mod render;
+pub mod report;
+pub mod rules;
+pub mod text;
+pub mod timeline;
+pub mod update;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

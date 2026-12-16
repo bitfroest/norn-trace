@@ -1,0 +1,6 @@
+target/
+/crates/norn-app/target/
+/crates/norn-app/gen/
+*.norn-trace.html
+*.norn-trace.md
+*.norn-trace.json

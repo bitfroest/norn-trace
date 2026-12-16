@@ -1,0 +1,24 @@
+# Forgejo CI on the homelab runner (label "docker"): core and CLI only.
+# The window (crates/norn-app) and the Windows builds run on GitHub (release.yml).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy -j 2 --workspace --all-targets --locked -- -D warnings
+      - name: test
+        run: cargo test -j 2 --workspace --locked

@@ -1,0 +1,27 @@
+[package]
+name = "norn-core"
+description = "norn-trace engine: parsers, archives, rules, error-code database, masking, reports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = "0.9"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+cab = "0.6"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lzxd = "0.2"
+evtx = { version = "0.8", default-features = false }
+encoding_rs = "0.8"
+sha2 = "0.10"
+semver = "1"
+self-replace = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }

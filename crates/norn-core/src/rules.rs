@@ -1,0 +1,317 @@
+//! YAML rule engine. Built-in rules are embedded; extra rules can be loaded from a folder.
+
+use crate::model::{Event, Level, Severity};
+use regex::Regex;
+use serde::Deserialize;
+use std::path::Path;
+
+pub const BUILTIN_YAML: &str = include_str!("../rules/builtin.yaml");
+
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct MatchSpec {
+    pub regex: Option<String>,
+    /// Exclusion regex: a line matching this is not a hit.
+    #[serde(rename = "not")]
+    pub not_regex: Option<String>,
+    /// Regex on the logical source name (e.g. "appworkload").
+    pub source: Option<String>,
+    /// Regex on the component (CMTrace component, evtx provider).
+    pub component: Option<String>,
+    /// Minimum level: info|warning|error.
+    pub level: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct RuleTests {
+    #[serde(rename = "match", default)]
+    pub should_match: Vec<String>,
+    #[serde(default)]
+    pub no_match: Vec<String>,
+    /// Source name used for the test events (default: "appworkload").
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct RuleDef {
+    pub id: String,
+    pub severity: Severity,
+    /// Justification; required for `noise` and `context`.
+    #[serde(default)]
+    pub reason: String,
+    pub title: String,
+    #[serde(rename = "match")]
+    pub matcher: Option<MatchSpec>,
+    /// Name of a built-in detector instead of a line match.
+    pub detector: Option<String>,
+    #[serde(default)]
+    pub cause: String,
+    #[serde(default)]
+    pub fix: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
+    pub tests: RuleTests,
+}
+
+#[derive(Debug, Clone)]
+pub struct Rule {
+    pub def: RuleDef,
+    re: Option<Regex>,
+    not_re: Option<Regex>,
+    source_re: Option<Regex>,
+    component_re: Option<Regex>,
+    min_level: Level,
+}
+
+pub const DETECTORS: &[&str] = &[
+    "soft_reboot_without_reboot",
+    "reboot_during_install",
+    "detection_after_success",
+    "time_jump",
+    "dsreg_not_joined",
+    "dsreg_no_prt",
+    "dsreg_no_mdm",
+];
+
+impl Rule {
+    pub fn compile(def: RuleDef) -> Result<Rule, String> {
+        let ctx = |e: regex::Error| format!("Regel {}: {e}", def.id);
+        if matches!(def.severity, Severity::Noise | Severity::Context)
+            && def.reason.trim().is_empty()
+        {
+            return Err(format!(
+                "Regel {}: severity {} braucht eine Begründung (reason)",
+                def.id,
+                def.severity.as_str()
+            ));
+        }
+        if def.matcher.is_none() && def.detector.is_none() {
+            return Err(format!("Regel {}: weder match noch detector", def.id));
+        }
+        if let Some(d) = &def.detector {
+            if !DETECTORS.contains(&d.as_str()) {
+                return Err(format!("Regel {}: unbekannter detector {d}", def.id));
+            }
+        }
+        let m = def.matcher.clone().unwrap_or_default();
+        let re = m
+            .regex
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .map_err(ctx)?;
+        if def.matcher.is_some() && re.is_none() {
+            return Err(format!("Regel {}: match ohne regex", def.id));
+        }
+        let not_re = m
+            .not_regex
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .map_err(ctx)?;
+        let source_re = m
+            .source
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .map_err(ctx)?;
+        let component_re = m
+            .component
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .map_err(ctx)?;
+        let min_level = match m.level.as_deref() {
+            Some("error") => Level::Error,
+            Some("warning") => Level::Warning,
+            _ => Level::Info,
+        };
+        Ok(Rule {
+            def,
+            re,
+            not_re,
+            source_re,
+            component_re,
+            min_level,
+        })
+    }
+
+    pub fn is_detector(&self) -> bool {
+        self.def.detector.is_some()
+    }
+
+    pub fn source_ok(&self, source: &str) -> bool {
+        self.source_re.as_ref().is_none_or(|s| s.is_match(source))
+    }
+
+    pub fn matches(&self, ev: &Event) -> bool {
+        let Some(re) = &self.re else {
+            return false;
+        };
+        if ev.level < self.min_level {
+            return false;
+        }
+        if let Some(s) = &self.source_re {
+            if !s.is_match(&ev.source) {
+                return false;
+            }
+        }
+        if let Some(c) = &self.component_re {
+            if !c.is_match(&ev.component) {
+                return false;
+            }
+        }
+        // Rules look at the first 4 KB of a message (multi-line records can be huge).
+        let msg = truncate(&ev.message, 4096);
+        if !re.is_match(msg) {
+            return false;
+        }
+        if let Some(n) = &self.not_re {
+            if n.is_match(msg) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn truncate(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn parse_rules(yaml: &str) -> Result<Vec<Rule>, String> {
+    let defs: Vec<RuleDef> = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
+    defs.into_iter().map(Rule::compile).collect()
+}
+
+/// Built-in rules plus all *.yaml / *.yml files of `extra` (same id replaces the built-in one).
+pub fn load(extra: Option<&Path>) -> Result<Vec<Rule>, String> {
+    let mut rules = parse_rules(BUILTIN_YAML)?;
+    if let Some(dir) = extra {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                matches!(
+                    p.extension().and_then(|x| x.to_str()),
+                    Some("yaml") | Some("yml")
+                )
+            })
+            .collect();
+        files.sort();
+        for f in files {
+            let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let extra_rules = parse_rules(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+            for r in extra_rules {
+                if let Some(pos) = rules.iter().position(|x| x.def.id == r.def.id) {
+                    rules[pos] = r;
+                } else {
+                    rules.push(r);
+                }
+            }
+        }
+    }
+    Ok(rules)
+}
+
+/// Run the embedded test lines of each rule. Returns failures.
+pub fn self_test(rules: &[Rule]) -> Vec<String> {
+    let mut fails = Vec::new();
+    for r in rules.iter().filter(|r| !r.is_detector()) {
+        let src = r
+            .def
+            .tests
+            .source
+            .clone()
+            .unwrap_or_else(|| default_test_source(r));
+        if r.def.tests.should_match.is_empty() {
+            fails.push(format!("{}: kein Testfall (tests.match)", r.def.id));
+        }
+        for line in &r.def.tests.should_match {
+            let mut ev = Event::new(&src, "test.log", 1, line.clone());
+            ev.level = Level::Error;
+            if !r.matches(&ev) {
+                fails.push(format!("{}: trifft nicht auf «{line}»", r.def.id));
+            }
+        }
+        for line in &r.def.tests.no_match {
+            let mut ev = Event::new(&src, "test.log", 1, line.clone());
+            ev.level = Level::Error;
+            if r.matches(&ev) {
+                fails.push(format!("{}: trifft fälschlich auf «{line}»", r.def.id));
+            }
+        }
+    }
+    fails
+}
+
+fn default_test_source(r: &Rule) -> String {
+    match r.def.matcher.as_ref().and_then(|m| m.source.as_deref()) {
+        Some(s) if s.contains("agentexecutor") && !s.contains("healthscripts") => {
+            "agentexecutor".into()
+        }
+        Some(s) if s.contains("healthscripts") => "healthscripts".into(),
+        _ => "appworkload".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_rules_compile_and_pass_their_tests() {
+        let rules = parse_rules(BUILTIN_YAML).unwrap();
+        assert!(rules.len() >= 25, "only {} rules", rules.len());
+        let fails = self_test(&rules);
+        assert!(fails.is_empty(), "{fails:#?}");
+        let mut ids: Vec<&str> = rules.iter().map(|r| r.def.id.as_str()).collect();
+        ids.sort();
+        let n = ids.len();
+        ids.dedup();
+        assert_eq!(n, ids.len(), "duplicate rule ids");
+        for r in &rules {
+            assert!(
+                !r.def.title.is_empty() && !r.def.cause.is_empty() && !r.def.fix.is_empty(),
+                "{}",
+                r.def.id
+            );
+            if r.def.severity != Severity::Noise {
+                assert!(!r.def.refs.is_empty(), "{} has no refs", r.def.id);
+            }
+        }
+    }
+
+    #[test]
+    fn noise_needs_reason() {
+        let y = "- id: X\n  severity: noise\n  title: t\n  match: { regex: 'a' }\n";
+        assert!(parse_rules(y).is_err());
+    }
+
+    #[test]
+    fn extra_folder_overrides() {
+        let dir = std::env::temp_dir().join(format!("norn-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("x.yaml"),
+            "- id: WIN32-EXIT-1618\n  severity: blocker\n  title: t\n  cause: c\n  fix: f\n  match: { regex: 'lpExitCode 1618' }\n  tests: { match: ['lpExitCode 1618'] }\n- id: CUSTOM-1\n  severity: warning\n  title: t\n  cause: c\n  fix: f\n  match: { regex: 'foo' }\n  tests: { match: ['foo'] }\n",
+        )
+        .unwrap();
+        let rules = load(Some(&dir)).unwrap();
+        let r = rules
+            .iter()
+            .find(|r| r.def.id == "WIN32-EXIT-1618")
+            .unwrap();
+        assert_eq!(r.def.severity, Severity::Blocker);
+        assert!(rules.iter().any(|r| r.def.id == "CUSTOM-1"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

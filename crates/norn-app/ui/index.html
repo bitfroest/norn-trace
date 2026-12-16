@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>norn-trace</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">norn-trace <span id="version" class="muted"></span></div>
+  <nav id="nav">
+    <button data-view="findings" class="active">Befunde</button>
+    <button data-view="flows">Abläufe</button>
+    <button data-view="timeline">Zeitachse</button>
+    <button data-view="sources">Quellen &amp; Lücken</button>
+    <button data-view="logs">Logs</button>
+  </nav>
+  <div class="actions">
+    <button id="open-file" title="Intune-Diagnose-ZIP oder Log öffnen">Öffnen…</button>
+    <button id="open-folder" title="Ordner öffnen (MDMDiagReport, IME-Logs)">Ordner…</button>
+    <label class="toggle" title="Personenbezogene Daten maskieren (Standard: an)"><input type="checkbox" id="mask" checked> Maskieren</label>
+    <div class="menu">
+      <button id="export-btn" disabled>Export ▾</button>
+      <div class="menu-items" id="export-menu" hidden>
+        <button data-fmt="html">HTML</button>
+        <button data-fmt="md">Markdown (Ticket)</button>
+        <button data-fmt="json">JSON</button>
+      </div>
+    </div>
+    <button id="update-btn" title="Nach neuer Version auf GitHub suchen">Update</button>
+    <button id="theme-btn" title="Hell/Dunkel">◐</button>
+  </div>
+</header>
+
+<div id="status" class="status" hidden></div>
+
+<main>
+  <section id="empty" class="view empty">
+    <div class="drop">
+      <h1>Intune-Diagnose-ZIP hierher ziehen</h1>
+      <p>oder <button id="open-file2">Datei öffnen…</button> / <button id="open-folder2">Ordner öffnen…</button></p>
+      <p class="muted">Gelesen werden: Intune «Diagnose sammeln»-ZIP, MDMDiagReport-Ordner, IME-Logs, .evtx, .cab, .reg, dsregcmd, PSADT- und MSI-Logs.<br>
+      Alles bleibt auf diesem Gerät. Netzwerk nur für «Update».</p>
+      <p id="codes-count" class="muted"></p>
+    </div>
+  </section>
+
+  <section id="findings" class="view" hidden>
+    <div id="summary" class="summary"></div>
+    <div class="filters" id="sev-filter">
+      <label><input type="checkbox" value="blocker" checked> Blocker</label>
+      <label><input type="checkbox" value="warning" checked> Warnung</label>
+      <label><input type="checkbox" value="context" checked> Kontext</label>
+      <label><input type="checkbox" value="noise"> Rauschen</label>
+    </div>
+    <div id="finding-list"></div>
+    <h2>Gehäufte Fehler</h2>
+    <div id="cluster-list"></div>
+  </section>
+
+  <section id="flows" class="view" hidden>
+    <div class="filters"><label><input type="checkbox" id="flows-failed"> nur fehlerhafte</label></div>
+    <div id="flow-list"></div>
+  </section>
+
+  <section id="timeline" class="view" hidden>
+    <div class="filters"><input type="search" id="tl-search" placeholder="Zeitachse filtern…"></div>
+    <div id="tl-note" class="muted"></div>
+    <table class="grid"><thead><tr><th>Zeit</th><th>Stufe</th><th>Quelle</th><th>Betreff</th><th>Text</th></tr></thead><tbody id="tl-body"></tbody></table>
+  </section>
+
+  <section id="sources" class="view" hidden>
+    <h2>Lücken</h2><div id="gap-list"></div>
+    <h2>Zeit</h2><div id="time-note"></div>
+    <h2>Gerät</h2><div id="device-list"></div>
+    <h2>Quellen</h2>
+    <table class="grid"><thead><tr><th>Datei</th><th>Art</th><th>Einträge</th><th>Hinweis</th></tr></thead><tbody id="src-body"></tbody></table>
+    <h2>Archive</h2><div id="arch-list"></div>
+  </section>
+
+  <section id="logs" class="view logs" hidden>
+    <div class="log-tools">
+      <input type="search" id="log-search" placeholder="Volltextsuche…">
+      <select id="log-level">
+        <option value="0">alle Stufen</option>
+        <option value="1">Warnung + Fehler</option>
+        <option value="2">nur Fehler</option>
+      </select>
+      <select id="log-source"><option value="">alle Quellen</option></select>
+      <span id="log-count" class="muted"></span>
+    </div>
+    <div class="log-head"><span>Zeit</span><span>Komponente</span><span>Thread</span><span>Text</span></div>
+    <div id="log-scroll" class="log-scroll" tabindex="0"><div id="log-spacer"></div><div id="log-rows"></div></div>
+    <div id="log-detail" class="log-detail"></div>
+  </section>
+</main>
+<div id="tip" class="tip" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

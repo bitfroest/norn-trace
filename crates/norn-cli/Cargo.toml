@@ -1,0 +1,22 @@
+[package]
+name = "norn-cli"
+description = "norn-trace command line: offline analyzer for Intune / Windows endpoint diagnostics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "norn-trace"
+path = "src/main.rs"
+
+[dependencies]
+norn-core = { path = "../norn-core" }
+clap = { version = "4.5", features = ["derive"] }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

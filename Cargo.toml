@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/norn-core", "crates/norn-cli"]
+# The desktop window has its own workspace: it needs the system web view
+# (WebView2 on Windows, WebKitGTK on Linux) to build. Core and CLI stay
+# buildable and testable without it.
+exclude = ["crates/norn-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+repository = "https://github.com/bitfroest/norn-trace"
+authors = ["Bitfröst"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

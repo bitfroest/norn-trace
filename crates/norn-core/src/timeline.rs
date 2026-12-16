@@ -1,0 +1,269 @@
+//! Time normalization (time zones), merging, de-duplication and time-jump detection.
+
+use crate::model::{Event, TzBasis};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+
+/// A detected backwards jump within one file.
+#[derive(Debug, Clone)]
+pub struct TimeJump {
+    pub file: String,
+    pub line: usize,
+    pub from: NaiveDateTime,
+    pub to: NaiveDateTime,
+}
+
+/// How unknown offsets were resolved.
+#[derive(Debug, Clone, Default)]
+pub struct TzReport {
+    pub user_offset: Option<i32>,
+    pub samples: usize,
+    pub inferred_events: usize,
+    pub unknown_events: usize,
+    pub offsets_seen: Vec<i32>,
+}
+
+/// Backward steps up to this size are not reported (end of daylight saving
+/// time moves local clocks back by 60 minutes; writers with several threads
+/// flush late).
+pub const JUMP_TOLERANCE_MIN: i64 = 90;
+
+/// Detect backwards jumps (more than `JUMP_TOLERANCE_MIN` behind the maximum
+/// seen so far) in file order. Event logs are skipped: their record order is
+/// not chronological.
+pub fn detect_jumps(events: &[Event]) -> Vec<TimeJump> {
+    let mut out = detect_jumps_raw(events);
+    // A file with many backward jumps is not a chronological log at all
+    // (event dumps such as MPOperationalEvents.txt, appended setup sessions);
+    // reporting each jump there would only be noise.
+    if out.len() > MAX_JUMPS_PER_FILE {
+        out.clear();
+    }
+    out
+}
+
+/// More backward jumps than this in one file means «not chronological».
+pub const MAX_JUMPS_PER_FILE: usize = 3;
+
+fn detect_jumps_raw(events: &[Event]) -> Vec<TimeJump> {
+    let mut out = Vec::new();
+    let mut max: Option<NaiveDateTime> = None;
+    for e in events {
+        if e.source.starts_with("evtx:") {
+            return out;
+        }
+        let Some(t) = e.local else { continue };
+        if let Some(m) = max {
+            if t + Duration::minutes(JUMP_TOLERANCE_MIN) < m {
+                out.push(TimeJump {
+                    file: e.file.clone(),
+                    line: e.line,
+                    from: m,
+                    to: t,
+                });
+                // re-anchor so a single jump is reported once
+                max = Some(t);
+                continue;
+            }
+        }
+        if max.is_none_or(|m| t > m) {
+            max = Some(t);
+        }
+    }
+    out
+}
+
+/// Resolve UTC for all events. `user_offset`: minutes east of UTC from --tz.
+pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
+    let mut rep = TzReport {
+        user_offset,
+        ..Default::default()
+    };
+    // samples of explicit offsets (local time, offset)
+    // Only local-time logs that state their offset are evidence for the device
+    // zone (PSADT/ConfigMgr bias, "+0100" suffixes); UTC logs ("Z") are not.
+    let mut samples: Vec<(NaiveDateTime, i32)> = events
+        .iter()
+        .filter(|e| e.utc.is_none())
+        .filter(|e| {
+            e.offset_min.is_some_and(|o| o != 0) || e.source == "psadt" && e.offset_min.is_some()
+        })
+        .filter_map(|e| Some((e.local?, e.offset_min?)))
+        .collect();
+    samples.sort();
+    rep.samples = samples.len();
+    let mut seen: Vec<i32> = samples.iter().map(|s| s.1).collect();
+    seen.sort();
+    seen.dedup();
+    rep.offsets_seen = seen;
+    for e in events.iter_mut() {
+        if e.utc.is_some() {
+            continue;
+        }
+        let Some(local) = e.local else { continue };
+        if let Some(off) = e.offset_min {
+            e.utc = Some(to_utc(local, off));
+            e.tz = TzBasis::Explicit;
+        } else if let Some(off) = user_offset {
+            e.utc = Some(to_utc(local, off));
+            e.offset_min = Some(off);
+            e.tz = TzBasis::User;
+        } else if let Some(off) = nearest(&samples, local) {
+            e.utc = Some(to_utc(local, off));
+            e.offset_min = Some(off);
+            e.tz = TzBasis::Inferred;
+            rep.inferred_events += 1;
+        } else {
+            e.utc = Some(to_utc(local, 0));
+            e.tz = TzBasis::Unknown;
+            rep.unknown_events += 1;
+        }
+    }
+    rep
+}
+
+fn to_utc(local: NaiveDateTime, off_min: i32) -> DateTime<Utc> {
+    DateTime::<Utc>::from_naive_utc_and_offset(local - Duration::minutes(off_min as i64), Utc)
+}
+
+fn nearest(samples: &[(NaiveDateTime, i32)], t: NaiveDateTime) -> Option<i32> {
+    if samples.is_empty() {
+        return None;
+    }
+    let i = samples.partition_point(|s| s.0 < t);
+    let mut best: Option<(i64, i32)> = None;
+    for j in [i.wrapping_sub(1), i] {
+        if let Some(s) = samples.get(j) {
+            let d = (s.0 - t).num_seconds().abs();
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, s.1));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Sort by UTC (events without time last), drop exact duplicates of rotated logs,
+/// and assign indexes.
+pub fn merge(mut events: Vec<Event>) -> (Vec<Event>, usize) {
+    events.sort_by(|a, b| match (a.utc, b.utc) {
+        (Some(x), Some(y)) => x
+            .cmp(&y)
+            .then_with(|| a.file.cmp(&b.file))
+            .then(a.line.cmp(&b.line)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.file.cmp(&b.file).then(a.line.cmp(&b.line)),
+    });
+    let mut seen: HashSet<u64> = HashSet::new();
+    let before = events.len();
+    events.retain(|e| {
+        if e.utc.is_none() {
+            return true;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        e.source.hash(&mut h);
+        e.utc.hash(&mut h);
+        e.thread.hash(&mut h);
+        e.message.hash(&mut h);
+        seen.insert(h.finish())
+    });
+    let dropped = before - events.len();
+    for (i, e) in events.iter_mut().enumerate() {
+        e.idx = i;
+    }
+    (events, dropped)
+}
+
+/// Parse a --tz value: "+01:00", "-0530", "UTC", "Z", "+2".
+pub fn parse_tz(s: &str) -> Option<i32> {
+    let t = s.trim();
+    if t.eq_ignore_ascii_case("utc") || t == "Z" {
+        return Some(0);
+    }
+    let (sign, rest) = match t.as_bytes().first()? {
+        b'+' => (1, &t[1..]),
+        b'-' => (-1, &t[1..]),
+        _ => (1, t),
+    };
+    let (h, m) = if let Some((h, m)) = rest.split_once(':') {
+        (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?)
+    } else if rest.len() == 4 {
+        (rest[..2].parse().ok()?, rest[2..].parse().ok()?)
+    } else {
+        (rest.parse().ok()?, 0)
+    };
+    if h > 14 || m > 59 {
+        return None;
+    }
+    Some(sign * (h * 60 + m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn ev(file: &str, local: &str, off: Option<i32>) -> Event {
+        let mut e = Event::new("s", file, 1, "m".into());
+        e.local = Some(NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S").unwrap());
+        e.offset_min = off;
+        e
+    }
+
+    #[test]
+    fn tz_inference_and_user() {
+        let mut v = vec![
+            ev("psadt.log", "2026-08-01 12:00:00", Some(120)),
+            ev("ime.log", "2026-08-01 12:30:00", None),
+        ];
+        let rep = resolve_utc(&mut v, None);
+        assert_eq!(rep.inferred_events, 1);
+        assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-08-01T10:30:00+00:00");
+        let mut v = vec![ev("ime.log", "2026-12-01 12:30:00", None)];
+        let rep = resolve_utc(&mut v, Some(60));
+        assert_eq!(rep.inferred_events, 0);
+        assert_eq!(v[0].tz, TzBasis::User);
+        assert_eq!(v[0].utc.unwrap().to_rfc3339(), "2026-12-01T11:30:00+00:00");
+        let mut v = vec![ev("ime.log", "2026-12-01 12:30:00", None)];
+        let rep = resolve_utc(&mut v, None);
+        assert_eq!(rep.unknown_events, 1);
+    }
+
+    #[test]
+    fn jumps_and_dedupe() {
+        let v = vec![
+            ev("a.log", "2026-01-01 10:00:00", None),
+            ev("a.log", "2026-01-01 10:01:00", None),
+            ev("a.log", "2026-01-01 09:10:00", None),
+            ev("a.log", "2026-01-01 07:00:00", None),
+            ev("a.log", "2026-01-01 07:01:00", None),
+        ];
+        let j = detect_jumps(&v);
+        assert_eq!(j.len(), 1);
+        assert_eq!(j[0].to.date(), NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        // An unordered dump (newest first) is not reported jump by jump.
+        let dump: Vec<Event> = (0..10)
+            .map(|i| ev("dump.txt", &format!("2026-01-{:02} 10:00:00", 20 - i), None))
+            .collect();
+        assert!(detect_jumps(&dump).is_empty());
+        let mut d = vec![
+            ev("a-1.log", "2026-01-01 10:00:00", Some(0)),
+            ev("a.log", "2026-01-01 10:00:00", Some(0)),
+        ];
+        resolve_utc(&mut d, None);
+        let (m, dropped) = merge(d);
+        assert_eq!(dropped, 1);
+        assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn tz_parse() {
+        assert_eq!(parse_tz("+01:00"), Some(60));
+        assert_eq!(parse_tz("-0530"), Some(-330));
+        assert_eq!(parse_tz("UTC"), Some(0));
+        assert_eq!(parse_tz("2"), Some(120));
+        assert_eq!(parse_tz("x"), None);
+    }
+}

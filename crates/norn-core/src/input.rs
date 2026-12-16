@@ -1,0 +1,500 @@
+//! Input collection: folders, single files, Intune "Collect diagnostics" ZIPs,
+//! nested ZIP/CAB archives. Produces an in-memory bundle of relevant files plus gaps.
+
+use crate::model::Gap;
+use crate::text::decode_name;
+use regex::Regex;
+use std::io::{Cursor, Read, Seek};
+use std::path::Path;
+use std::sync::OnceLock;
+
+/// Files larger than this are not read (reported as gap).
+pub const MAX_FILE: u64 = 400 * 1024 * 1024;
+const MAX_DEPTH: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Log,
+    Evtx,
+    Reg,
+    ResultsXml,
+    Etl,
+}
+
+#[derive(Debug)]
+pub struct BundleFile {
+    /// Path inside the bundle, archive levels separated by '/'.
+    pub path: String,
+    pub kind: FileKind,
+    pub size: u64,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+pub struct Bundle {
+    pub files: Vec<BundleFile>,
+    pub gaps: Vec<Gap>,
+    /// Archives that were opened (path, kind, number of members).
+    pub archives: Vec<(String, String, usize)>,
+    /// Members that were skipped as irrelevant (count).
+    pub skipped: usize,
+    /// "(NN) No Results - Error [0x...] <what>" entries of an Intune diagnostics ZIP.
+    pub no_results: Vec<(String, u32)>,
+    /// Read ETL payloads (only useful where they can be decoded, i.e. Windows with --etl).
+    pub read_etl: bool,
+}
+
+impl Bundle {
+    /// Record an ETL member without its payload; returns true if handled.
+    fn etl_placeholder(&mut self, logical: &str, kind: FileKind, size: u64) -> bool {
+        if kind == FileKind::Etl && !self.read_etl {
+            self.files.push(BundleFile {
+                path: logical.to_string(),
+                kind,
+                size,
+                data: Vec::new(),
+            });
+            return true;
+        }
+        false
+    }
+}
+
+fn re_no_results() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"^\(\d+\) No Results - Error \[(0x[0-9A-Fa-f]{1,8})\] (.+?)/?$").unwrap()
+    })
+}
+
+/// Classify a member by its name. None = not relevant.
+pub fn classify(name: &str) -> Option<FileKind> {
+    let lower = name.to_ascii_lowercase();
+    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    if base == "results.xml" {
+        return Some(FileKind::ResultsXml);
+    }
+    if base.ends_with(".evtx") {
+        return Some(FileKind::Evtx);
+    }
+    if base.ends_with(".reg") {
+        return Some(FileKind::Reg);
+    }
+    if base.ends_with(".etl") {
+        return Some(FileKind::Etl);
+    }
+    if base.ends_with(".log") || base.ends_with(".txt") || base.ends_with(".lo_") {
+        return Some(FileKind::Log);
+    }
+    None
+}
+
+fn is_zip(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".zip")
+}
+fn is_cab(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".cab")
+}
+
+/// Collect all inputs.
+pub fn collect(paths: &[std::path::PathBuf], read_etl: bool) -> Result<Bundle, String> {
+    let mut b = Bundle {
+        read_etl,
+        ..Default::default()
+    };
+    for p in paths {
+        if !p.exists() {
+            return Err(format!("Eingabe nicht gefunden: {}", p.display()));
+        }
+        if p.is_dir() {
+            walk_dir(p, p, &mut b);
+        } else {
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            read_path_file(p, &name, &mut b, 0);
+        }
+    }
+    Ok(b)
+}
+
+fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        b.gaps.push(Gap {
+            what: dir.display().to_string(),
+            why: "Ordner nicht lesbar".into(),
+            impact: "Inhalt fehlt in der Auswertung".into(),
+        });
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        let rel = p
+            .strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| p.display().to_string());
+        if let Some(c) = re_no_results().captures(&rel) {
+            let code = u32::from_str_radix(c[1].trim_start_matches("0x"), 16).unwrap_or(0);
+            b.no_results.push((c[2].to_string(), code));
+            continue;
+        }
+        if p.is_dir() {
+            walk_dir(root, &p, b);
+        } else {
+            read_path_file(&p, &rel, b, 0);
+        }
+    }
+}
+
+fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
+    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    if is_zip(logical) {
+        match std::fs::File::open(p) {
+            Ok(f) => read_zip(
+                std::io::BufReader::with_capacity(1 << 20, f),
+                logical,
+                b,
+                depth,
+            ),
+            Err(e) => gap_unreadable(b, logical, &e.to_string()),
+        }
+        return;
+    }
+    let Some(kind) = classify(logical).or_else(|| is_cab(logical).then_some(FileKind::Log)) else {
+        b.skipped += 1;
+        return;
+    };
+    if b.etl_placeholder(logical, kind, size) {
+        return;
+    }
+    if size > MAX_FILE {
+        gap_too_big(b, logical, size);
+        return;
+    }
+    match std::fs::read(p) {
+        Ok(data) => add_member(b, logical, kind, data, depth),
+        Err(e) => gap_unreadable(b, logical, &e.to_string()),
+    }
+}
+
+fn add_member(b: &mut Bundle, logical: &str, kind: FileKind, data: Vec<u8>, depth: usize) {
+    if is_cab(logical) {
+        read_cab(data, logical, b, depth);
+    } else if is_zip(logical) {
+        read_zip(Cursor::new(data), logical, b, depth);
+    } else {
+        b.files.push(BundleFile {
+            path: logical.to_string(),
+            kind,
+            size: data.len() as u64,
+            data,
+        });
+    }
+}
+
+fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
+    b.gaps.push(Gap {
+        what: what.to_string(),
+        why: format!("nicht lesbar: {err}"),
+        impact: "Inhalt fehlt in der Auswertung".into(),
+    });
+}
+
+fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
+    b.gaps.push(Gap {
+        what: what.to_string(),
+        why: format!(
+            "Datei mit {} MB übersteigt die Grenze von {} MB",
+            size / 1_048_576,
+            MAX_FILE / 1_048_576
+        ),
+        impact: "Inhalt fehlt in der Auswertung".into(),
+    });
+}
+
+fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usize) {
+    if depth >= MAX_DEPTH {
+        b.gaps.push(Gap {
+            what: logical.into(),
+            why: format!("Archiv tiefer als {MAX_DEPTH} Ebenen verschachtelt"),
+            impact: "Inhalt nicht ausgewertet".into(),
+        });
+        return;
+    }
+    let mut zip = match zip::ZipArchive::new(reader) {
+        Ok(z) => z,
+        Err(e) => {
+            gap_unreadable(b, logical, &format!("ZIP: {e}"));
+            return;
+        }
+    };
+    let n = zip.len();
+    b.archives.push((logical.into(), "zip".into(), n));
+    let mut seen_no_results = std::collections::BTreeSet::new();
+    for i in 0..n {
+        let mut f = match zip.by_index(i) {
+            Ok(f) => f,
+            Err(e) => {
+                gap_unreadable(b, &format!("{logical}/#{i}"), &format!("ZIP-Eintrag: {e}"));
+                continue;
+            }
+        };
+        let name = decode_name(f.name_raw()).replace('\\', "/");
+        let member = format!("{logical}/{name}");
+        // Intune diagnostics: "(NN) No Results - Error [0x...] what"
+        let first = name.split('/').next().unwrap_or("");
+        if let Some(c) = re_no_results().captures(first) {
+            if seen_no_results.insert(first.to_string()) {
+                let code = u32::from_str_radix(c[1].trim_start_matches("0x"), 16).unwrap_or(0);
+                b.no_results.push((c[2].to_string(), code));
+            }
+            continue;
+        }
+        if f.is_dir() {
+            continue;
+        }
+        let nested = is_zip(&name) || is_cab(&name);
+        let Some(kind) = classify(&name).or(nested.then_some(FileKind::Log)) else {
+            b.skipped += 1;
+            continue;
+        };
+        if b.etl_placeholder(&member, kind, f.size()) {
+            continue;
+        }
+        if f.size() > MAX_FILE {
+            gap_too_big(b, &member, f.size());
+            continue;
+        }
+        let mut data = Vec::with_capacity(f.size() as usize);
+        let t0 = std::time::Instant::now();
+        let res = f.read_to_end(&mut data);
+        if std::env::var_os("NORN_TRACE_TIMING").is_some() && t0.elapsed().as_millis() > 300 {
+            eprintln!(
+                "[timing]   unzip {} ms {} ({} KB)",
+                t0.elapsed().as_millis(),
+                member,
+                data.len() / 1024
+            );
+        }
+        if let Err(e) = res {
+            gap_unreadable(b, &member, &e.to_string());
+            continue;
+        }
+        drop(f);
+        add_member(b, &member, kind, data, depth + 1);
+    }
+}
+
+fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    // Fast path: sequential reader, each folder decoded once.
+    let fast = match crate::cabx::Cab::open(&data) {
+        Ok(c) => c,
+        Err(_) => return read_cab_slow(data, logical, b, depth),
+    };
+    b.archives
+        .push((logical.into(), "cab".into(), fast.members.len()));
+    let mut wanted: Vec<(usize, String, FileKind)> = Vec::new();
+    for (i, m) in fast.members.iter().enumerate() {
+        let clean = m.name.replace('\\', "/");
+        let member = format!("{logical}/{clean}");
+        let nested = is_zip(&clean) || is_cab(&clean);
+        let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
+            b.skipped += 1;
+            continue;
+        };
+        if b.etl_placeholder(&member, kind, m.size as u64) {
+            continue;
+        }
+        if m.size as u64 > MAX_FILE {
+            gap_too_big(b, &member, m.size as u64);
+            continue;
+        }
+        wanted.push((i, member, kind));
+    }
+    let idx: Vec<usize> = wanted.iter().map(|w| w.0).collect();
+    let mut failed: Vec<(usize, String)> = Vec::new();
+    for folder in 0..fast.members.iter().map(|m| m.folder + 1).max().unwrap_or(0) {
+        let mut got: Vec<(usize, Vec<u8>)> = Vec::new();
+        if let Err(e) = fast.extract_folder(folder, &idx, |i, d| got.push((i, d))) {
+            let done: Vec<usize> = got.iter().map(|g| g.0).collect();
+            for &i in &idx {
+                if fast.members[i].folder == folder && !done.contains(&i) {
+                    failed.push((i, e.clone()));
+                }
+            }
+        }
+        for (i, d) in got {
+            let (_, member, kind) = wanted.iter().find(|w| w.0 == i).expect("wanted");
+            add_member(b, member, *kind, d, depth + 1);
+        }
+    }
+    if failed.is_empty() {
+        return;
+    }
+    // Retry the failed members with the cab crate; report what still fails.
+    let names: Vec<(String, String, FileKind, String)> = failed
+        .iter()
+        .map(|(i, e)| {
+            let m = &fast.members[*i];
+            let (_, member, kind) = wanted.iter().find(|w| w.0 == *i).expect("wanted");
+            let ctype = crate::cabx::ctype_name(fast.folder_ctype(m.folder));
+            (
+                m.name.clone(),
+                member.clone(),
+                *kind,
+                format!("{ctype}: {e}"),
+            )
+        })
+        .collect();
+    drop(fast);
+    let mut cab = cab::Cabinet::new(Cursor::new(data)).ok();
+    for (name, member, kind, first_err) in names {
+        let mut buf = Vec::new();
+        let res = match cab.as_mut() {
+            Some(c) => c
+                .read_file(&name)
+                .and_then(|mut r| r.read_to_end(&mut buf))
+                .map_err(|e| e.to_string()),
+            None => Err("cab-Fallback nicht lesbar".into()),
+        };
+        match res {
+            Ok(_) => add_member(b, &member, kind, buf, depth + 1),
+            Err(e) => b.gaps.push(Gap {
+                what: member,
+                why: format!("CAB-Eintrag nicht entpackbar ({first_err}; Fallback: {e})"),
+                impact: "Inhalt fehlt in der Auswertung".into(),
+            }),
+        }
+    }
+}
+
+fn read_cab_slow(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
+    let mut cab = match cab::Cabinet::new(Cursor::new(data)) {
+        Ok(c) => c,
+        Err(e) => {
+            b.gaps.push(Gap {
+                what: logical.into(),
+                why: format!("CAB nicht lesbar: {e}"),
+                impact: "Inhalt des Archivs fehlt in der Auswertung".into(),
+            });
+            return;
+        }
+    };
+    let mut names: Vec<(String, u32, String)> = Vec::new();
+    for folder in cab.folder_entries() {
+        let ctype = format!("{:?}", folder.compression_type());
+        for f in folder.file_entries() {
+            names.push((f.name().to_string(), f.uncompressed_size(), ctype.clone()));
+        }
+    }
+    b.archives.push((logical.into(), "cab".into(), names.len()));
+    for (name, size, ctype) in names {
+        let clean = name.replace('\\', "/");
+        let member = format!("{logical}/{clean}");
+        let nested = is_zip(&clean) || is_cab(&clean);
+        let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
+            b.skipped += 1;
+            continue;
+        };
+        if b.etl_placeholder(&member, kind, size as u64) {
+            continue;
+        }
+        if size as u64 > MAX_FILE {
+            gap_too_big(b, &member, size as u64);
+            continue;
+        }
+        let mut buf = Vec::with_capacity(size as usize);
+        match cab
+            .read_file(&name)
+            .and_then(|mut r| r.read_to_end(&mut buf))
+        {
+            Ok(_) => add_member(b, &member, kind, buf, depth + 1),
+            Err(e) => b.gaps.push(Gap {
+                what: member,
+                why: format!("CAB-Eintrag nicht entpackbar ({ctype}): {e}"),
+                impact: "Inhalt fehlt in der Auswertung".into(),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opt = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (n, d) in entries {
+                w.start_file(*n, opt).unwrap();
+                w.write_all(d).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn diag_zip_with_nested_and_no_results() {
+        let inner = make_zip(&[("inner/IntuneManagementExtension.log", b"x")]);
+        let outer = make_zip(&[
+            ("(1) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/AppWorkload.log", b"hello"),
+            ("(2) No Results - Error [0x80070003] FoldersFiles windir_ccm_logs_log/", b""),
+            ("(3) FoldersFiles foo/nested.zip", &inner),
+            ("(4) FoldersFiles foo/picture.png", b"\x89PNG"),
+            ("results.xml", b"<Collection/>"),
+        ]);
+        let mut b = Bundle::default();
+        add_member(&mut b, "diag.zip", FileKind::Log, outer, 0);
+        let paths: Vec<&str> = b.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.iter().any(|p| p.ends_with("AppWorkload.log")));
+        assert!(paths
+            .iter()
+            .any(|p| p.ends_with("nested.zip/inner/IntuneManagementExtension.log")));
+        assert!(paths.iter().any(|p| p.ends_with("results.xml")));
+        assert_eq!(b.no_results.len(), 1);
+        assert_eq!(b.no_results[0].1, 0x8007_0003);
+        assert_eq!(b.skipped, 1);
+    }
+
+    #[test]
+    fn broken_cab_is_a_gap() {
+        let mut b = Bundle::default();
+        add_member(
+            &mut b,
+            "x/mdmlogs.cab",
+            FileKind::Log,
+            b"not a cab".to_vec(),
+            0,
+        );
+        assert_eq!(b.gaps.len(), 1);
+        assert!(b.gaps[0].why.contains("CAB"));
+    }
+
+    #[test]
+    fn cab_roundtrip() {
+        let mut builder = cab::CabinetBuilder::new();
+        builder
+            .add_folder(cab::CompressionType::MsZip)
+            .add_file("DeviceManagement.log");
+        let mut w = builder.build(Cursor::new(Vec::new())).unwrap();
+        while let Some(mut fw) = w.next_file().unwrap() {
+            fw.write_all(b"2026-01-01 10:00:00 hello").unwrap();
+        }
+        let data = w.finish().unwrap().into_inner();
+        let mut b = Bundle::default();
+        add_member(&mut b, "mdmlogs.cab", FileKind::Log, data, 0);
+        assert_eq!(b.files.len(), 1, "{:?}", b.gaps);
+        assert_eq!(b.files[0].path, "mdmlogs.cab/DeviceManagement.log");
+    }
+}

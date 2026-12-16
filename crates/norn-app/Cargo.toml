@@ -1,0 +1,33 @@
+[package]
+name = "norn-app"
+description = "norn-trace desktop window (Tauri 2) on top of norn-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+authors = ["Bitfröst"]
+repository = "https://github.com/bitfroest/norn-trace"
+publish = false
+
+# Own workspace: the window needs the system web view (WebView2 on Windows,
+# WebKitGTK on Linux). The main workspace stays buildable without it.
+[workspace]
+
+[[bin]]
+name = "norn-trace-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", default-features = false, features = [] }
+
+[dependencies]
+norn-core = { path = "../norn-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6"] }
+tauri-plugin-dialog = "2"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 4
