@@ -40,6 +40,8 @@ jobs:
       - name: Toolchain
         run: rustup update stable; rustup default stable
       - name: Test
+        env:
+          NORN_TRACE_NO_LIVE_TDH: "1"
         run: cargo test --workspace --locked
       - name: Build CLI and window
         shell: bash

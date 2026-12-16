@@ -50,6 +50,7 @@ fn main() {
     let mut errors = 0;
     let mut no_time = 0;
     let mut compressed = 0;
+    let (mut map_fields, mut map_resolved) = (0usize, 0usize);
     for d in &datas {
         match etw::decode_file(d, Some(&pool), |e| {
             *levels.entry(e.level).or_default() += 1;
@@ -105,6 +106,8 @@ fn main() {
                 }
                 *status.entry(st.status()).or_default() += 1;
                 compressed += st.compressed_buffers;
+                map_fields += st.map_fields;
+                map_resolved += st.map_resolved;
             }
             Err(_) => errors += 1,
         }
@@ -121,6 +124,10 @@ fn main() {
         pool.len()
     );
     println!("events={total} errors={errors} no_time={no_time} compressed_buffers={compressed}");
+    println!(
+        "value maps: embedded={} fields_with_map={map_fields} resolved={map_resolved}",
+        pool.maps_len()
+    );
     for (k, n) in &kinds {
         println!(
             "  {:<18} {:>8}  {:5.1}%  incomplete={}",

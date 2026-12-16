@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,3 +19,18 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: rustup update stable; rustup default stable
+      # Live TDH lookups off for the decoding tests (they expect the built-in
+      # templates); the TDH tests in etw::live call the API directly.
+      - name: Test
+        env:
+          NORN_TRACE_NO_LIVE_TDH: "1"
+        run: cargo test --workspace --locked
+      - name: TDH (installed manifests)
+        run: cargo test -p norn-core --locked etw::live -- --nocapture

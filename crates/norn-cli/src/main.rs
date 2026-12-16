@@ -124,7 +124,9 @@ fn main() -> ExitCode {
                 etl: !no_etl,
                 full_text: full,
                 keep_extracted,
-                extract: true,
+                // the CLI writes reports only; the Explorer contents are not needed
+                extract: false,
+                ..Default::default()
             };
             run_analyze(&opts, out, &format, !no_mask, quiet)
         }

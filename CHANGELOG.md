@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- ETW value maps: enum and flag fields of manifest events are shown as
+  `Name (raw)` and bit maps as `A|B (0x..)`. Sources, in this order: maps
+  embedded in merged traces (`EVENT_MAP_INFO`, "EventMetadata" class 33),
+  then on Windows the manifest of the provider installed on the machine
+  (TDH `TdhGetEventMapInformation`). Rules match the name form and the raw
+  value. `NORN_TRACE_NO_LIVE_TDH=1` switches the Windows lookup off.
+- On Windows, manifest events without embedded schema are decoded with the
+  installed provider manifest (TDH `TdhGetManifestEventInformation`) before the
+  built-in templates; a live schema that does not fit the payload gives way to
+  the template. New decoding kind "manifest-live".
+- `examples/explorer_load.rs` (timing and memory of a window-style load) and
+  value-map counters in `examples/etl_stats.rs`.
+
+### Changed
+- Archives are unpacked in memory and the parsers work on the bytes (`.evtx`
+  via `Read + Seek` over the buffer, no copy). No temporary working folder
+  any more: the CLI keeps no member contents at all; the window keeps them for
+  the Explorer in memory up to 512 MB (`NORN_TRACE_MEM_LIMIT_MB`, one file at
+  most a quarter), larger ones in a spill folder removed with the analysis.
+- `--keep-extracted DIR` writes every member explicitly to `DIR`.
+- Spill folders left behind by a crashed run (marker file, older than one day,
+  process gone) are removed by the next run.
+- CI runs the tests on Windows as well (incl. the TDH tests).
+
+### Known gaps
+- No bundled value-map table: no public manifest dump with value maps under a
+  usable license was found (see THIRD_PARTY_NOTICES). Off Windows, fields of
+  events decoded with a built-in template stay numeric.
+- WPP events and compressed ETL buffers: unchanged (gap).
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
@@ -32,9 +65,11 @@
 ### Known gaps
 - WPP events cannot be decoded (need private TMF/PDB); reported as gap.
 - Compressed ETL buffers are not supported (reported as gap).
-- Value maps of embedded schemas are not resolved (numbers shown).
+- Value maps of embedded schemas are not resolved (numbers shown). (Fixed in
+  0.3.0.)
 - Manifest events of providers without public manifest data show raw fields.
 - A temporary working folder left behind by a crash is not cleaned up later.
+  (Fixed in 0.3.0.)
 
 ## [0.1.0] - 2026-12-16
 

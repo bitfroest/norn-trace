@@ -6,6 +6,8 @@
 //!   built-in templates, otherwise renders raw fields,
 //! * WPP (`TraceMessage`) events need TMF/PDB files and are only counted.
 
+#[cfg(windows)]
+pub mod live;
 pub mod reader;
 pub mod tdh;
 pub mod tlg;
@@ -17,6 +19,7 @@ pub mod synth;
 use reader::{ClassicRecord, EventRecord, MessageRecord, RecordClass};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::Arc;
 pub use value::utf16z;
 
 /// A GUID in its in-memory (little-endian) byte order.
@@ -84,6 +87,8 @@ pub enum Kind {
     ManifestEmbedded,
     /// Manifest event, built-in template.
     ManifestTemplate,
+    /// Manifest event, schema of the provider installed on this Windows machine.
+    ManifestLive,
     /// Manifest event without schema: provider, id, level and raw fields only.
     ManifestRaw,
     /// WPP (TraceMessage): needs TMF/PDB, not decoded.
@@ -98,6 +103,7 @@ impl Kind {
             Kind::TraceLogging => "tracelogging",
             Kind::ManifestEmbedded => "manifest-embedded",
             Kind::ManifestTemplate => "manifest-template",
+            Kind::ManifestLive => "manifest-live",
             Kind::ManifestRaw => "manifest-raw",
             Kind::Wpp => "wpp",
             Kind::Classic => "classic",
@@ -107,7 +113,10 @@ impl Kind {
     pub fn decoded(&self) -> bool {
         matches!(
             self,
-            Kind::TraceLogging | Kind::ManifestEmbedded | Kind::ManifestTemplate
+            Kind::TraceLogging
+                | Kind::ManifestEmbedded
+                | Kind::ManifestTemplate
+                | Kind::ManifestLive
         )
     }
 }
@@ -135,6 +144,9 @@ pub struct EtwEvent {
     pub fields: Vec<(String, String)>,
     /// Rendered event message (manifest schemas with a message template).
     pub message: Option<String>,
+    /// Fields rendered with a value map: (index in `fields`, raw rendering).
+    /// Rules match the raw form as well.
+    pub raw_values: Vec<(usize, String)>,
 }
 
 impl EtwEvent {
@@ -147,10 +159,12 @@ impl EtwEvent {
     }
 }
 
-/// Schemas collected from all ETL files of a bundle (`TRACE_EVENT_INFO` blobs).
+/// Schemas and value maps collected from all ETL files of a bundle
+/// (`TRACE_EVENT_INFO` and `EVENT_MAP_INFO` blobs).
 #[derive(Default)]
 pub struct SchemaPool {
     map: HashMap<(Guid, u16, u8), tdh::Schema>,
+    maps: HashMap<(Guid, String), Arc<tdh::EventMap>>,
 }
 
 impl SchemaPool {
@@ -160,7 +174,43 @@ impl SchemaPool {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
-    /// Scan one ETL image for embedded schemas.
+    /// Number of embedded value maps.
+    pub fn maps_len(&self) -> usize {
+        self.maps.len()
+    }
+    /// Embedded value map of a provider.
+    pub fn event_map(&self, provider: &Guid, name: &str) -> Option<Arc<tdh::EventMap>> {
+        self.maps.get(&(*provider, name.to_string())).cloned()
+    }
+    /// Add a schema (links its value maps that are already known).
+    pub fn insert_schema(&mut self, k: (Guid, u16, u8), mut s: tdh::Schema) {
+        if self.map.contains_key(&k) {
+            return;
+        }
+        for p in s.props.iter_mut().filter(|p| !p.map_name.is_empty()) {
+            if p.map.is_none() {
+                p.map = self.maps.get(&(k.0, p.map_name.clone())).cloned();
+            }
+        }
+        self.map.insert(k, s);
+    }
+    /// Add a value map (links it into the schemas that are already known).
+    pub fn insert_map(&mut self, k: (Guid, String), m: tdh::EventMap) {
+        if self.maps.contains_key(&k) {
+            return;
+        }
+        let m = Arc::new(m);
+        for (key, s) in self.map.iter_mut().filter(|(key, _)| key.0 == k.0) {
+            let _ = key;
+            for p in s.props.iter_mut() {
+                if p.map.is_none() && p.map_name == k.1 {
+                    p.map = Some(m.clone());
+                }
+            }
+        }
+        self.maps.insert(k, m);
+    }
+    /// Scan one ETL image for embedded schemas and value maps.
     pub fn collect(&mut self, data: &[u8]) {
         let Ok(fr) = reader::frame(data) else {
             return;
@@ -172,10 +222,21 @@ impl SchemaPool {
             let Some(c) = ClassicRecord::parse(r.bytes) else {
                 continue;
             };
-            if c.guid == tdh::EVENT_METADATA_GUID && c.class_type == 32 {
-                if let Some((k, s)) = tdh::parse_tei(c.user) {
-                    self.map.entry(k).or_insert(s);
+            if c.guid != tdh::EVENT_METADATA_GUID {
+                continue;
+            }
+            match c.class_type {
+                32 => {
+                    if let Some((k, s)) = tdh::parse_tei(c.user) {
+                        self.insert_schema(k, s);
+                    }
                 }
+                33 => {
+                    if let Some((k, m)) = tdh::parse_map_record(c.user) {
+                        self.insert_map(k, m);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -212,6 +273,10 @@ pub struct FileStats {
     pub incomplete: usize,
     /// WPP/classic events by provider (GUID or name).
     pub undecoded_providers: BTreeMap<String, usize>,
+    /// Integer fields with a value map in their schema.
+    pub map_fields: usize,
+    /// ... of which the value was resolved to a name.
+    pub map_resolved: usize,
     pub first: Option<i64>,
     pub last: Option<i64>,
 }
@@ -266,7 +331,11 @@ pub fn decode_file(
                 let Some(e) = EventRecord::parse(r.bytes) else {
                     continue;
                 };
-                decode_event(&e, &hdr, pool, names, templates, &mut tl_meta, ordinal)
+                let (ev, mf, mr) =
+                    decode_event(&e, &hdr, pool, names, templates, &mut tl_meta, ordinal);
+                st.map_fields += mf;
+                st.map_resolved += mr;
+                ev
             }
             RecordClass::Classic => {
                 let Some(c) = ClassicRecord::parse(r.bytes) else {
@@ -296,6 +365,7 @@ pub fn decode_file(
                     complete: false,
                     fields: Vec::new(),
                     message: None,
+                    raw_values: Vec::new(),
                 }
             }
             RecordClass::Message => {
@@ -321,6 +391,7 @@ pub fn decode_file(
                     complete: false,
                     fields: Vec::new(),
                     message: None,
+                    raw_values: Vec::new(),
                 }
             }
             _ => continue,
@@ -351,7 +422,8 @@ fn decode_event<'a>(
     templates: &HashMap<(Guid, u16, u8), tdh::Schema>,
     tl_meta: &mut HashMap<&'a [u8], Option<tlg::EventMeta>>,
     ordinal: usize,
-) -> EtwEvent {
+) -> (EtwEvent, usize, usize) {
+    let mut map_counts = (0usize, 0usize);
     let ptr = e.pointer_size(hdr.pointer_size);
     let mut ev = EtwEvent {
         ordinal,
@@ -371,6 +443,7 @@ fn decode_event<'a>(
         complete: true,
         fields: Vec::new(),
         message: None,
+        raw_values: Vec::new(),
     };
     if let Some(t) = e.ext(reader::EXT_PROV_TRAITS) {
         if let Some(n) = tlg::provider_name(t) {
@@ -402,16 +475,37 @@ fn decode_event<'a>(
         ev.fields.push(("Text".into(), value::clip(s)));
     } else {
         let key = (e.provider, e.id, e.version);
-        let schema = pool
-            .and_then(|p| p.get(&key))
-            .or_else(|| templates.get(&key));
-        match schema {
-            Some(s) => {
-                let d = tdh::decode(s, e.user, ptr);
+        // Preference: embedded in the bundle > installed on this Windows machine
+        // > built-in template. A live schema that does not fit the payload
+        // (other Windows build) gives way to the template.
+        let embedded = pool.and_then(|p| p.get(&key));
+        let live = if embedded.is_none() {
+            live_schema(e, pool)
+        } else {
+            None
+        };
+        let mut chosen: Option<(&tdh::Schema, tdh::Decoded)> = None;
+        if let Some(s) = embedded.or(live.as_deref()) {
+            let d = tdh::decode(s, e.user, ptr);
+            let fits = d.complete || embedded.is_some() || !templates.contains_key(&key);
+            if fits {
+                chosen = Some((s, d));
+            }
+        }
+        if chosen.is_none() {
+            if let Some(s) = templates.get(&key) {
+                chosen = Some((s, tdh::decode(s, e.user, ptr)));
+            }
+        }
+        match chosen {
+            Some((s, d)) => {
                 ev.kind = match s.source {
                     tdh::SchemaSource::Embedded => Kind::ManifestEmbedded,
                     tdh::SchemaSource::Template => Kind::ManifestTemplate,
+                    tdh::SchemaSource::Live => Kind::ManifestLive,
                 };
+                map_counts = (d.map_fields, d.map_resolved);
+                ev.raw_values = d.raw_values;
                 if ev.provider_name.is_empty() {
                     ev.provider_name = s.provider.clone();
                 }
@@ -435,7 +529,18 @@ fn decode_event<'a>(
             ev.provider_name = n.to_string();
         }
     }
-    ev
+    (ev, map_counts.0, map_counts.1)
+}
+
+/// Schema of the provider installed on this machine (Windows only).
+#[cfg(windows)]
+fn live_schema(e: &EventRecord<'_>, pool: Option<&SchemaPool>) -> Option<Arc<tdh::Schema>> {
+    live::schema(e, pool)
+}
+
+#[cfg(not(windows))]
+fn live_schema(_e: &EventRecord<'_>, _pool: Option<&SchemaPool>) -> Option<Arc<tdh::Schema>> {
+    None
 }
 
 /// FILETIME → UTC.

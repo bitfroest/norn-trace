@@ -274,6 +274,29 @@ pub fn tei(
     message: &str,
     props: &[(&str, u16, u16)],
 ) -> Vec<u8> {
+    let with_maps: Vec<(&str, u16, u16, &str)> =
+        props.iter().map(|p| (p.0, p.1, p.2, "")).collect();
+    tei_maps(
+        provider,
+        id,
+        version,
+        provider_name,
+        task,
+        message,
+        &with_maps,
+    )
+}
+
+/// `TRACE_EVENT_INFO` whose properties may name a value map (4th element).
+pub fn tei_maps(
+    provider: Guid,
+    id: u16,
+    version: u8,
+    provider_name: &str,
+    task: &str,
+    message: &str,
+    props: &[(&str, u16, u16, &str)],
+) -> Vec<u8> {
     let n = props.len();
     let fixed = 0x70 + 24 * n;
     let mut strings: Vec<u8> = Vec::new();
@@ -286,6 +309,10 @@ pub fn tei(
     let task_off = add(task);
     let msg_off = if message.is_empty() { 0 } else { add(message) };
     let name_offs: Vec<u32> = props.iter().map(|p| add(p.0)).collect();
+    let map_offs: Vec<u32> = props
+        .iter()
+        .map(|p| if p.3.is_empty() { 0 } else { add(p.3) })
+        .collect();
     let mut b = Vec::new();
     b.extend_from_slice(&provider.0);
     b.extend_from_slice(&[0u8; 16]);
@@ -312,15 +339,41 @@ pub fn tei(
     put32(&mut b, n as u32);
     put32(&mut b, n as u32);
     put32(&mut b, 0);
-    for (k, (_, it, ot)) in props.iter().enumerate() {
+    for (k, (_, it, ot, _)) in props.iter().enumerate() {
         put32(&mut b, 0);
         put32(&mut b, name_offs[k]);
         put16(&mut b, *it);
         put16(&mut b, *ot);
-        put32(&mut b, 0);
+        put32(&mut b, map_offs[k]);
         put16(&mut b, 1);
         put16(&mut b, 0);
         put32(&mut b, 0);
+    }
+    b.extend(strings);
+    b
+}
+
+/// Payload of an embedded map record ("EventMetadata" class 33): provider
+/// GUID + `EVENT_MAP_INFO` (flag 1 = value map, 2 = bit map).
+pub fn map_record(provider: Guid, name: &str, flag: u32, entries: &[(u32, &str)]) -> Vec<u8> {
+    let fixed = 16 + 8 * entries.len();
+    let mut strings: Vec<u8> = Vec::new();
+    let mut add = |s: &str| -> u32 {
+        let off = (fixed + strings.len()) as u32;
+        strings.extend(w(s));
+        off
+    };
+    let name_off = add(name);
+    let offs: Vec<u32> = entries.iter().map(|e| add(e.1)).collect();
+    let mut b = Vec::new();
+    b.extend_from_slice(&provider.0);
+    put32(&mut b, name_off);
+    put32(&mut b, flag);
+    put32(&mut b, entries.len() as u32);
+    put32(&mut b, 0);
+    for (k, (v, _)) in entries.iter().enumerate() {
+        put32(&mut b, offs[k]);
+        put32(&mut b, *v);
     }
     b.extend(strings);
     b
@@ -449,6 +502,99 @@ mod tests {
         assert_eq!(w.provider, wpp);
         assert_eq!(w.pid, 0x66);
         assert!(w.filetime.is_some());
+    }
+
+    #[test]
+    fn embedded_value_and_bit_maps() {
+        let prov = g("00000000-1111-2222-3333-444444444448");
+        let mut b = Builder::new(1);
+        let ts = b.ts(0);
+        // map record before and after the schema: both orders must link
+        b.classic(
+            tdh::EVENT_METADATA_GUID,
+            33,
+            ts,
+            &map_record(prov, "StateMap", 1, &[(0, "Unknown"), (3, "Available ")]),
+        );
+        let blob = tei_maps(
+            prov,
+            77,
+            0,
+            "Contoso-Deployment",
+            "Profile",
+            "State %1",
+            &[
+                ("State", 8, 0, "StateMap"),
+                ("Flags", 8, 0, "FlagMap"),
+                ("Other", 8, 0, "StateMap"),
+                ("Code", 8, 0, "NoSuchMap"),
+            ],
+        );
+        b.classic(tdh::EVENT_METADATA_GUID, 32, ts, &blob);
+        b.classic(
+            tdh::EVENT_METADATA_GUID,
+            33,
+            ts,
+            &map_record(
+                prov,
+                "FlagMap",
+                2,
+                &[(1, "Read"), (2, "Write"), (8, "Exec")],
+            ),
+        );
+        let mut user = Vec::new();
+        for v in [3u32, 0x13, 7, 5] {
+            user.extend_from_slice(&v.to_le_bytes());
+        }
+        let ts = b.ts(5);
+        b.event(prov, 77, 0, 4, ts, 0, &[], &user);
+        let data = b.finish();
+        let mut pool = SchemaPool::default();
+        pool.collect(&data);
+        assert_eq!(pool.maps_len(), 2);
+        let mut evs = Vec::new();
+        let st = decode_file(&data, Some(&pool), |e| evs.push(e)).unwrap();
+        let e = &evs[0];
+        assert_eq!(
+            e.fields,
+            vec![
+                ("State".to_string(), "Available (3)".to_string()),
+                ("Flags".to_string(), "Read|Write|0x10 (0x13)".to_string()),
+                ("Other".to_string(), "7".to_string()),
+                ("Code".to_string(), "5".to_string()),
+            ]
+        );
+        assert_eq!(e.message.as_deref(), Some("State Available (3)"));
+        assert_eq!(
+            e.raw_values,
+            vec![(0, "3".to_string()), (1, "19".to_string())]
+        );
+        assert_eq!((st.map_fields, st.map_resolved), (4, 2));
+        // rules still see the raw value
+        let ev = crate::parse::etl::to_event(e, "etl:x", "x");
+        assert!(ev.message.contains("State=Available (3)"));
+        assert!(ev.raw_message.as_deref().unwrap().contains("State=3;"));
+    }
+
+    #[test]
+    fn map_rendering() {
+        let v = tdh::EventMap {
+            bitmap: false,
+            entries: vec![(0x8000_1234, "Contoso failure".into())],
+        };
+        assert_eq!(
+            v.render(0x8000_1234, "0x80001234").as_deref(),
+            Some("Contoso failure (0x80001234)")
+        );
+        assert_eq!(v.render(1, "1"), None);
+        assert_eq!(v.render(1 << 40, "x"), None);
+        let b = tdh::EventMap {
+            bitmap: true,
+            entries: vec![(0, "None".into()), (1, "A".into()), (4, "C".into())],
+        };
+        assert_eq!(b.render(0, "0").as_deref(), Some("None (0x0)"));
+        assert_eq!(b.render(5, "5").as_deref(), Some("A|C (0x5)"));
+        assert_eq!(b.render(2, "2"), None);
     }
 
     #[test]

@@ -191,7 +191,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
     match f.kind {
         FileKind::Evtx => {
             p.kind = "evtx".into();
-            match evtx::parse(f.data.clone(), &source, &f.path) {
+            match evtx::parse(&f.data, &source, &f.path) {
                 Ok(r) => {
                     p.note = format!(
                         "{} Einträge gelesen, {} übernommen",

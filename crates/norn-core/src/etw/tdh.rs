@@ -1,19 +1,26 @@
 //! Manifest-based events: schema model, decoding of the payload by schema,
 //! parsing of embedded `TRACE_EVENT_INFO` blobs and of the built-in templates.
 //!
-//! Schemas come from two clean sources:
+//! Schemas come from three clean sources (in this order of preference):
 //! 1. `TRACE_EVENT_INFO` blobs that Windows embeds when it merges a trace
 //!    (classic records of the "EventMetadata" class, see [`EVENT_METADATA_GUID`]).
 //!    Layout per the public tdh.h documentation (`TRACE_EVENT_INFO`,
 //!    `EVENT_PROPERTY_INFO`).
-//! 2. Templates generated from the manifest dumps of airbus-cert/etl-parser
+//! 2. On Windows only: the manifests of the providers installed on the machine
+//!    that runs norn-trace (TDH, see [`super::live`]).
+//! 3. Templates generated from the manifest dumps of airbus-cert/etl-parser
 //!    (Apache-2.0), see `data/etw-templates.tsv` and THIRD_PARTY_NOTICES.
+//!
+//! Value maps (`valueMap` / `bitMap` of a manifest) come from `EVENT_MAP_INFO`
+//! blobs embedded next to the schemas ("EventMetadata" class 33) or, on
+//! Windows, from TDH. Mapped integers are rendered as `Name (raw)` and
+//! bit maps as `A|B (0x..)`.
 
 use super::reader::{u16_at, u32_at};
 use super::value::*;
 use super::Guid;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Class GUID of the "EventMetadata" records that carry `TRACE_EVENT_INFO` blobs.
 pub const EVENT_METADATA_GUID: Guid = Guid([
@@ -41,6 +48,106 @@ pub struct Prop {
     pub struct_members: u16,
     /// Multiplier for a length taken from another property (template `B2@`).
     pub len_scale: u8,
+    /// Name of the value map of the manifest (empty: none).
+    pub map_name: String,
+    /// Resolved value map.
+    pub map: Option<Arc<EventMap>>,
+}
+
+/// A value map or bit map of a manifest (`EVENT_MAP_INFO`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventMap {
+    pub bitmap: bool,
+    pub entries: Vec<(u32, String)>,
+}
+
+impl EventMap {
+    /// Render `v` with the map; `raw` is the plain rendering of the value.
+    /// None if the map has no name for the value.
+    pub fn render(&self, v: u64, raw: &str) -> Option<String> {
+        let v32 = u32::try_from(v).ok()?;
+        if !self.bitmap || v32 == 0 {
+            let name = self.entries.iter().find(|e| e.0 == v32)?;
+            return Some(if self.bitmap {
+                format!("{} (0x0)", name.1)
+            } else {
+                format!("{} ({raw})", name.1)
+            });
+        }
+        let mut names: Vec<&str> = Vec::new();
+        let mut known = 0u32;
+        for (bits, name) in &self.entries {
+            if *bits != 0 && v32 & bits == *bits && !names.contains(&name.as_str()) {
+                names.push(name);
+                known |= bits;
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let rest = v32 & !known;
+        let mut s = names.join("|");
+        if rest != 0 {
+            s.push_str(&format!("|0x{rest:X}"));
+        }
+        Some(format!("{s} (0x{v32:X})"))
+    }
+}
+
+/// Map flags of `EVENT_MAP_INFO` (tdh.h `MAP_FLAGS`).
+const EVENTMAP_INFO_FLAG_MANIFEST_VALUEMAP: u32 = 0x1;
+const EVENTMAP_INFO_FLAG_MANIFEST_BITMAP: u32 = 0x2;
+const EVENTMAP_INFO_FLAG_MANIFEST_PATTERNMAP: u32 = 0x4;
+const EVENTMAP_INFO_FLAG_WBEM_VALUEMAP: u32 = 0x8;
+const EVENTMAP_INFO_FLAG_WBEM_BITMAP: u32 = 0x10;
+
+/// Parse an `EVENT_MAP_INFO` blob (offsets relative to its start).
+/// Returns the map name and the map; pattern maps and string-valued maps are
+/// not supported (None).
+pub fn parse_map_info(b: &[u8]) -> Option<(String, EventMap)> {
+    let name = str_at(b, u32_at(b, 0)?);
+    let flag = u32_at(b, 4)?;
+    let count = u32_at(b, 8)? as usize;
+    let value_type = u32_at(b, 12)?;
+    if flag & EVENTMAP_INFO_FLAG_MANIFEST_PATTERNMAP != 0 || value_type != 0 || count > 65536 {
+        return None;
+    }
+    let bitmap = flag & (EVENTMAP_INFO_FLAG_MANIFEST_BITMAP | EVENTMAP_INFO_FLAG_WBEM_BITMAP) != 0;
+    if !bitmap
+        && flag & (EVENTMAP_INFO_FLAG_MANIFEST_VALUEMAP | EVENTMAP_INFO_FLAG_WBEM_VALUEMAP) == 0
+    {
+        return None;
+    }
+    if b.len() < 16 + 8 * count {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(count);
+    for k in 0..count {
+        let o = 16 + 8 * k;
+        let text = str_at(b, u32_at(b, o)?);
+        let value = u32_at(b, o + 4)?;
+        if !text.is_empty() {
+            entries.push((value, text));
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    Some((name, EventMap { bitmap, entries }))
+}
+
+/// Parse the payload of an embedded map record ("EventMetadata" class 33):
+/// provider GUID followed by `EVENT_MAP_INFO`.
+pub fn parse_map_record(user: &[u8]) -> Option<((Guid, String), EventMap)> {
+    if user.len() < 32 {
+        return None;
+    }
+    let provider = Guid::from_le(&user[..16]);
+    let (name, map) = parse_map_info(&user[16..])?;
+    if name.is_empty() {
+        return None;
+    }
+    Some(((provider, name), map))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +156,8 @@ pub enum SchemaSource {
     Embedded,
     /// Built-in template.
     Template,
+    /// Manifest of the provider installed on this Windows machine (TDH).
+    Live,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +175,12 @@ pub struct Decoded {
     pub fields: Vec<(String, String)>,
     pub complete: bool,
     pub message: Option<String>,
+    /// Fields rendered with a value map: (index in `fields`, raw rendering).
+    pub raw_values: Vec<(usize, String)>,
+    /// Integer fields that have a value map in the schema.
+    pub map_fields: usize,
+    /// ... of which the value was found in the map.
+    pub map_resolved: usize,
 }
 
 /// Decode a payload with a schema.
@@ -78,6 +193,9 @@ pub fn decode(s: &Schema, data: &[u8], ptr: usize) -> Decoded {
         vals: vec![None; s.props.len()],
         tops: vec![None; s.top],
         out: Vec::new(),
+        raw_values: Vec::new(),
+        map_fields: 0,
+        map_resolved: 0,
     };
     let mut complete = true;
     for i in 0..s.top.min(s.props.len()) {
@@ -97,6 +215,9 @@ pub fn decode(s: &Schema, data: &[u8], ptr: usize) -> Decoded {
         fields: st.out,
         complete,
         message,
+        raw_values: st.raw_values,
+        map_fields: st.map_fields,
+        map_resolved: st.map_resolved,
     }
 }
 
@@ -108,6 +229,9 @@ struct State<'a> {
     vals: Vec<Option<u64>>,
     tops: Vec<Option<String>>,
     out: Vec<(String, String)>,
+    raw_values: Vec<(usize, String)>,
+    map_fields: usize,
+    map_resolved: usize,
 }
 
 impl State<'_> {
@@ -158,14 +282,54 @@ impl State<'_> {
             None
         };
         let mut vals = Vec::new();
+        let mut raws = Vec::new();
+        let mut mapped = false;
         for k in 0..count {
             let (v, num) = self.element(&p, &name, length)?;
             if k == 0 && !array {
                 self.vals[i] = num;
             }
+            let v = match (num, p.map_name.is_empty()) {
+                (Some(n), false) => {
+                    self.map_fields += 1;
+                    match p.map.as_ref().and_then(|m| m.render(n, &v)) {
+                        Some(label) => {
+                            self.map_resolved += 1;
+                            mapped = true;
+                            if k < MAX_ARRAY {
+                                raws.push(v);
+                            }
+                            label
+                        }
+                        None => {
+                            if k < MAX_ARRAY {
+                                raws.push(v.clone());
+                            }
+                            v
+                        }
+                    }
+                }
+                _ => {
+                    if k < MAX_ARRAY {
+                        raws.push(v.clone());
+                    }
+                    v
+                }
+            };
             if k < MAX_ARRAY {
                 vals.push(v);
             }
+        }
+        if mapped {
+            let raw = if array {
+                if count > MAX_ARRAY {
+                    raws.push(format!("… ({count})"));
+                }
+                clip(format!("[{}]", raws.join(", ")))
+            } else {
+                raws.pop().unwrap_or_default()
+            };
+            self.raw_values.push((self.out.len(), raw));
         }
         let rendered = if array {
             if count > MAX_ARRAY {
@@ -487,6 +651,7 @@ pub fn parse_tei(b: &[u8]) -> Option<((Guid, u16, u8), Schema)> {
         } else {
             p.in_type = u16_at(b, o + 8)?;
             p.out_type = u16_at(b, o + 10)?;
+            p.map_name = str_at(b, u32_at(b, o + 12)?);
         }
         props.push(p);
     }

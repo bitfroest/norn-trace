@@ -24,6 +24,21 @@ fn noise_field(name: &str) -> bool {
 
 /// Render one decoded ETW event as a normalized event.
 pub fn to_event(e: &EtwEvent, source: &str, file: &str) -> Event {
+    let mut ev = to_event_with(e, source, file, &e.fields);
+    if !e.raw_values.is_empty() {
+        // same rendering with the raw values, for rules written against them
+        let mut raw = e.fields.clone();
+        for (i, v) in &e.raw_values {
+            if let Some(f) = raw.get_mut(*i) {
+                f.1 = v.clone();
+            }
+        }
+        ev.raw_message = Some(to_event_with(e, source, file, &raw).message);
+    }
+    ev
+}
+
+fn to_event_with(e: &EtwEvent, source: &str, file: &str, fields: &[(String, String)]) -> Event {
     let mut msg = String::with_capacity(160);
     if e.kind == Kind::ManifestRaw
         || e.kind == Kind::ManifestEmbedded
@@ -45,8 +60,7 @@ pub fn to_event(e: &EtwEvent, source: &str, file: &str) -> Event {
             parts.push(m.clone());
         }
     }
-    let fields: Vec<String> = e
-        .fields
+    let fields: Vec<String> = fields
         .iter()
         .filter(|(k, v)| !v.is_empty() && !noise_field(k))
         .take(40)

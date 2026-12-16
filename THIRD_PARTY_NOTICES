@@ -71,8 +71,17 @@ was copied from any of the projects below.
   Buffer and record header layouts (WMI_BUFFER_HEADER, TRACE_LOGFILE_HEADER,
   system/perfinfo/classic/WPP trace headers) follow Geoff Chappell's public
   notes on the Windows kernel (https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/etw/).
+* Value maps: `EVENT_MAP_INFO` / `EVENT_MAP_ENTRY` and `MAP_FLAGS` layouts and
+  the TDH functions `TdhGetManifestEventInformation` and
+  `TdhGetEventMapInformation` follow the public Windows SDK documentation
+  (tdh.h on learn.microsoft.com). Maps are read at run time from the trace or
+  from the manifests installed on the user's Windows machine; norn-trace ships
+  no map table.
 * Projects checked and NOT used: dissect.etl (AGPL-3.0), etw-reader and
   ferrisetw (need the Windows API), win-etl-rs (not published).
+  For value maps also checked and not used: repnz/etw-providers-docs and
+  jdu2600/Windows10EtwEvents (no license), nasbench/EVTX-ETW-Resources (MIT,
+  but its manifest exports carry neither map definitions nor map references).
 
 4. Rust crates compiled into the binaries
 -----------------------------------------

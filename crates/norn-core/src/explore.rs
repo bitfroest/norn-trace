@@ -171,11 +171,9 @@ fn looks_binary(d: &[u8]) -> bool {
 /// Read and render one file of the package.
 pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
     let t: &TreeEntry = a.tree.get(id).ok_or("unbekannte Datei")?;
-    let disk = t
-        .disk
-        .as_ref()
-        .ok_or("Datei liegt nicht im Arbeitsverzeichnis (zu gross oder nicht entpackbar)")?;
-    let data = std::fs::read(disk).map_err(|e| format!("nicht lesbar: {e}"))?;
+    // memory, spill folder, --keep-extracted folder or the original input file
+    let data = t.content.bytes()?;
+    let data: &[u8] = &data;
     let mask = |s: &str| {
         if masked {
             a.masker.mask(s)
@@ -203,7 +201,7 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
         "etl" => {
             mode = "decoded";
             let (evs, st) =
-                crate::parse::etl::decode_all(&data, Some(&a.etl_pool), &source, &t.path)?;
+                crate::parse::etl::decode_all(data, Some(&a.etl_pool), &source, &t.path)?;
             note = format!("{} Ereignisse, Status: {}", st.events(), st.status());
             let mut evs = evs;
             evs.sort_by_key(|e| e.line);
@@ -211,13 +209,13 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
                 rows.push(event_row(a, e, &mask));
             }
         }
-        _ if looks_binary(&data) => {
+        _ if looks_binary(data) => {
             mode = "binary";
             note = format!("Binärdatei ({} Bytes), keine Textansicht", data.len());
         }
         _ => {
             mode = "text";
-            let text = crate::text::decode(&data);
+            let text = crate::text::decode(data);
             for (i, l) in text.lines().enumerate().take(MAX_ROWS) {
                 rows.push(Row {
                     line: i + 1,

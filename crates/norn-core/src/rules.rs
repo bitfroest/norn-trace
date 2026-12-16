@@ -164,12 +164,15 @@ impl Rule {
             }
         }
         // Rules look at the first 4 KB of a message (multi-line records can be huge).
+        // ETW value maps: the message shows "Name (raw)", rules may also be
+        // written against the raw value; both forms are tried.
         let msg = truncate(&ev.message, 4096);
-        if !re.is_match(msg) {
+        let raw = ev.raw_message.as_deref().map(|r| truncate(r, 4096));
+        if !re.is_match(msg) && !raw.is_some_and(|r| re.is_match(r)) {
             return false;
         }
         if let Some(n) = &self.not_re {
-            if n.is_match(msg) {
+            if n.is_match(msg) || raw.is_some_and(|r| n.is_match(r)) {
                 return false;
             }
         }

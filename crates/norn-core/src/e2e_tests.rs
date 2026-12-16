@@ -125,14 +125,17 @@ fn etl_in_zip_is_decoded_ruled_and_explorable() {
     // WU style codes are normalized for the code database
     assert!(a.events.iter().any(|e| e.message.contains("[0x80070032]")));
 
-    // tree with all files (incl. the irrelevant picture), unpacked to disk
+    // tree with all files (incl. the irrelevant picture), written to the
+    // --keep-extracted folder
     let png = a
         .tree
         .iter()
         .find(|t| t.path.ends_with("picture.png"))
         .unwrap();
     assert_eq!(png.kind, "other");
-    assert!(png.disk.as_ref().unwrap().exists());
+    assert!(png.content.disk().unwrap().exists());
+    assert!(png.content.disk().unwrap().starts_with(&keep));
+    assert!(a.spill.is_none());
     let items = explore::tree(&a, false);
     let etl_item = items.iter().find(|t| t.kind == "etl").unwrap();
     assert!(etl_item.warning > 0, "{etl_item:?}");
@@ -178,8 +181,64 @@ fn etl_in_zip_is_decoded_ruled_and_explorable() {
 }
 
 #[test]
-fn temporary_workdir_is_removed() {
-    let dir = tmp("tmpwd");
+fn archive_members_stay_in_memory() {
+    let dir = tmp("inmem");
+    let zip = zip_with(&[
+        ("a/b.log", b"x failed\n".to_vec()),
+        ("a/c.bin", vec![0u8, 1, 2, 3, 0, 0, 0, 9]),
+        (
+            "a/inner.zip",
+            zip_with(&[("d.log", b"inner line\n".to_vec())]),
+        ),
+    ]);
+    let zpath = dir.join("p.zip");
+    std::fs::write(&zpath, zip).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![zpath],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(a.workdir.is_none());
+    assert!(a.spill.is_none(), "no spill folder below the budget");
+    assert_eq!(a.spilled, (0, 0));
+    for t in &a.tree {
+        assert!(t.content.in_memory(), "{} not in memory", t.path);
+    }
+    assert!(a.held > 0);
+    // Explorer reads from memory, also the member of the nested archive
+    let items = explore::tree(&a, false);
+    let inner = items.iter().find(|t| t.path.ends_with("d.log")).unwrap();
+    let v = explore::open(&a, inner.id, false).unwrap();
+    assert_eq!(v.mode, "text");
+    assert_eq!(v.rows[0].text, "inner line");
+    let bin = items.iter().find(|t| t.path.ends_with("c.bin")).unwrap();
+    assert_eq!(explore::open(&a, bin.id, false).unwrap().mode, "binary");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn cli_mode_keeps_no_contents() {
+    let dir = tmp("nocontent");
+    let zip = zip_with(&[("a/b.log", b"x failed\n".to_vec()), ("a/c.bin", vec![1, 2])]);
+    let zpath = dir.join("p.zip");
+    std::fs::write(&zpath, zip).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![zpath],
+        extract: false,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(a.spill.is_none());
+    assert_eq!(a.held, 0);
+    assert!(a.tree.iter().all(|t| !t.content.in_memory()));
+    // the analysis itself still sees the log
+    assert!(a.events.iter().any(|e| e.message.contains("x failed")));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn spill_folder_beyond_budget_is_removed() {
+    let dir = tmp("spill");
     let input = dir.join("Example.log");
     std::fs::write(&input, "hello\n").unwrap();
     let zip = zip_with(&[("a/b.log", b"x failed\n".to_vec())]);
@@ -187,17 +246,62 @@ fn temporary_workdir_is_removed() {
     std::fs::write(&zpath, zip).unwrap();
     let a = analyze::run(&Options {
         inputs: vec![zpath, input],
+        mem_limit_mb: 0,
         ..Default::default()
     })
     .unwrap();
-    let wd = a.workdir.as_ref().unwrap().path.clone();
+    let wd = a.spill.as_ref().unwrap().path.clone();
     assert!(wd.exists());
-    assert!(wd.join("p.zip").join("a").join("b.log").exists());
+    let member = wd.join("p.zip").join("a").join("b.log");
+    assert!(member.exists());
+    assert_eq!(a.spilled.0, 1);
+    let t = a.tree.iter().find(|t| t.path.ends_with("b.log")).unwrap();
+    assert_eq!(t.content.disk(), Some(member.as_path()));
+    let items = explore::tree(&a, false);
+    let it = items.iter().find(|t| t.path.ends_with("b.log")).unwrap();
+    assert_eq!(
+        explore::open(&a, it.id, false).unwrap().rows[0].text,
+        "x failed"
+    );
     drop(a);
-    assert!(!wd.exists(), "temporary work directory must be removed");
+    assert!(!wd.exists(), "spill folder must be removed");
     // the input folder itself is untouched
     assert!(dir.join("Example.log").exists());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn stale_spill_folders_are_swept() {
+    let base = tmp("sweep");
+    // pid 4000000000 does not exist
+    let stale = base.join("norn-trace-4000000000-abc0");
+    std::fs::create_dir_all(stale.join("x")).unwrap();
+    std::fs::write(stale.join(".norn-trace-workdir"), "m").unwrap();
+    // without marker: never touched
+    let foreign = base.join("norn-trace-foreign");
+    std::fs::create_dir_all(&foreign).unwrap();
+    // folder of this (running) process: kept
+    let own = base.join(format!("norn-trace-{}-abc1", std::process::id()));
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join(".norn-trace-workdir"), "m").unwrap();
+    let other = base.join("something-else");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join(".norn-trace-workdir"), "m").unwrap();
+    // too young: kept
+    assert_eq!(
+        crate::input::sweep_stale(&base, std::time::Duration::from_secs(3600)),
+        0
+    );
+    assert!(stale.exists());
+    assert_eq!(
+        crate::input::sweep_stale(&base, std::time::Duration::ZERO),
+        1
+    );
+    assert!(!stale.exists());
+    assert!(foreign.exists());
+    assert!(other.exists());
+    assert!(own.exists());
+    std::fs::remove_dir_all(&base).ok();
 }
 
 #[test]

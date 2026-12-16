@@ -27,11 +27,24 @@ pub struct Options {
     /// all lines of IME/PSADT sources, key lines of MSI logs and only
     /// warnings/errors of everything else.
     pub full_text: bool,
-    /// Unpack into this (new or empty) folder and keep it; otherwise a temporary
-    /// work directory is used and removed with the analysis.
+    /// Write every member of the package into this (new or empty) folder and
+    /// keep it.
     pub keep_extracted: Option<PathBuf>,
-    /// Write the unpacked package to a work directory at all.
+    /// Keep the contents of all members for the Explorer view (in memory up to
+    /// `mem_limit_mb`, beyond it in a temporary spill folder removed with the
+    /// analysis). The CLI does not need them.
     pub extract: bool,
+    /// Memory budget for the Explorer contents in MB (one file at most a
+    /// quarter of it). Default 512, environment `NORN_TRACE_MEM_LIMIT_MB`.
+    pub mem_limit_mb: u64,
+}
+
+/// Default memory budget (MB), overridable with `NORN_TRACE_MEM_LIMIT_MB`.
+pub fn default_mem_limit_mb() -> u64 {
+    std::env::var("NORN_TRACE_MEM_LIMIT_MB")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(512)
 }
 
 impl Default for Options {
@@ -45,6 +58,7 @@ impl Default for Options {
             full_text: false,
             keep_extracted: None,
             extract: true,
+            mem_limit_mb: default_mem_limit_mb(),
         }
     }
 }
@@ -91,8 +105,13 @@ pub struct Analysis {
     pub archives: Vec<(String, String, usize)>,
     /// Every file of the unpacked package.
     pub tree: Vec<input::TreeEntry>,
-    /// Work directory with the unpacked package (removed on drop unless kept).
+    /// `--keep-extracted` folder (kept).
     pub workdir: Option<input::WorkDir>,
+    /// Spill folder for members beyond the memory budget (removed on drop).
+    pub spill: Option<input::WorkDir>,
+    /// Explorer contents: bytes in memory, members spilled (count, bytes).
+    pub held: u64,
+    pub spilled: (usize, u64),
     /// Schemas embedded in the ETL files (for decoding single files later).
     pub etl_pool: crate::etw::SchemaPool,
 }
@@ -136,24 +155,44 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let started = Instant::now();
     let mut t = Instant::now();
     let rules = rules::load(opts.rules_dir.as_deref())?;
-    let workdir = match (&opts.keep_extracted, opts.extract) {
-        (Some(p), _) => Some(input::WorkDir::keep_at(p)?),
-        (None, true) => Some(input::WorkDir::temp()?),
-        (None, false) => None,
+    let workdir = match &opts.keep_extracted {
+        Some(p) => Some(input::WorkDir::keep_at(p)?),
+        None => None,
     };
-    let mut bundle = input::collect_into(&opts.inputs, opts.etl, workdir)?;
+    let mut bundle = input::collect_into(
+        &opts.inputs,
+        opts.etl,
+        workdir,
+        opts.extract,
+        input::MemLimits::from_total_mb(opts.mem_limit_mb),
+    )?;
     let workdir = bundle.workdir.take();
+    let spill = bundle.spill.take();
     let tree = std::mem::take(&mut bundle.tree);
     phase("collect", &mut t);
     let mut gaps = bundle.gaps.clone();
-    if let Some(w) = &workdir {
-        if let Some(e) = &w.first_error {
+    for (w, label) in [
+        (&workdir, "den Ordner --keep-extracted"),
+        (&spill, "den Auslagerungsordner"),
+    ] {
+        if let Some(e) = w
+            .as_ref()
+            .and_then(|w| w.first_error.as_ref().map(|e| (w.errors, e)))
+        {
             gaps.push(Gap {
-                what: format!("{} Dateien beim Entpacken ins Arbeitsverzeichnis", w.errors),
-                why: format!("nicht schreibbar (z. B. {e})"),
+                what: format!("{} Dateien beim Schreiben in {label}", e.0),
+                why: format!("nicht schreibbar (z. B. {})", e.1),
                 impact: "diese Dateien fehlen in der Explorer-Ansicht; die Auswertung selbst ist nicht betroffen".into(),
             });
         }
+    }
+    if std::env::var_os("NORN_TRACE_TIMING").is_some() {
+        eprintln!(
+            "[timing] explorer contents: {} MB in memory, {} files / {} MB spilled",
+            bundle.held / 1_048_576,
+            bundle.spilled.0,
+            bundle.spilled.1 / 1_048_576
+        );
     }
     let mut sources = Vec::new();
     let mut all: Vec<Event> = Vec::new();
@@ -423,6 +462,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         archives: bundle.archives,
         tree,
         workdir,
+        spill,
+        held: bundle.held,
+        spilled: bundle.spilled,
         etl_pool: pool,
     })
 }

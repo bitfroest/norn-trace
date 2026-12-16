@@ -1,18 +1,80 @@
 //! Input collection: folders, single files, Intune "Collect diagnostics" ZIPs,
-//! nested ZIP/CAB archives. Produces an in-memory bundle of relevant files plus gaps,
-//! and (optionally) writes every unpacked member into a work directory so that the
-//! window can show the real folder structure of the package.
+//! nested ZIP/CAB archives. Archives are unpacked in memory; the parsers work
+//! on the bytes. Every member of the package is kept for the Explorer view:
+//! in memory up to a budget ([`MemLimits`]), beyond it in a temporary spill
+//! folder that is removed with the analysis; with `--keep-extracted DIR` all
+//! members are written to that folder instead.
 
 use crate::model::Gap;
 use crate::text::decode_name;
 use regex::Regex;
 use std::io::{Cursor, Read, Seek};
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 /// Files larger than this are not read (reported as gap).
 pub const MAX_FILE: u64 = 400 * 1024 * 1024;
 const MAX_DEPTH: usize = 4;
+
+/// Memory budget for the unpacked package (Explorer contents).
+#[derive(Debug, Clone, Copy)]
+pub struct MemLimits {
+    /// All members held in memory together.
+    pub total: u64,
+    /// One member; larger ones go to the spill folder.
+    pub file: u64,
+}
+
+impl Default for MemLimits {
+    fn default() -> Self {
+        MemLimits::from_total_mb(512)
+    }
+}
+
+impl MemLimits {
+    /// Budget of `mb` MB in total, one file at most a quarter of it.
+    pub fn from_total_mb(mb: u64) -> MemLimits {
+        let total = mb.saturating_mul(1024 * 1024);
+        MemLimits {
+            total,
+            file: total / 4,
+        }
+    }
+}
+
+/// Bytes of a member of the package.
+#[derive(Debug, Clone, Default)]
+pub enum Content {
+    /// Held in memory (shared with the parsers).
+    Mem(Arc<Vec<u8>>),
+    /// On disk: original input file, spill folder or `--keep-extracted` folder.
+    Disk(PathBuf),
+    /// Not available (too big, unreadable, or not kept).
+    #[default]
+    None,
+}
+
+impl Content {
+    /// Read the bytes (memory: shared, disk: read now).
+    pub fn bytes(&self) -> Result<Arc<Vec<u8>>, String> {
+        match self {
+            Content::Mem(d) => Ok(d.clone()),
+            Content::Disk(p) => std::fs::read(p)
+                .map(Arc::new)
+                .map_err(|e| format!("nicht lesbar: {e}")),
+            Content::None => Err("Inhalt nicht verfügbar (zu gross oder nicht entpackbar)".into()),
+        }
+    }
+    pub fn disk(&self) -> Option<&Path> {
+        match self {
+            Content::Disk(p) => Some(p),
+            _ => None,
+        }
+    }
+    pub fn in_memory(&self) -> bool {
+        matches!(self, Content::Mem(_))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -29,7 +91,8 @@ pub struct BundleFile {
     pub path: String,
     pub kind: FileKind,
     pub size: u64,
-    pub data: Vec<u8>,
+    /// Shared with the tree entry of the Explorer (no copy).
+    pub data: Arc<Vec<u8>>,
 }
 
 /// One file of the unpacked package (relevant or not).
@@ -40,9 +103,9 @@ pub struct TreeEntry {
     pub size: u64,
     /// log | evtx | etl | reg | results.xml | other
     pub kind: &'static str,
-    /// Where the file lies on disk (work directory or original input), if available.
+    /// The bytes of the file (memory, disk or not available).
     #[serde(skip)]
-    pub disk: Option<std::path::PathBuf>,
+    pub content: Content,
 }
 
 pub fn kind_label(k: Option<FileKind>) -> &'static str {
@@ -56,9 +119,10 @@ pub fn kind_label(k: Option<FileKind>) -> &'static str {
     }
 }
 
-/// Work directory for unpacked members. A temporary one is removed when the
-/// value is dropped (only this directory, which norn-trace created itself);
-/// one given with `--keep-extracted` is kept.
+/// Folder for unpacked members: the spill folder for members beyond the
+/// memory budget (temporary, removed when the value is dropped; only this
+/// folder, which norn-trace created itself) or the `--keep-extracted` folder
+/// (kept).
 #[derive(Debug)]
 pub struct WorkDir {
     pub path: std::path::PathBuf,
@@ -67,12 +131,17 @@ pub struct WorkDir {
     pub errors: usize,
     pub first_error: Option<String>,
     pub bytes: u64,
+    /// Open marker file of a temporary folder: on Windows an open file cannot
+    /// be removed, so another instance never sweeps a folder still in use.
+    lock: Option<std::fs::File>,
 }
 
 impl WorkDir {
-    /// Fresh temporary directory below the system temp folder.
+    /// Fresh temporary directory below the system temp folder. Spill folders
+    /// left behind by a crashed run (older than a day) are removed first.
     pub fn temp() -> Result<WorkDir, String> {
         let base = std::env::temp_dir();
+        sweep_stale(&base, std::time::Duration::from_secs(24 * 3600));
         for n in 0..100u32 {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -86,7 +155,11 @@ impl WorkDir {
             ));
             // create_dir fails if it exists: the directory is always our own
             if std::fs::create_dir(&p).is_ok() {
-                return Ok(WorkDir::new(p, false));
+                let marker = p.join(MARKER);
+                let _ = std::fs::write(&marker, b"norn-trace spill folder\n");
+                let mut w = WorkDir::new(p, false);
+                w.lock = std::fs::File::open(&marker).ok();
+                return Ok(w);
             }
         }
         Err("kein temporäres Arbeitsverzeichnis anlegbar".into())
@@ -119,6 +192,7 @@ impl WorkDir {
             errors: 0,
             first_error: None,
             bytes: 0,
+            lock: None,
         }
     }
 
@@ -169,9 +243,63 @@ impl WorkDir {
 impl Drop for WorkDir {
     fn drop(&mut self) {
         if !self.keep {
+            drop(self.lock.take());
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
+}
+
+/// Marker file in every temporary folder of norn-trace.
+const MARKER: &str = ".norn-trace-workdir";
+
+/// Remove temporary folders of earlier runs that were not cleaned up (crash,
+/// killed process): only folders named `norn-trace-*` that contain the marker
+/// file and were not modified for `age`.
+pub fn sweep_stale(base: &Path, age: std::time::Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("norn-trace-") {
+            continue;
+        }
+        if process_alive(&name) {
+            continue;
+        }
+        let p = e.path();
+        let marker = p.join(MARKER);
+        let Ok(meta) = std::fs::metadata(&marker) else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|el| el >= age);
+        if old && e.file_type().is_ok_and(|t| t.is_dir()) && std::fs::remove_dir_all(&p).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Whether the process that created `norn-trace-<pid>-...` still runs
+/// (Linux: /proc; elsewhere unknown = false, Windows protects folders in use
+/// through the open marker file).
+fn process_alive(name: &str) -> bool {
+    let Some(pid) = name
+        .strip_prefix("norn-trace-")
+        .and_then(|r| r.split('-').next())
+        .and_then(|p| p.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    if pid == std::process::id() {
+        return true;
+    }
+    cfg!(target_os = "linux") && Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// One path component that is valid on Windows, Linux and macOS.
@@ -230,21 +358,73 @@ pub struct Bundle {
     pub read_etl: bool,
     /// Every file of the unpacked package.
     pub tree: Vec<TreeEntry>,
+    /// `--keep-extracted` folder: every member is written there.
     pub workdir: Option<WorkDir>,
+    /// Keep the contents of the members for the Explorer at all.
+    pub keep_contents: bool,
+    pub limits: MemLimits,
+    /// Bytes of members held in memory for the Explorer.
+    pub held: u64,
+    /// Spill folder (created on first use).
+    pub spill: Option<WorkDir>,
+    /// Members written to the spill folder (count, bytes).
+    pub spilled: (usize, u64),
 }
 
 impl Bundle {
-    /// Record a member of the package (and write it to the work directory).
-    fn record(&mut self, logical: &str, kind: Option<FileKind>, data: Option<&[u8]>, size: u64) {
-        let disk = match (self.workdir.as_mut(), data) {
-            (Some(w), Some(d)) => w.write(logical, d),
-            _ => None,
+    /// Whether the bytes of an irrelevant member should be read at all.
+    fn wants_contents(&self) -> bool {
+        self.keep_contents || self.workdir.is_some()
+    }
+
+    /// Where the bytes of a member are kept: `--keep-extracted` folder, memory
+    /// (within the budget) or spill folder.
+    fn store(&mut self, logical: &str, data: Arc<Vec<u8>>) -> Content {
+        if let Some(w) = self.workdir.as_mut() {
+            return w.write(logical, &data).map_or(Content::None, Content::Disk);
+        }
+        if !self.keep_contents {
+            return Content::None;
+        }
+        let n = data.len() as u64;
+        if n <= self.limits.file && self.held + n <= self.limits.total {
+            self.held += n;
+            return Content::Mem(data);
+        }
+        if self.spill.is_none() {
+            match WorkDir::temp() {
+                Ok(w) => self.spill = Some(w),
+                Err(_) => return Content::None,
+            }
+        }
+        let w = self.spill.as_mut().expect("spill folder");
+        match w.write(logical, &data) {
+            Some(p) => {
+                self.spilled.0 += 1;
+                self.spilled.1 += n;
+                Content::Disk(p)
+            }
+            None => Content::None,
+        }
+    }
+
+    /// Record a member of the package (and keep its bytes for the Explorer).
+    fn record(
+        &mut self,
+        logical: &str,
+        kind: Option<FileKind>,
+        data: Option<Arc<Vec<u8>>>,
+        size: u64,
+    ) {
+        let content = match data {
+            Some(d) => self.store(logical, d),
+            None => Content::None,
         };
         self.tree.push(TreeEntry {
             path: logical.to_string(),
             size,
             kind: kind_label(kind),
-            disk,
+            content,
         });
     }
     fn record_on_disk(&mut self, logical: &str, kind: Option<FileKind>, p: &Path, size: u64) {
@@ -252,7 +432,7 @@ impl Bundle {
             path: logical.to_string(),
             size,
             kind: kind_label(kind),
-            disk: Some(p.to_path_buf()),
+            content: Content::Disk(p.to_path_buf()),
         });
     }
 
@@ -263,7 +443,7 @@ impl Bundle {
                 path: logical.to_string(),
                 kind,
                 size,
-                data: Vec::new(),
+                data: Arc::new(Vec::new()),
             });
             return true;
         }
@@ -307,20 +487,26 @@ fn is_cab(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".cab")
 }
 
-/// Collect all inputs.
+/// Collect all inputs (contents of irrelevant members are not kept).
 pub fn collect(paths: &[std::path::PathBuf], read_etl: bool) -> Result<Bundle, String> {
-    collect_into(paths, read_etl, None)
+    collect_into(paths, read_etl, None, false, MemLimits::default())
 }
 
-/// Collect all inputs; unpacked members are written to `workdir`.
+/// Collect all inputs. `workdir`: `--keep-extracted` folder (every member is
+/// written there); otherwise with `keep_contents` every member is kept for the
+/// Explorer, in memory within `limits`, beyond them in a spill folder.
 pub fn collect_into(
     paths: &[std::path::PathBuf],
     read_etl: bool,
     workdir: Option<WorkDir>,
+    keep_contents: bool,
+    limits: MemLimits,
 ) -> Result<Bundle, String> {
     let mut b = Bundle {
         read_etl,
         workdir,
+        keep_contents,
+        limits,
         ..Default::default()
     };
     for p in paths {
@@ -400,13 +586,13 @@ fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
         return;
     }
     match std::fs::read(p) {
-        Ok(data) => add_member_ext(b, logical, kind, data, depth, true),
+        Ok(data) => add_member_ext(b, logical, kind, Arc::new(data), depth, true),
         Err(e) => gap_unreadable(b, logical, &e.to_string()),
     }
 }
 
 fn add_member(b: &mut Bundle, logical: &str, kind: FileKind, data: Vec<u8>, depth: usize) {
-    add_member_ext(b, logical, kind, data, depth, false)
+    add_member_ext(b, logical, kind, Arc::new(data), depth, false)
 }
 
 /// `recorded`: the member was already entered into the tree (files of input folders).
@@ -414,17 +600,18 @@ fn add_member_ext(
     b: &mut Bundle,
     logical: &str,
     kind: FileKind,
-    data: Vec<u8>,
+    data: Arc<Vec<u8>>,
     depth: usize,
     recorded: bool,
 ) {
     if is_cab(logical) {
-        read_cab(data, logical, b, depth);
+        read_cab(&data, logical, b, depth);
     } else if is_zip(logical) {
-        read_zip(Cursor::new(data), logical, b, depth);
+        read_zip(Cursor::new(&data[..]), logical, b, depth);
     } else {
         if !recorded {
-            b.record(logical, Some(kind), Some(&data), data.len() as u64);
+            let n = data.len() as u64;
+            b.record(logical, Some(kind), Some(data.clone()), n);
         }
         b.files.push(BundleFile {
             path: logical.to_string(),
@@ -499,10 +686,11 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
         let nested = is_zip(&name) || is_cab(&name);
         let Some(kind) = classify(&name).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
-            if b.workdir.is_some() && f.size() <= MAX_FILE {
+            if b.wants_contents() && f.size() <= MAX_FILE {
                 let mut data = Vec::with_capacity(f.size() as usize);
                 if f.read_to_end(&mut data).is_ok() {
-                    b.record(&member, None, Some(&data), data.len() as u64);
+                    let n = data.len() as u64;
+                    b.record(&member, None, Some(Arc::new(data)), n);
                     continue;
                 }
             }
@@ -538,12 +726,12 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
     }
 }
 
-fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
+fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
     if depth >= MAX_DEPTH {
         return;
     }
     // Fast path: sequential reader, each folder decoded once.
-    let fast = match crate::cabx::Cab::open(&data) {
+    let fast = match crate::cabx::Cab::open(data) {
         Ok(c) => c,
         Err(_) => return read_cab_slow(data, logical, b, depth),
     };
@@ -557,7 +745,7 @@ fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
         let nested = is_zip(&clean) || is_cab(&clean);
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
-            if b.workdir.is_some() && (m.size as u64) <= MAX_FILE {
+            if b.wants_contents() && (m.size as u64) <= MAX_FILE {
                 extra.push((i, member));
             } else {
                 b.record(&member, None, None, m.size as u64);
@@ -594,7 +782,8 @@ fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
         }
         for (i, d) in got {
             if let Some((_, member)) = extra.iter().find(|e| e.0 == i) {
-                b.record(member, None, Some(&d), d.len() as u64);
+                let n = d.len() as u64;
+                b.record(member, None, Some(Arc::new(d)), n);
                 continue;
             }
             let (_, member, kind) = wanted.iter().find(|w| w.0 == i).expect("wanted");
@@ -641,7 +830,7 @@ fn read_cab(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
     }
 }
 
-fn read_cab_slow(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
+fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
     let mut cab = match cab::Cabinet::new(Cursor::new(data)) {
         Ok(c) => c,
         Err(e) => {
@@ -668,13 +857,13 @@ fn read_cab_slow(data: Vec<u8>, logical: &str, b: &mut Bundle, depth: usize) {
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
             let mut buf = Vec::new();
-            let ok = b.workdir.is_some()
+            let ok = b.wants_contents()
                 && (size as u64) <= MAX_FILE
                 && cab
                     .read_file(&name)
                     .and_then(|mut r| r.read_to_end(&mut buf))
                     .is_ok();
-            b.record(&member, None, ok.then_some(&buf[..]), size as u64);
+            b.record(&member, None, ok.then(|| Arc::new(buf)), size as u64);
             continue;
         };
         if b.etl_placeholder(&member, kind, size as u64) {

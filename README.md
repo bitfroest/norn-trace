@@ -63,9 +63,14 @@ norn-trace version
 - ETL files are decoded natively on every platform (default). `--no-etl`
   skips them (they are then listed as a gap). On Windows `tracerpt.exe` is
   used only as fallback when a file cannot be read natively.
-- Everything (nested ZIP/CAB) is unpacked into a private temporary working
-  folder that is removed when the run ends. `--keep-extracted DIR` keeps the
-  unpacked tree in `DIR` (must be empty or new).
+- Archives (nested ZIP/CAB) are unpacked in memory; the parsers read the
+  bytes directly, nothing is written to disk. `--keep-extracted DIR` writes the
+  unpacked tree to `DIR` (must be empty or new) and keeps it.
+- The window keeps every member of the package for the Explorer: in memory up
+  to 512 MB in total (one file at most 128 MB); members beyond that go to a
+  private spill folder in the temp directory that is removed when the analysis
+  is closed. `NORN_TRACE_MEM_LIMIT_MB` changes the budget. Spill folders left
+  behind by a crash are removed by the next run after one day.
 
 ## What it reads
 
@@ -76,7 +81,7 @@ norn-trace version
 | CMTrace logs | IME (`IntuneManagementExtension`, `AppWorkload`, `AgentExecutor`, `AppActionProcessor`, `HealthScripts`), ConfigMgr-style, PSADT v3/v4 (each with its own time-zone convention). Rotated files are merged. |
 | Plain logs | ISO / US / German timestamps, MSI verbose logs (midnight rollover), Windows Update `ReportingEvents.log`. |
 | `.evtx` | via the `evtx` crate; DeviceManagement-Enterprise-Diagnostics-Provider, ModernDeployment, AAD, MsiInstaller, User Device Registration, Provisioning, Shell-Core in full; System/Application boot markers and level 1–3. |
-| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package) or with a template from public manifest data; other manifest events show provider, ID, level and raw fields. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Quellen & Lücken" shows per ETL: dekodiert / teilweise / WPP-Lücke. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
+| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package), on Windows with the manifest of the provider installed on the machine (TDH), otherwise with a template from public manifest data; other manifest events show provider, ID, level and raw fields. Value maps (`valueMap`/`bitMap`) are resolved from the maps embedded in the trace or, on Windows, from the installed manifest: `Name (raw)` and `A\|B (0x..)`; rules still match the raw value. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Quellen & Lücken" shows per ETL: dekodiert / teilweise / WPP-Lücke. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
 | `.reg`, `dsregcmd /status`, command outputs | registry exports (IME `Win32Apps` enforcement state with error codes), join/PRT/MDM state. |
 
 ## Timeline and flows

@@ -76,6 +76,10 @@ pub struct Event {
     pub thread: String,
     pub level: Level,
     pub message: String,
+    /// Message with raw values where `message` shows value-map names
+    /// (ETW value maps); rules match both forms.
+    #[serde(skip)]
+    pub raw_message: Option<String>,
 }
 
 impl Event {
@@ -93,6 +97,7 @@ impl Event {
             thread: String::new(),
             level: Level::Info,
             message,
+            raw_message: None,
         }
     }
     pub fn first_line(&self) -> &str {

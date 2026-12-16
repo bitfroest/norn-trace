@@ -24,19 +24,16 @@ pub struct EvtxResult {
     pub errors: usize,
 }
 
-pub fn parse(bytes: Vec<u8>, source: &str, file: &str) -> Result<EvtxResult, String> {
+pub fn parse(bytes: &[u8], source: &str, file: &str) -> Result<EvtxResult, String> {
     parse_ext(bytes, source, file, false)
 }
 
 /// `all`: keep every record (file reader of the window); `line` is the record
 /// number in the file, the same in both modes.
-pub fn parse_ext(
-    bytes: Vec<u8>,
-    source: &str,
-    file: &str,
-    all: bool,
-) -> Result<EvtxResult, String> {
-    let mut parser = EvtxParser::from_buffer(bytes).map_err(|e| e.to_string())?;
+pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<EvtxResult, String> {
+    // Read+Seek over the bytes in memory, no copy.
+    let mut parser =
+        EvtxParser::from_read_seek(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut events = Vec::new();
     let mut total = 0usize;
     let mut errors = 0usize;
