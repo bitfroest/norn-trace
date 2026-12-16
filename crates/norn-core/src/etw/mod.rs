@@ -4,8 +4,10 @@
 //! * [`tlg`] decodes TraceLogging events (schema travels with the event),
 //! * [`tdh`] decodes manifest events with embedded `TRACE_EVENT_INFO` schemas or
 //!   built-in templates, otherwise renders raw fields,
+//! * [`bundled`] is the built-in table of value maps (generated with TDH),
 //! * WPP (`TraceMessage`) events need TMF/PDB files and are only counted.
 
+pub mod bundled;
 #[cfg(windows)]
 pub mod live;
 pub mod reader;
@@ -19,7 +21,7 @@ pub mod synth;
 use reader::{ClassicRecord, EventRecord, MessageRecord, RecordClass};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 pub use value::utf16z;
 
 /// A GUID in its in-memory (little-endian) byte order.
@@ -165,7 +167,15 @@ impl EtwEvent {
 pub struct SchemaPool {
     map: HashMap<(Guid, u16, u8), tdh::Schema>,
     maps: HashMap<(Guid, String), Arc<tdh::EventMap>>,
+    /// Maps resolved for this bundle (embedded > live > built-in table).
+    /// Lives with the pool, so two bundles analysed in one process never
+    /// share a map that is embedded in only one of them.
+    resolved: Mutex<MapCache>,
+    /// Replaces the built-in table (tests).
+    table: Option<Arc<bundled::Table>>,
 }
+
+type MapCache = HashMap<(Guid, String), Option<Arc<tdh::EventMap>>>;
 
 impl SchemaPool {
     pub fn len(&self) -> usize {
@@ -194,10 +204,35 @@ impl SchemaPool {
         }
         self.map.insert(k, s);
     }
+    /// Use `table` instead of the built-in value map table.
+    pub fn with_table(mut self, table: bundled::Table) -> SchemaPool {
+        self.table = Some(Arc::new(table));
+        self
+    }
+    /// Value map of a provider for this bundle: embedded in the bundle, else
+    /// installed on this Windows machine, else the built-in table.
+    pub fn resolve_map(&self, e: &EventRecord<'_>, name: &str) -> Option<Arc<tdh::EventMap>> {
+        let key = (e.provider, name.to_string());
+        if let Some(m) = self.maps.get(&key) {
+            return Some(m.clone());
+        }
+        if let Some(m) = self.resolved.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return m;
+        }
+        let table = self.table.as_deref().unwrap_or_else(|| bundled::table());
+        let m = live_map(e, name).or_else(|| table.map(&e.provider, name));
+        if let Ok(mut c) = self.resolved.lock() {
+            c.insert(key, m.clone());
+        }
+        m
+    }
     /// Add a value map (links it into the schemas that are already known).
     pub fn insert_map(&mut self, k: (Guid, String), m: tdh::EventMap) {
         if self.maps.contains_key(&k) {
             return;
+        }
+        if let Ok(c) = self.resolved.get_mut() {
+            c.remove(&k);
         }
         let m = Arc::new(m);
         for (key, s) in self.map.iter_mut().filter(|(key, _)| key.0 == k.0) {
@@ -313,6 +348,14 @@ pub fn decode_file(
 ) -> Result<FileStats, String> {
     let fr = reader::frame(data)?;
     let hdr = fr.header.clone();
+    let local;
+    let pool = match pool {
+        Some(p) => p,
+        None => {
+            local = SchemaPool::default();
+            &local
+        }
+    };
     let mut st = FileStats {
         header: hdr.clone(),
         buffers: fr.buffers,
@@ -331,8 +374,15 @@ pub fn decode_file(
                 let Some(e) = EventRecord::parse(r.bytes) else {
                     continue;
                 };
-                let (ev, mf, mr) =
-                    decode_event(&e, &hdr, pool, names, templates, &mut tl_meta, ordinal);
+                let (ev, mf, mr) = decode_event(
+                    &e,
+                    &hdr,
+                    Some(pool),
+                    names,
+                    templates,
+                    &mut tl_meta,
+                    ordinal,
+                );
                 st.map_fields += mf;
                 st.map_resolved += mr;
                 ev
@@ -480,13 +530,18 @@ fn decode_event<'a>(
         // (other Windows build) gives way to the template.
         let embedded = pool.and_then(|p| p.get(&key));
         let live = if embedded.is_none() {
-            live_schema(e, pool)
+            live_schema(e)
         } else {
             None
         };
+        let resolve = |name: &str| match pool {
+            Some(p) => p.resolve_map(e, name),
+            None => live_map(e, name).or_else(|| bundled::table().map(&e.provider, name)),
+        };
+        let maps: tdh::MapResolver<'_> = &resolve;
         let mut chosen: Option<(&tdh::Schema, tdh::Decoded)> = None;
         if let Some(s) = embedded.or(live.as_deref()) {
-            let d = tdh::decode(s, e.user, ptr);
+            let d = tdh::decode(s, e.user, ptr, Some(maps));
             let fits = d.complete || embedded.is_some() || !templates.contains_key(&key);
             if fits {
                 chosen = Some((s, d));
@@ -494,7 +549,7 @@ fn decode_event<'a>(
         }
         if chosen.is_none() {
             if let Some(s) = templates.get(&key) {
-                chosen = Some((s, tdh::decode(s, e.user, ptr)));
+                chosen = Some((s, tdh::decode(s, e.user, ptr, Some(maps))));
             }
         }
         match chosen {
@@ -534,12 +589,23 @@ fn decode_event<'a>(
 
 /// Schema of the provider installed on this machine (Windows only).
 #[cfg(windows)]
-fn live_schema(e: &EventRecord<'_>, pool: Option<&SchemaPool>) -> Option<Arc<tdh::Schema>> {
-    live::schema(e, pool)
+fn live_schema(e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
+    live::schema(e)
 }
 
 #[cfg(not(windows))]
-fn live_schema(_e: &EventRecord<'_>, _pool: Option<&SchemaPool>) -> Option<Arc<tdh::Schema>> {
+fn live_schema(_e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
+    None
+}
+
+/// Value map of the provider installed on this machine (Windows only).
+#[cfg(windows)]
+fn live_map(e: &EventRecord<'_>, name: &str) -> Option<Arc<tdh::EventMap>> {
+    live::map(e, name)
+}
+
+#[cfg(not(windows))]
+fn live_map(_e: &EventRecord<'_>, _name: &str) -> Option<Arc<tdh::EventMap>> {
     None
 }
 

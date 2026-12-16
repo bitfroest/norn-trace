@@ -576,6 +576,111 @@ mod tests {
         assert!(ev.raw_message.as_deref().unwrap().contains("State=3;"));
     }
 
+    /// Map order: embedded in the bundle > built-in table; the resolution is
+    /// per pool (a map embedded in one bundle never leaks into another).
+    #[test]
+    fn map_resolution_order_and_per_pool_cache() {
+        let prov = g("00000000-1111-2222-3333-444444444449");
+        let schema = tei_maps(
+            prov,
+            78,
+            0,
+            "Contoso-Deployment",
+            "Profile",
+            "",
+            &[("State", 8, 0, "StateMap"), ("Mode", 8, 0, "ModeMap")],
+        );
+        let build = |with_map: bool| {
+            let mut b = Builder::new(1);
+            let ts = b.ts(0);
+            b.classic(tdh::EVENT_METADATA_GUID, 32, ts, &schema);
+            if with_map {
+                b.classic(
+                    tdh::EVENT_METADATA_GUID,
+                    33,
+                    ts,
+                    &map_record(prov, "StateMap", 1, &[(3, "Embedded")]),
+                );
+            }
+            let mut user = Vec::new();
+            for v in [3u32, 1] {
+                user.extend_from_slice(&v.to_le_bytes());
+            }
+            let ts = b.ts(5);
+            b.event(prov, 78, 0, 4, ts, 0, &[], &user);
+            b.finish()
+        };
+        let table = || {
+            bundled::parse(&format!(
+                "P\t{prov}\tContoso\nM\t{prov}\tStateMap\tV\t3=Bundled\n\
+                 M\t{prov}\tModeMap\tV\t1=Fast\n"
+            ))
+        };
+        let run = |data: &[u8], pool: &SchemaPool| {
+            let mut evs = Vec::new();
+            decode_file(data, Some(pool), |e| evs.push(e)).unwrap();
+            evs.remove(0).fields
+        };
+        let a = build(true);
+        let mut pa = SchemaPool::default().with_table(table());
+        pa.collect(&a);
+        assert_eq!(
+            run(&a, &pa),
+            vec![
+                ("State".to_string(), "Embedded (3)".to_string()),
+                ("Mode".to_string(), "Fast (1)".to_string()),
+            ]
+        );
+        let b = build(false);
+        let mut pb = SchemaPool::default().with_table(table());
+        pb.collect(&b);
+        assert_eq!(run(&b, &pb)[0].1, "Bundled (3)");
+        let mut pc = SchemaPool::default().with_table(bundled::Table::default());
+        pc.collect(&b);
+        assert_eq!(run(&b, &pc)[0].1, "3");
+    }
+
+    /// A built-in template field that the built-in table links to a value map
+    /// renders the value name (works without Windows).
+    #[test]
+    fn template_field_with_bundled_map() {
+        let t = bundled::table();
+        let found = tdh::templates().iter().find_map(|(k, s)| {
+            if s.props.is_empty() || !s.props.iter().all(|p| matches!(p.in_type, 4 | 6 | 8)) {
+                return None;
+            }
+            let i = s.props.iter().position(|p| !p.map_name.is_empty())?;
+            let m = t.map(&k.0, &s.props[i].map_name)?;
+            let (v, _) = m.entries.iter().find(|e| e.0 != 0)?.clone();
+            Some((*k, s.clone(), i, v))
+        });
+        let Some((k, s, i, v)) = found else {
+            assert!(
+                t.maps.is_empty(),
+                "table has maps but no template uses them"
+            );
+            return;
+        };
+        let mut user = Vec::new();
+        for (j, p) in s.props.iter().enumerate() {
+            let x = if j == i { v } else { 0 };
+            match p.in_type {
+                4 => user.push(x as u8),
+                6 => user.extend_from_slice(&(x as u16).to_le_bytes()),
+                _ => user.extend_from_slice(&x.to_le_bytes()),
+            }
+        }
+        let mut b = Builder::new(2);
+        let ts = b.ts(5);
+        b.event(k.0, k.1, k.2, 4, ts, 0, &[], &user);
+        let data = b.finish();
+        let mut evs = Vec::new();
+        let st = decode_file(&data, None, |e| evs.push(e)).unwrap();
+        assert_eq!(st.count(Kind::ManifestTemplate), 1);
+        assert!(st.map_resolved >= 1, "{:?}", evs[0].fields);
+        assert!(evs[0].fields[i].1.contains('('), "{:?}", evs[0].fields);
+    }
+
     #[test]
     fn map_rendering() {
         let v = tdh::EventMap {

@@ -1,0 +1,60 @@
+name: etw-maps
+
+# Generates the built-in ETW value map table (crates/norn-core/data/etw-maps.tsv)
+# with TDH from the manifests installed on GitHub Windows runners. Manual run;
+# the merged table is uploaded as artifact "etw-maps" and committed by hand.
+
+on:
+  workflow_dispatch:
+  # Also on push to a branch maps/* (dispatch needs the workflow on main).
+  push:
+    branches: ["maps/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dump:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: rustup update stable; rustup default stable
+      - name: TDH tests
+        run: cargo test -p norn-core --locked etw::live -- --nocapture
+      - name: Dump
+        shell: pwsh
+        run: |
+          $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          $env:NORN_OS_BUILD = "$($cv.ProductName) $($cv.CurrentBuild).$($cv.UBR)"
+          cargo run --release --locked -p norn-core --example etw_map_dump -- "etw-maps-${{ matrix.os }}.tsv"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dump-${{ matrix.os }}
+          path: etw-maps-${{ matrix.os }}.tsv
+
+  merge:
+    needs: dump
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dumps
+          merge-multiple: true
+      - name: Merge (newest build first)
+        run: |
+          ls -l dumps
+          python3 tools/merge_etw_maps.py etw-maps.tsv dumps/etw-maps-windows-latest.tsv dumps/etw-maps-windows-2022.tsv
+          wc -c etw-maps.tsv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: etw-maps
+          path: etw-maps.tsv

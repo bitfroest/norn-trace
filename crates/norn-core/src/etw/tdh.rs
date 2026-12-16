@@ -12,8 +12,9 @@
 //!    (Apache-2.0), see `data/etw-templates.tsv` and THIRD_PARTY_NOTICES.
 //!
 //! Value maps (`valueMap` / `bitMap` of a manifest) come from `EVENT_MAP_INFO`
-//! blobs embedded next to the schemas ("EventMetadata" class 33) or, on
-//! Windows, from TDH. Mapped integers are rendered as `Name (raw)` and
+//! blobs embedded next to the schemas ("EventMetadata" class 33), on Windows
+//! from TDH, and last from the built-in table generated with TDH on Windows
+//! ([`super::bundled`]; it also names the map of each template field). Mapped integers are rendered as `Name (raw)` and
 //! bit maps as `A|B (0x..)`.
 
 use super::reader::{u16_at, u32_at};
@@ -183,10 +184,15 @@ pub struct Decoded {
     pub map_resolved: usize,
 }
 
-/// Decode a payload with a schema.
-pub fn decode(s: &Schema, data: &[u8], ptr: usize) -> Decoded {
+/// Resolves a value map by name for fields whose schema has no linked map.
+pub type MapResolver<'r> = &'r dyn Fn(&str) -> Option<Arc<EventMap>>;
+
+/// Decode a payload with a schema. `maps` resolves value maps that are named
+/// in the schema but not linked to it (bundle, live, built-in table).
+pub fn decode(s: &Schema, data: &[u8], ptr: usize, maps: Option<MapResolver<'_>>) -> Decoded {
     let mut st = State {
         s,
+        maps,
         d: data,
         cur: 0,
         ptr,
@@ -223,6 +229,7 @@ pub fn decode(s: &Schema, data: &[u8], ptr: usize) -> Decoded {
 
 struct State<'a> {
     s: &'a Schema,
+    maps: Option<MapResolver<'a>>,
     d: &'a [u8],
     cur: usize,
     ptr: usize,
@@ -284,6 +291,13 @@ impl State<'_> {
         let mut vals = Vec::new();
         let mut raws = Vec::new();
         let mut mapped = false;
+        let map = if p.map_name.is_empty() {
+            None
+        } else {
+            p.map
+                .clone()
+                .or_else(|| self.maps.and_then(|f| f(&p.map_name)))
+        };
         for k in 0..count {
             let (v, num) = self.element(&p, &name, length)?;
             if k == 0 && !array {
@@ -292,7 +306,7 @@ impl State<'_> {
             let v = match (num, p.map_name.is_empty()) {
                 (Some(n), false) => {
                     self.map_fields += 1;
-                    match p.map.as_ref().and_then(|m| m.render(n, &v)) {
+                    match map.as_ref().and_then(|m| m.render(n, &v)) {
                         Some(label) => {
                             self.map_resolved += 1;
                             mapped = true;
@@ -725,6 +739,7 @@ pub fn templates() -> &'static HashMap<(Guid, u16, u8), Schema> {
     static M: OnceLock<HashMap<(Guid, u16, u8), Schema>> = OnceLock::new();
     M.get_or_init(|| {
         let names = provider_names();
+        let bundled = super::bundled::table();
         let mut m = HashMap::new();
         for line in TEMPLATES_TSV.lines() {
             let cols: Vec<&str> = line.split('\t').collect();
@@ -739,7 +754,10 @@ pub fn templates() -> &'static HashMap<(Guid, u16, u8), Schema> {
                 continue;
             };
             let spec = cols.get(4).copied().unwrap_or("");
-            if let Some(props) = template_props(spec) {
+            if let Some(mut props) = template_props(spec) {
+                if let Some(refs) = bundled.fields.get(&(g, id, ver)) {
+                    link_map_names(&mut props, refs);
+                }
                 let top = props.len();
                 m.insert(
                     (g, id, ver),
@@ -757,6 +775,28 @@ pub fn templates() -> &'static HashMap<(Guid, u16, u8), Schema> {
         }
         m
     })
+}
+
+/// Give template fields the map names of the built-in table: by field name,
+/// else by position when that field is an integer.
+fn link_map_names(props: &mut [Prop], refs: &[super::bundled::FieldMap]) {
+    for r in refs {
+        let by_name = props
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(&r.field));
+        let i = by_name.or_else(|| {
+            let i = r.index as usize;
+            props
+                .get(i)
+                .filter(|p| matches!(p.in_type, 3..=10 | 20 | 21))
+                .map(|_| i)
+        });
+        if let Some(p) = i.and_then(|i| props.get_mut(i)) {
+            if p.map_name.is_empty() && p.in_type != 14 {
+                p.map_name = r.map.clone();
+            }
+        }
+    }
 }
 
 fn template_props(spec: &str) -> Option<Vec<Prop>> {

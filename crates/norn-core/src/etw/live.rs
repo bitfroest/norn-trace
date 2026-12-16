@@ -12,7 +12,7 @@
 //! Set `NORN_TRACE_NO_LIVE_TDH=1` to switch the live lookup off.
 
 use super::reader::EventRecord;
-use super::{tdh, Guid, SchemaPool};
+use super::{tdh, Guid};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -43,6 +43,12 @@ extern "system" {
     fn TdhGetEventMapInformation(
         event: *const u8,
         map_name: *const u16,
+        buffer: *mut u8,
+        buffer_size: *mut u32,
+    ) -> u32;
+    fn TdhEnumerateProviders(buffer: *mut u8, buffer_size: *mut u32) -> u32;
+    fn TdhEnumerateManifestProviderEvents(
+        provider_guid: *const [u8; 16],
         buffer: *mut u8,
         buffer_size: *mut u32,
     ) -> u32;
@@ -136,12 +142,17 @@ pub fn map_info(provider: &Guid, e: &EventRecord<'_>, name: &str) -> Option<Vec<
     })
 }
 
-fn live_map(provider: &Guid, e: &EventRecord<'_>, name: &str) -> Option<Arc<tdh::EventMap>> {
-    let key = (*provider, name.to_string());
+/// Value map of an installed manifest provider (cached per process: it only
+/// depends on what is installed; bundle maps are resolved by the pool).
+pub fn map(e: &EventRecord<'_>, name: &str) -> Option<Arc<tdh::EventMap>> {
+    if !enabled() {
+        return None;
+    }
+    let key = (e.provider, name.to_string());
     if let Some(m) = map_cache().lock().ok()?.get(&key) {
         return m.clone();
     }
-    let m = map_info(provider, e, name)
+    let m = map_info(&e.provider, e, name)
         .and_then(|b| tdh::parse_map_info(&b))
         .map(|(_, m)| Arc::new(m));
     if let Ok(mut c) = map_cache().lock() {
@@ -150,16 +161,17 @@ fn live_map(provider: &Guid, e: &EventRecord<'_>, name: &str) -> Option<Arc<tdh:
     m
 }
 
-/// Schema of an event from the installed provider manifest, with value maps
-/// (embedded maps of the bundle first, then the installed ones).
-pub fn schema(e: &EventRecord<'_>, pool: Option<&SchemaPool>) -> Option<Arc<tdh::Schema>> {
+/// Schema of an event from the installed provider manifest. Value maps are
+/// not linked here (the pool of the bundle resolves them at decode time), so
+/// the per-process cache holds only facts of this machine.
+pub fn schema(e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
     if !enabled() {
         return None;
     }
-    schema_inner(e, pool)
+    schema_inner(e)
 }
 
-fn schema_inner(e: &EventRecord<'_>, pool: Option<&SchemaPool>) -> Option<Arc<tdh::Schema>> {
+fn schema_inner(e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
     let key = (e.provider, e.id, e.version);
     if let Some(s) = schema_cache().lock().ok()?.get(&key) {
         return s.clone();
@@ -169,17 +181,99 @@ fn schema_inner(e: &EventRecord<'_>, pool: Option<&SchemaPool>) -> Option<Arc<td
         .filter(|(k, _)| k.0 == e.provider && k.1 == e.id)
         .map(|(_, mut s)| {
             s.source = tdh::SchemaSource::Live;
-            for p in s.props.iter_mut().filter(|p| !p.map_name.is_empty()) {
-                p.map = pool
-                    .and_then(|pl| pl.event_map(&e.provider, &p.map_name))
-                    .or_else(|| live_map(&e.provider, e, &p.map_name));
-            }
             Arc::new(s)
         });
     if let Ok(mut c) = schema_cache().lock() {
         c.insert(key, s.clone());
     }
     s
+}
+
+/// An installed provider (`TRACE_PROVIDER_INFO`).
+#[derive(Debug, Clone)]
+pub struct InstalledProvider {
+    pub guid: Guid,
+    pub name: String,
+    /// true: manifest (XML) provider, false: WMI MOF class.
+    pub manifest: bool,
+}
+
+/// All providers registered on this machine (`TdhEnumerateProviders`).
+pub fn providers() -> Vec<InstalledProvider> {
+    // SAFETY: buffer of `size` bytes.
+    let Some(b) = fill(|buf, size| unsafe { TdhEnumerateProviders(buf, size) }) else {
+        return Vec::new();
+    };
+    // PROVIDER_ENUMERATION_INFO: count, reserved, TRACE_PROVIDER_INFO[]
+    // (GUID, SchemaSource, ProviderNameOffset) = 24 bytes each.
+    let n = super::reader::u32_at(&b, 0).unwrap_or(0) as usize;
+    let mut out = Vec::new();
+    for k in 0..n {
+        let o = 8 + 24 * k;
+        if o + 24 > b.len() {
+            break;
+        }
+        let src = super::reader::u32_at(&b, o + 16).unwrap_or(1);
+        let off = super::reader::u32_at(&b, o + 20).unwrap_or(0) as usize;
+        let name = wide_at(&b, off);
+        out.push(InstalledProvider {
+            guid: Guid::from_le(&b[o..o + 16]),
+            name,
+            manifest: src == 0,
+        });
+    }
+    out
+}
+
+/// Event descriptors of an installed manifest provider
+/// (`TdhEnumerateManifestProviderEvents`).
+pub fn provider_events(provider: &Guid) -> Vec<EventRecord<'static>> {
+    // SAFETY: valid GUID pointer, buffer of `size` bytes.
+    let Some(b) =
+        fill(|buf, size| unsafe { TdhEnumerateManifestProviderEvents(&provider.0, buf, size) })
+    else {
+        return Vec::new();
+    };
+    // PROVIDER_EVENT_INFO: count, reserved, EVENT_DESCRIPTOR[] (16 bytes each).
+    let n = super::reader::u32_at(&b, 0).unwrap_or(0) as usize;
+    let mut out = Vec::new();
+    for k in 0..n {
+        let o = 8 + 16 * k;
+        if o + 16 > b.len() {
+            break;
+        }
+        let d = &b[o..o + 16];
+        out.push(EventRecord {
+            flags: 0,
+            property: 0,
+            tid: 0,
+            pid: 0,
+            ts: 0,
+            provider: *provider,
+            id: u16::from_le_bytes([d[0], d[1]]),
+            version: d[2],
+            channel: d[3],
+            level: d[4],
+            opcode: d[5],
+            task: u16::from_le_bytes([d[6], d[7]]),
+            keyword: u64::from_le_bytes(d[8..16].try_into().unwrap_or_default()),
+            ext: Vec::new(),
+            user: &[],
+        });
+    }
+    out
+}
+
+fn wide_at(b: &[u8], off: usize) -> String {
+    if off == 0 || off >= b.len() {
+        return String::new();
+    }
+    let units: Vec<u16> = b[off..]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 #[cfg(test)]
@@ -212,7 +306,7 @@ mod tests {
     fn installed_manifest_is_readable() {
         let g = Guid::parse("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716").unwrap();
         let e = record(g, 1, 0);
-        let s = schema_inner(&e, None).expect("TdhGetManifestEventInformation");
+        let s = schema_inner(&e).expect("TdhGetManifestEventInformation");
         assert_eq!(s.source, tdh::SchemaSource::Live);
         assert!(!s.props.is_empty());
     }
@@ -255,5 +349,25 @@ mod tests {
         }
         eprintln!("live value maps read: {found}");
         assert!(found > 0, "no value map found on this machine");
+    }
+
+    /// Provider and event enumeration used by the map table generator.
+    #[test]
+    fn installed_providers_and_events() {
+        let ps = providers();
+        let kp = Guid::parse("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716").unwrap();
+        let p = ps
+            .iter()
+            .find(|p| p.guid == kp)
+            .expect("Kernel-Process listed");
+        assert!(p.manifest);
+        assert!(p.name.contains("Kernel-Process"), "{}", p.name);
+        let evs = provider_events(&kp);
+        assert!(evs.iter().any(|e| e.id == 1), "ProcessStart enumerated");
+        eprintln!(
+            "providers: {}, Kernel-Process events: {}",
+            ps.len(),
+            evs.len()
+        );
     }
 }
