@@ -23,7 +23,9 @@ Since 0.4.0 the window and the CLI are in English.
     copyable with one click, plus "copy all" as a text block (more: FQDN,
     model, join type, tenant ID). Taken from `dsregcmd /status`, msinfo32,
     the enrollment registry and the event logs; missing values are left out.
-    Masked when Mask is on.
+    With Mask on the bar shows placeholders (screenshot-safe), but the copy
+    buttons copy the real values; "reveal" shows them in the bar until
+    closed. Reports and exports stay masked.
   - **Overview** grouped by severity: errors and failed flows first,
     then warnings; repeated errors, gaps, info and noise are folded. Every
     group shows its count; empty groups are hidden.

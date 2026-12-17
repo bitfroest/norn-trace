@@ -79,6 +79,8 @@ async function openPaths(paths) {
   try {
     report = await invoke("open_paths", { args: { paths, full: $("full").checked } });
     lastPaths = paths;
+    coordReveal = false;
+    await loadRealCoords();
     resetLog();
     evReset();
     await loadSources();
@@ -114,6 +116,7 @@ T.event.listen("tauri://drag-drop", (e) => {
 $("mask").addEventListener("change", async (e) => {
   if (!report) return;
   report = await invoke("set_mask", { masked: e.target.checked });
+  coordReveal = false;
   log.pages.clear();
   ev.pages.clear(); ev.gen++;
   if (current === "evlog") renderEv();
@@ -203,6 +206,14 @@ applyOpen(document);
 // ---------- coordinates bar (key facts, each one copyable)
 const COORD_MORE = new Set(["fqdn", "model", "join", "tenant_id"]);
 let coordMore = localStorage.getItem("norn-coords-more") === "1";
+// Unmasked values (from the backend, never part of the masked report): the
+// copy buttons use them, so Mask protects the screen and the exports but not
+// copying during the analysis. "reveal" shows them in the bar only (not stored).
+let realCoords = null;
+let coordReveal = false;
+async function loadRealCoords() {
+  try { realCoords = await invoke("coords_real"); } catch (_) { realCoords = null; }
+}
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -219,8 +230,8 @@ async function copyText(text) {
     return ok;
   }
 }
-function coordItems() {
-  const list = (report && report.coords) || [];
+function coordItems(real) {
+  const list = (real ? realCoords : report && report.coords) || [];
   const by = Object.fromEntries(list.map((c) => [c.key, c]));
   const out = [];
   for (const c of list) {
@@ -234,19 +245,29 @@ function coordItems() {
   }
   return out;
 }
+// Masked report and real values have the same keys; map by key.
+function coordReal(key) {
+  const c = realCoords ? coordItems(true).find((x) => x.key === key) : null;
+  return c ? c.value : null;
+}
 function renderCoords() {
   const bar = $("coords");
   const items = report ? coordItems() : [];
+  const masked = report && report.masked;
+  const showReal = masked && coordReveal && realCoords;
   if (!items.length) { bar.hidden = true; bar.innerHTML = ""; return; }
   const more = items.filter((c) => COORD_MORE.has(c.key)).length;
   const html = items.map((c, i) => {
     const hide = COORD_MORE.has(c.key) && !coordMore;
-    return `<span class="co${COORD_MORE.has(c.key) ? " more" : ""}"${hide ? " hidden" : ""} title="${esc(c.label)} · source: ${esc(c.source)}"><span class="k">${esc(c.label)}</span><span class="v${c.key === "period" ? " wide" : ""}" data-copy="${i}">${esc(c.value)}</span><button class="cp" data-copy="${i}" title="Copy ${esc(c.label)}">⧉</button></span>`;
+    return `<span class="co${COORD_MORE.has(c.key) ? " more" : ""}"${hide ? " hidden" : ""} title="${esc(c.label)} · source: ${esc(c.source)}"><span class="k">${esc(c.label)}</span><span class="v${c.key === "period" ? " wide" : ""}" data-copy="${i}">${esc(showReal ? (coordReal(c.key) ?? c.value) : c.value)}</span><button class="cp" data-copy="${i}" title="Copy ${esc(c.label)}${masked ? " (real value)" : ""}">⧉</button></span>`;
   }).join("");
   bar.innerHTML = html +
-    `<span class="co-tools">${report.masked ? '<span class="masked" title="Mask is on: values are placeholders. Switch Mask off to copy the real values.">masked</span>' : ""}` +
+    `<span class="co-tools">${masked ? (showReal
+      ? '<span class="masked revealed" title="Real values shown in this bar only. Reports, exports and all other views stay masked.">revealed</span>'
+      : '<span class="masked" title="Mask is on: shown values are placeholders. Copy buttons copy the real values; reports and exports stay masked.">masked</span>') : ""}` +
+    (masked && realCoords ? `<button id="co-reveal" class="${showReal ? "on" : ""}" title="${showReal ? "Hide the real values again" : "Show the real values in this bar (not stored, exports stay masked)"}">${showReal ? "🙈 hide" : "👁 reveal"}</button>` : "") +
     (more ? `<button id="co-more" title="Show or hide more coordinates">${coordMore ? "less" : `more (${more})`}</button>` : "") +
-    `<button id="co-all" data-copy="all" title="Copy all coordinates as a text block">⧉ copy all</button></span>`;
+    `<button id="co-all" data-copy="all" title="Copy all coordinates as a text block${masked ? " (real values)" : ""}">⧉ copy all</button></span>`;
   bar.hidden = false;
 }
 $("coords").addEventListener("click", async (e) => {
@@ -256,18 +277,26 @@ $("coords").addEventListener("click", async (e) => {
     renderCoords();
     return;
   }
+  if (e.target.closest("#co-reveal")) {
+    coordReveal = !coordReveal;
+    renderCoords();
+    return;
+  }
   const el = e.target.closest("[data-copy]");
   if (!el) return;
   const items = coordItems();
+  // with Mask on, copy the real value (fall back to the shown one)
+  const real = report.masked && realCoords;
+  const val = (c) => (real ? coordReal(c.key) ?? c.value : c.value);
   const text = el.dataset.copy === "all"
-    ? items.map((c) => `${c.label}: ${c.value}`).join("\n")
-    : (items[Number(el.dataset.copy)] || {}).value;
+    ? items.map((c) => `${c.label}: ${val(c)}`).join("\n")
+    : (items[Number(el.dataset.copy)] ? val(items[Number(el.dataset.copy)]) : "");
   if (!text) return;
   const ok = await copyText(text);
   const btn = el.tagName === "BUTTON" ? el : el.parentElement.querySelector(".cp");
   if (!btn) return;
   const old = btn.textContent;
-  btn.textContent = ok ? "✓ copied" : "copy failed";
+  btn.textContent = ok ? (real ? "✓ copied (real value)" : "✓ copied") : "copy failed";
   btn.classList.add(ok ? "ok" : "bad");
   setTimeout(() => { btn.textContent = old; btn.classList.remove("ok", "bad"); }, 1200);
 });

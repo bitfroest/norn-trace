@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.1] - 2026-12-17
+
+### Changed
+- Coordinates bar with Mask on: the shown values stay masked (safe for
+  screenshots), but the copy buttons and "copy all" now copy the real values
+  ("copied (real value)" feedback). They come from a separate window command
+  and are not part of the masked report. A "reveal" toggle shows the real
+  values in the bar only, until it is closed again (not stored). Reports and
+  exports with Mask on stay fully masked. Badge and tooltips explain this.
+
+### Fixed
+- Build from the msinfo32 summary no longer repeats the build number
+  ("10.0.26100 Build 26100" is now "10.0.26100"); the registry form
+  ("26100.2605 (24H2)") still wins when the package has it.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

@@ -337,7 +337,7 @@ pub fn from_msinfo(text: &str) -> Vec<Fact> {
         }
     }
     if let Some(v) = get("build") {
-        out.extend(Fact::new("build", 1, v, SRC_MSINFO));
+        out.extend(Fact::new("build", 1, &msinfo_build(v), SRC_MSINFO));
     }
     let model = match (get("manufacturer"), get("model")) {
         (Some(m), Some(d)) if !d.to_lowercase().contains(&m.to_lowercase()) => {
@@ -351,6 +351,24 @@ pub fn from_msinfo(text: &str) -> Vec<Fact> {
         out.extend(Fact::new("model", 0, &m, SRC_MSINFO));
     }
     out
+}
+
+/// msinfo32 writes the version as "10.0.26100 Build 26100"; the build number
+/// is already the last part of the version, so it is dropped. Other forms are
+/// kept as they are.
+fn msinfo_build(v: &str) -> String {
+    let v = v.trim();
+    let lower = v.to_ascii_lowercase();
+    if let Some(p) = lower.rfind(" build ") {
+        let (ver, num) = (v[..p].trim(), v[p + 7..].trim());
+        if !num.is_empty()
+            && num.chars().all(|c| c.is_ascii_digit())
+            && ver.rsplit('.').next() == Some(num)
+        {
+            return ver.to_string();
+        }
+    }
+    v.to_string()
 }
 
 /// Package name(s) from the input paths (file or folder name).
@@ -392,7 +410,7 @@ mod tests {
         assert_eq!(get("host"), Some("PC-CONTOSO-7"));
         assert_eq!(get("fqdn"), Some("PC-CONTOSO-7.contoso.example"));
         assert_eq!(get("os"), Some("Microsoft Windows 11 Enterprise"));
-        assert_eq!(get("build"), Some("10.0.26100 Build 26100"));
+        assert_eq!(get("build"), Some("10.0.26100"));
         assert_eq!(get("model"), Some("Contoso Devices Model 7"));
         assert_eq!(get("join"), Some("Entra joined"));
         assert_eq!(get("upn"), Some("anna.muster@contoso.example"));
@@ -446,6 +464,25 @@ mod tests {
         assert_eq!(get("build"), Some("26100.2605 (24H2)"));
         assert_eq!(get("os"), Some("Microsoft Windows 11 Enterprise"));
         assert_eq!(get("host"), None);
+    }
+
+    #[test]
+    fn msinfo_build_has_no_duplicate_build_number() {
+        assert_eq!(msinfo_build("10.0.26300 Build 26300"), "10.0.26300");
+        assert_eq!(msinfo_build("10.0.22631 build 22631 "), "10.0.22631");
+        // unknown forms stay untouched
+        assert_eq!(
+            msinfo_build("10.0.26300 Build 26301"),
+            "10.0.26300 Build 26301"
+        );
+        assert_eq!(msinfo_build("10.0.26300"), "10.0.26300");
+        let f = from_msinfo("System Information report written at: x\r\n[System Summary]\r\nItem\tValue\r\nVersion\t10.0.26300 Build 26300\r\n");
+        assert_eq!(
+            f.iter()
+                .find(|x| x.key == "build")
+                .map(|x| x.value.as_str()),
+            Some("10.0.26300")
+        );
     }
 
     #[test]

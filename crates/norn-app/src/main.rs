@@ -368,6 +368,16 @@ fn set_mask(state: State<'_, AppState>, masked: bool) -> Result<serde_json::Valu
     report_json(&s)
 }
 
+/// Unmasked key facts for the coordinates bar: copy buttons and "reveal"
+/// use them even with Mask on. They never go into the (masked) report JSON or
+/// an export.
+#[tauri::command]
+fn coords_real(state: State<'_, AppState>) -> Result<Vec<norn_core::coords::Coord>, String> {
+    let s = lock(&state);
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    Ok(a.coords.clone())
+}
+
 #[derive(Deserialize)]
 struct Query {
     #[serde(default)]
@@ -687,6 +697,7 @@ fn main() {
             pick_input,
             open_paths,
             set_mask,
+            coords_real,
             log_query,
             log_locate,
             log_sources,

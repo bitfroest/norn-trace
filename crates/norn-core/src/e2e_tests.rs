@@ -404,7 +404,7 @@ fn sample_coordinates_and_masking() {
         format!("{SAMPLE_HOST}.{SAMPLE_DOMAIN}")
     );
     assert_eq!(get(&plain, "os"), "Microsoft Windows 11 Enterprise");
-    assert_eq!(get(&plain, "build"), "10.0.26100 Build 26100");
+    assert_eq!(get(&plain, "build"), "10.0.26100");
     assert_eq!(get(&plain, "upn"), SAMPLE_UPN);
     assert_eq!(get(&plain, "tenant_id"), SAMPLE_TENANT_ID);
     assert_eq!(get(&plain, "entra_device_id"), SAMPLE_DEVICE_ID);
@@ -436,6 +436,20 @@ fn sample_coordinates_and_masking() {
     let json = crate::report::to_json(&masked);
     assert!(!json.contains(SAMPLE_HOST) && !json.contains(SAMPLE_UPN));
     assert!(!json.contains(SAMPLE_DEVICE_ID) && !json.contains(SAMPLE_INTUNE_ID));
+    // the analysis keeps the real values (copy buttons of the window use them
+    // with Mask on), same keys and order as the masked report
+    let real: Vec<(&str, &str)> = a
+        .coords
+        .iter()
+        .map(|c| (c.key.as_str(), c.value.as_str()))
+        .collect();
+    assert!(real.contains(&("host", SAMPLE_HOST)) && real.contains(&("upn", SAMPLE_UPN)));
+    let keys =
+        |r: &crate::report::Report| r.coords.iter().map(|c| c.key.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        keys(&masked),
+        a.coords.iter().map(|c| c.key.clone()).collect::<Vec<_>>()
+    );
     drop(a);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -25,7 +25,10 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     Wert per Klick kopierbar, dazu «copy all» als Textblock (unter «more»:
     FQDN, Modell, Join-Art, Tenant-ID). Quellen: `dsregcmd /status`,
     msinfo32, Enrollment-Registry und Event-Logs; fehlende Werte werden
-    ausgeblendet. Bei aktiver Maskierung maskiert.
+    ausgeblendet. Bei aktiver Maskierung zeigt die Leiste Platzhalter
+    (screenshot-sicher), die Kopier-Knöpfe kopieren aber die echten Werte;
+    «reveal» zeigt sie in der Leiste, bis man wieder zuklappt. Berichte und
+    Exporte bleiben maskiert.
   - **Overview** nach Schweregrad gegliedert: zuerst Fehler und fehlgeschlagene
     Abläufe, dann Warnungen; wiederholte Fehler, Lücken, Info und Noise sind
     eingeklappt. Jede Gruppe zeigt ihre Anzahl, leere Gruppen fallen weg.

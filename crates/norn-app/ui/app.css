@@ -172,6 +172,8 @@ body:has(.splitter.drag) { cursor: col-resize; user-select: none; }
 .coords button.bad { color: var(--blocker); border-color: var(--blocker); }
 .co-tools { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; }
 .co-tools .masked { color: var(--warning); border: 1px solid var(--warning); border-radius: 3px; padding: 0 4px; font-size: 11px; }
+.co-tools .masked.revealed { color: var(--blocker); border-color: var(--blocker); }
+.coords #co-reveal.on { color: var(--blocker); border-color: var(--blocker); }
 
 /* header overflow menu */
 .menu-items .menu-row { padding: 4px 9px; }
