@@ -126,8 +126,10 @@ $("mask").addEventListener("change", async (e) => {
 $("full").addEventListener("change", () => { if (lastPaths) openPaths(lastPaths); });
 
 // ---------- export
-$("export-btn").onclick = (e) => { e.stopPropagation(); $("export-menu").hidden = !$("export-menu").hidden; };
-document.addEventListener("click", () => { $("export-menu").hidden = true; });
+$("export-btn").onclick = (e) => { e.stopPropagation(); $("more-menu").hidden = true; $("export-menu").hidden = !$("export-menu").hidden; };
+$("more-btn").onclick = (e) => { e.stopPropagation(); $("export-menu").hidden = true; $("more-menu").hidden = !$("more-menu").hidden; };
+$("more-menu").addEventListener("click", (e) => e.stopPropagation());
+document.addEventListener("click", () => { $("export-menu").hidden = true; $("more-menu").hidden = true; });
 for (const b of document.querySelectorAll("#export-menu button")) {
   b.onclick = async () => {
     try {
@@ -139,6 +141,7 @@ for (const b of document.querySelectorAll("#export-menu button")) {
 
 // ---------- update
 $("update-btn").onclick = async () => {
+  $("more-menu").hidden = true;
   status("Checking for updates …");
   try {
     const u = await invoke("check_update");
@@ -158,11 +161,122 @@ function setTheme(dark) {
 $("theme-btn").onclick = () => setTheme(!document.documentElement.classList.contains("dark"));
 setTheme((localStorage.getItem("norn-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark");
 
+// ---------- foldable sections (state remembered in localStorage)
+const OPEN_KEY = "norn-open";
+let openState = (() => {
+  try { return JSON.parse(localStorage.getItem(OPEN_KEY) || "{}") || {}; } catch (_) { return {}; }
+})();
+let openSaveTimer = null;
+function saveOpen() {
+  clearTimeout(openSaveTimer);
+  openSaveTimer = setTimeout(() => {
+    const keys = Object.keys(openState);
+    // keep the map small: per-finding states are dropped first
+    if (keys.length > 600) for (const k of keys.slice(0, keys.length - 600)) delete openState[k];
+    localStorage.setItem(OPEN_KEY, JSON.stringify(openState));
+  }, 200);
+}
+/// `<details>` with a remembered state; `def` is the default when nothing is stored.
+function fold(key, def, summary, body, cls) {
+  const open = key in openState ? openState[key] : def;
+  return `<details class="${cls || ""}" data-k="${esc(key)}"${open ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
+}
+function applyOpen(root) {
+  for (const d of root.querySelectorAll("details[data-k]")) if (d.dataset.k in openState) d.open = !!openState[d.dataset.k];
+}
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.dataset.k) return;
+  if (openState[d.dataset.k] === d.open) return;
+  openState[d.dataset.k] = d.open;
+  saveOpen();
+}, true);
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fold]");
+  if (!b) return;
+  const view = b.closest(".view");
+  const open = b.dataset.fold === "1";
+  for (const d of view.querySelectorAll("details")) d.open = open;
+});
+applyOpen(document);
+
+// ---------- coordinates bar (key facts, each one copyable)
+const COORD_MORE = new Set(["fqdn", "model", "join", "tenant_id"]);
+let coordMore = localStorage.getItem("norn-coords-more") === "1";
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+function coordItems() {
+  const list = (report && report.coords) || [];
+  const by = Object.fromEntries(list.map((c) => [c.key, c]));
+  const out = [];
+  for (const c of list) {
+    if (c.key === "last") continue;
+    if (c.key === "first") {
+      const l = by.last;
+      out.push({ key: "period", label: "Period (UTC)", value: l ? `${c.value} – ${l.value}` : c.value, source: "first and last event of the package" });
+      continue;
+    }
+    out.push(c);
+  }
+  return out;
+}
+function renderCoords() {
+  const bar = $("coords");
+  const items = report ? coordItems() : [];
+  if (!items.length) { bar.hidden = true; bar.innerHTML = ""; return; }
+  const more = items.filter((c) => COORD_MORE.has(c.key)).length;
+  const html = items.map((c, i) => {
+    const hide = COORD_MORE.has(c.key) && !coordMore;
+    return `<span class="co${COORD_MORE.has(c.key) ? " more" : ""}"${hide ? " hidden" : ""} title="${esc(c.label)} · source: ${esc(c.source)}"><span class="k">${esc(c.label)}</span><span class="v${c.key === "period" ? " wide" : ""}" data-copy="${i}">${esc(c.value)}</span><button class="cp" data-copy="${i}" title="Copy ${esc(c.label)}">⧉</button></span>`;
+  }).join("");
+  bar.innerHTML = html +
+    `<span class="co-tools">${report.masked ? '<span class="masked" title="Mask is on: values are placeholders. Switch Mask off to copy the real values.">masked</span>' : ""}` +
+    (more ? `<button id="co-more" title="Show or hide more coordinates">${coordMore ? "less" : `more (${more})`}</button>` : "") +
+    `<button id="co-all" data-copy="all" title="Copy all coordinates as a text block">⧉ copy all</button></span>`;
+  bar.hidden = false;
+}
+$("coords").addEventListener("click", async (e) => {
+  if (e.target.closest("#co-more")) {
+    coordMore = !coordMore;
+    localStorage.setItem("norn-coords-more", coordMore ? "1" : "0");
+    renderCoords();
+    return;
+  }
+  const el = e.target.closest("[data-copy]");
+  if (!el) return;
+  const items = coordItems();
+  const text = el.dataset.copy === "all"
+    ? items.map((c) => `${c.label}: ${c.value}`).join("\n")
+    : (items[Number(el.dataset.copy)] || {}).value;
+  if (!text) return;
+  const ok = await copyText(text);
+  const btn = el.tagName === "BUTTON" ? el : el.parentElement.querySelector(".cp");
+  if (!btn) return;
+  const old = btn.textContent;
+  btn.textContent = ok ? "✓ copied" : "copy failed";
+  btn.classList.add(ok ? "ok" : "bad");
+  setTimeout(() => { btn.textContent = old; btn.classList.remove("ok", "bad"); }, 1200);
+});
+
 // ---------- rendering of report views
 function renderAll() {
+  renderCoords();
   renderSummary();
   renderFindings();
-  renderClusters();
   renderFlows();
   renderTimeline();
   renderSources();
@@ -170,18 +284,21 @@ function renderAll() {
 
 function renderSummary() {
   const s = report.summary;
+  const chip = (n, cls, label, view) => n ? `<span class="chip ${cls}"${view ? ` data-goto="${view}"` : ""}>${n} ${label}</span>` : "";
   $("summary").innerHTML = `<div class="verdict">${esc(s.verdict)}</div>
     <div class="chips">
-      <span class="chip sev blocker">${s.blockers} blockers</span>
-      <span class="chip sev warning">${s.warnings} warnings</span>
-      <span class="chip sev context">${s.context} context</span>
-      <span class="chip sev noise">${s.noise} noise</span>
-      <span class="chip">${s.flows} flows (${s.flows_failed} failed)</span>
-      <span class="chip">${report.gaps.length} gaps</span>
-      <span class="chip">${esc(s.first || "?")} – ${esc(s.last || "?")}</span>
-    </div>
-    <div class="muted">${esc(s.time_note)}</div>`;
+      ${chip(s.blockers, "b", s.blockers === 1 ? "error" : "errors")}
+      ${chip(s.flows_failed, "b", "failed flows", "flows")}
+      ${chip(s.warnings, "w", s.warnings === 1 ? "warning" : "warnings")}
+      ${chip(report.gaps.length, "w", report.gaps.length === 1 ? "gap" : "gaps", "sources")}
+      ${chip(s.context, "i", "info")}
+      <span class="chip muted">${s.events} entries · ${s.files} files</span>
+    </div>`;
 }
+$("summary").addEventListener("click", (e) => {
+  const c = e.target.closest("[data-goto]");
+  if (c) show(c.dataset.goto);
+});
 
 function evidenceHtml(list) {
   return list.map((e) => `<div class="ev" data-event="${e.event}"><span class="loc">${esc(e.time || "")} ${esc(e.file.split("/").pop())}:${e.line}</span>\n${withCodes(e.text)}</div>`).join("");
@@ -193,43 +310,91 @@ function codesHtml(codes) {
   return codes.map((c) => `<div><b>${esc(c.hex)}</b> ${esc(c.name)} – ${esc(c.text)}</div>`).join("");
 }
 
+// Severity groups of the overview: errors first, info and noise folded.
+const GROUPS = [
+  { sev: "blocker", key: "grp:blocker", title: "Errors", note: "blockers: stop the app, policy or enrollment", open: true, badge: "b" },
+  { sev: "warning", key: "grp:warning", title: "Warnings", note: "may cause or explain the problem", open: true, badge: "w" },
+  { sev: "context", key: "grp:context", title: "Info", note: "context for the analysis", open: false, badge: "i" },
+  { sev: "noise", key: "grp:noise", title: "Noise", note: "known harmless messages", open: false, badge: "" },
+];
+
+function findingCard(f, i) {
+  const id = `${f.rule_id}|${f.subject || ""}`;
+  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span>`;
+  const details = `<dl>
+      ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
+      <dt>Rule</dt><dd>${esc(f.rule_id)}</dd>
+      <dt>Period</dt><dd>${esc(f.first || "?")} – ${esc(f.last || "?")}</dd>
+      ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
+      ${f.refs.length ? `<dt>Sources</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
+    </dl>`;
+  const body = `<dl><dt>Cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd></dl>
+    ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
+    ${fold("fd:" + id, false, `Details <span class="muted">rule, period${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
+  return fold("f:" + id, f.severity === "blocker", head, body, `card ${f.severity}" data-fi="${i}`);
+}
+
 function renderFindings() {
-  const on = new Set([...document.querySelectorAll("#sev-filter input:checked")].map((i) => i.value));
-  const html = report.findings.filter((f) => on.has(f.severity)).map((f) => `
-    <div class="card ${f.severity}">
-      <h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}${f.subject ? " – " + esc(f.subject) : ""} <span class="muted">(${f.count}×, ${esc(f.rule_id)})</span></h3>
-      <dl>
-        <dt>Cause</dt><dd>${esc(f.cause)}</dd>
-        <dt>Fix</dt><dd>${esc(f.fix)}</dd>
-        ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
-        <dt>Period</dt><dd>${esc(f.first || "?")} – ${esc(f.last || "?")}</dd>
-        ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
-        ${f.refs.length ? `<dt>Sources</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
-      </dl>
-      ${evidenceHtml(f.evidence)}
-    </div>`).join("");
-  $("finding-list").innerHTML = html || '<p class="muted">No findings at the selected severities.</p>';
+  const out = [];
+  const bySev = (sev) => report.findings.map((f, i) => [f, i]).filter(([f]) => f.severity === sev);
+  const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev}`) : "";
+  const [gErr, gWarn, gInfo, gNoise] = GROUPS;
+  const errs = bySev("blocker");
+  out.push(group(gErr, errs.length, errs.map(([f, i]) => findingCard(f, i)).join("")));
+  const failed = report.flows.map((f, i) => [f, i]).filter(([f]) => failedOutcome(f.outcome));
+  out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish", open: true, badge: "b" }, failed.length,
+    failed.map(([f, i]) => `<div class="line" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(f.name || f.id)}</b> <span class="muted">${esc(f.kind)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
+  const warns = bySev("warning");
+  out.push(group(gWarn, warns.length, warns.map(([f, i]) => findingCard(f, i)).join("")));
+  out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
+    report.clusters.map((c, k) => fold(`c:${c.source}:${k}`, false, `<b>${c.count}×</b> <span class="muted">${esc(c.source)}</span> ${withCodes(c.pattern)}`,
+      `<div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}`, "card")).join("")));
+  out.push(group({ sev: "warning", key: "grp:gaps", title: "Gaps", note: "missing or undecoded sources: details in Sources & gaps", open: false, badge: "" }, report.gaps.length,
+    report.gaps.map((g) => `<div class="line"><b>${esc(g.what)}</b> <span class="muted">${esc(g.why)}</span></div>`).join("")));
+  const info = bySev("context");
+  out.push(group(gInfo, info.length, info.map(([f, i]) => findingCard(f, i)).join("")));
+  const noise = bySev("noise");
+  out.push(group(gNoise, noise.length, noise.map(([f, i]) => findingCard(f, i)).join("")));
+  $("finding-list").innerHTML = out.join("") || '<p class="muted">No findings.</p>';
 }
-for (const i of document.querySelectorAll("#sev-filter input")) i.addEventListener("change", renderFindings);
+$("finding-list").addEventListener("click", (e) => {
+  const fl = e.target.closest("[data-flow]");
+  if (fl) openFlow(Number(fl.dataset.flow));
+});
 
-function renderClusters() {
-  $("cluster-list").innerHTML = report.clusters.map((c) => `
-    <div class="card"><h3>${c.count}× <span class="muted">${esc(c.source)}</span> ${withCodes(c.pattern)}</h3>
-    <div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>
-    ${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}</div>`).join("") || '<p class="muted">None.</p>';
+/// Open a finding card (and its group) in the overview and scroll to it.
+function revealFinding(i) {
+  show("findings");
+  const card = document.querySelector(`#finding-list [data-fi="${i}"]`);
+  if (!card) return;
+  for (let d = card; d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+  card.scrollIntoView({ block: "start" });
 }
 
-function renderFlows() {
-  const onlyFailed = $("flows-failed").checked;
-  $("flow-list").innerHTML = report.flows.filter((f) => !onlyFailed || failedOutcome(f.outcome)).map((f) => `
-    <details class="flow ${failedOutcome(f.outcome) ? "failed" : ""}">
-      <summary><span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></summary>
-      <div class="steps"><table class="grid"><tbody>
+function flowHtml(f, i) {
+  return fold("fl:" + f.id, false,
+    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
+    `<div class="steps"><table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
-      </tbody></table></div>
-    </details>`).join("") || '<p class="muted">No flows detected.</p>';
+      </tbody></table></div>`,
+    `flow ${failedOutcome(f.outcome) ? "failed" : ""}" data-flow-i="${i}`);
 }
-$("flows-failed").addEventListener("change", renderFlows);
+function renderFlows() {
+  const all = report.flows.map((f, i) => [f, i]);
+  const failed = all.filter(([f]) => failedOutcome(f.outcome));
+  const rest = all.filter(([f]) => !failedOutcome(f.outcome));
+  const group = (key, title, badge, note, open, list) => list.length ? fold(key, open, `<span class="gt">${title}</span><span class="badge ${badge}">${list.length}</span><span class="muted">${note}</span>`, `<div class="grp-body">${list.map(([f, i]) => flowHtml(f, i)).join("")}</div>`, "grp") : "";
+  $("flow-note").textContent = `${report.flows.length} flows (app installs, scripts, remediations)`;
+  $("flow-list").innerHTML = (group("grp:flows-failed", "Failed", "b", "did not finish successfully", true, failed) +
+    group("grp:flows-other", "Succeeded / other", "", "installed, detected, running or unknown", false, rest)) || '<p class="muted">No flows detected.</p>';
+}
+function openFlow(i) {
+  show("flows");
+  const el = document.querySelector(`#flow-list [data-flow-i="${i}"]`);
+  if (!el) return;
+  for (let d = el; d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+  el.scrollIntoView({ block: "start" });
+}
 
 function renderTimeline() {
   const q = $("tl-search").value.toLowerCase();
@@ -240,11 +405,15 @@ function renderTimeline() {
 $("tl-search").addEventListener("input", renderTimeline);
 
 function renderSources() {
-  $("gap-list").innerHTML = report.gaps.map((g) => `<div class="card warning"><h3>Gap: ${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>';
-  $("time-note").textContent = report.summary.time_note;
+  $("gap-cnt").textContent = report.gaps.length;
+  $("gap-list").innerHTML = report.gaps.map((g) => `<div class="card warning"><h3>${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>';
+  $("time-note").textContent = report.summary.time_note || "All sources carry a time zone.";
+  $("dev-cnt").textContent = report.device.length;
   $("device-list").innerHTML = report.device.map(([k, v]) => `<div><span class="muted">${esc(k)}:</span> ${esc(v)}</div>`).join("") || '<p class="muted">No device data.</p>';
+  $("src-cnt").textContent = report.sources.length;
   $("src-body").innerHTML = report.sources.map((s) => `<tr><td class="mono">${esc(s.file)}</td><td>${esc(s.kind)}</td><td>${statusBadge(s.status)}</td><td>${s.events}</td><td>${esc(s.note)}</td></tr>`).join("");
-  $("arch-list").innerHTML = report.archives.map(([n, k, c]) => `<div class="mono">${esc(n)} <span class="muted">(${esc(k)}, ${c} entries)</span></div>`).join("");
+  $("arch-cnt").textContent = report.archives.length;
+  $("arch-list").innerHTML = report.archives.map(([n, k, c]) => `<div class="mono">${esc(n)} <span class="muted">(${esc(k)}, ${c} entries)</span></div>`).join("") || '<p class="muted">None.</p>';
 }
 
 // ---------- jump from finding/flow/timeline to the log line
@@ -634,10 +803,7 @@ $("ex-detail").addEventListener("click", (e) => {
   const f = e.target.closest("[data-finding]");
   if (f) {
     e.stopPropagation();
-    show("findings");
-    const cards = document.querySelectorAll("#finding-list .card");
-    const fi = report.findings[Number(f.dataset.finding)];
-    for (const c of cards) if (fi && c.textContent.includes(fi.rule_id)) { c.scrollIntoView({ block: "start" }); break; }
+    revealFinding(Number(f.dataset.finding));
   }
 });
 

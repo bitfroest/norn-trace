@@ -17,6 +17,20 @@ Since 0.4.0 the window and the CLI are in English.
   reader for every file (ETL/EVTX as decoded rows, findings highlighted, jump
   bar, search) and a detail pane with rule and code explanation.
   Export to HTML / Markdown / JSON.
+- **New in 0.5.0:** a tidier window.
+  - **Coordinates bar** at the top: host name, OS and build, user (UPN),
+    tenant, Entra and Intune device ID, period (UTC) and package name, each
+    copyable with one click, plus "copy all" as a text block (more: FQDN,
+    model, join type, tenant ID). Taken from `dsregcmd /status`, msinfo32,
+    the enrollment registry and the event logs; missing values are left out.
+    Masked when Mask is on.
+  - **Overview** grouped by severity: errors and failed flows first,
+    then warnings; repeated errors, gaps, info and noise are folded. Every
+    group shows its count; empty groups are hidden.
+  - Foldable sections everywhere (findings, evidence, flows, sources & gaps)
+    with "Expand all / Collapse all"; the window remembers what was open.
+  - The same coordinates are at the top of the HTML/Markdown reports and in
+    the JSON (`coords`).
 - **New in 0.4.0:**
   - English UI and CLI.
   - Resizable Explorer columns: drag the splitters; the widths are remembered.

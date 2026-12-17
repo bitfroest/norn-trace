@@ -9,7 +9,7 @@
 <header class="top">
   <div class="brand">norn-trace <span id="version" class="muted"></span></div>
   <nav id="nav">
-    <button data-view="findings" class="active">Findings</button>
+    <button data-view="findings" class="active" title="Errors, warnings and info of the package">Overview</button>
     <button data-view="explorer">Explorer</button>
     <button data-view="flows">Flows</button>
     <button data-view="timeline">Timeline</button>
@@ -21,7 +21,6 @@
     <button id="open-file" title="Open an Intune diagnostics ZIP or a log">Open…</button>
     <button id="open-folder" title="Open a folder (MDMDiagReport, IME logs)">Folder…</button>
     <label class="toggle" title="Mask personal data (default: on)"><input type="checkbox" id="mask" checked> Mask</label>
-    <label class="toggle" title="Keep every log line and every ETL event (like --full; slower). Applies to the next open; an open package is analysed again."><input type="checkbox" id="full"> All lines</label>
     <div class="menu">
       <button id="export-btn" disabled>Export ▾</button>
       <div class="menu-items" id="export-menu" hidden>
@@ -30,13 +29,20 @@
         <button data-fmt="json">JSON</button>
       </div>
     </div>
-    <button id="update-btn" title="Check GitHub for a new version">Update</button>
-    <button id="theme-btn" title="Light/dark">◐</button>
+    <div class="menu">
+      <button id="more-btn" title="More options">⋯</button>
+      <div class="menu-items" id="more-menu" hidden>
+        <label class="toggle menu-row" title="Keep every log line and every ETL event (like --full; slower). Applies to the next open; an open package is analysed again."><input type="checkbox" id="full"> All lines (slower)</label>
+        <button id="update-btn" title="Check GitHub for a new version">Check for updates</button>
+        <button id="theme-btn" title="Light/dark">Light / dark theme</button>
+      </div>
+    </div>
   </div>
 </header>
 
 <div id="progress" class="progress" hidden><div id="progress-bar" class="progress-bar"></div><span id="progress-text" class="progress-text"></span></div>
 <div id="status" class="status" hidden></div>
+<div id="coords" class="coords" hidden></div>
 
 <main>
   <section id="empty" class="view empty">
@@ -50,16 +56,8 @@
   </section>
 
   <section id="findings" class="view" hidden>
-    <div id="summary" class="summary"></div>
-    <div class="filters" id="sev-filter">
-      <label><input type="checkbox" value="blocker" checked> Blocker</label>
-      <label><input type="checkbox" value="warning" checked> Warning</label>
-      <label><input type="checkbox" value="context" checked> Context</label>
-      <label><input type="checkbox" value="noise"> Noise</label>
-    </div>
+    <div class="view-tools"><div id="summary" class="summary"></div><span class="fold-btns"><button data-fold="1" title="Open every section">Expand all</button><button data-fold="0" title="Close every section">Collapse all</button></span></div>
     <div id="finding-list"></div>
-    <h2>Repeated errors</h2>
-    <div id="cluster-list"></div>
   </section>
 
   <section id="explorer" class="view explorer" hidden>
@@ -92,7 +90,7 @@
   </section>
 
   <section id="flows" class="view" hidden>
-    <div class="filters"><label><input type="checkbox" id="flows-failed"> failed only</label></div>
+    <div class="view-tools"><span class="muted" id="flow-note"></span><span class="fold-btns"><button data-fold="1">Expand all</button><button data-fold="0">Collapse all</button></span></div>
     <div id="flow-list"></div>
   </section>
 
@@ -103,12 +101,13 @@
   </section>
 
   <section id="sources" class="view" hidden>
-    <h2>Gaps</h2><div id="gap-list"></div>
-    <h2>Time</h2><div id="time-note"></div>
-    <h2>Device</h2><div id="device-list"></div>
-    <h2>Sources</h2>
-    <table class="grid"><thead><tr><th>File</th><th>Kind</th><th>Status</th><th>Entries</th><th>Note</th></tr></thead><tbody id="src-body"></tbody></table>
-    <h2>Archives</h2><div id="arch-list"></div>
+    <div class="view-tools"><span></span><span class="fold-btns"><button data-fold="1">Expand all</button><button data-fold="0">Collapse all</button></span></div>
+    <details class="grp warning" data-k="src:gaps" open><summary><span class="gt">Gaps</span><span class="badge w" id="gap-cnt"></span><span class="muted">sources missing or not decoded</span></summary><div class="grp-body" id="gap-list"></div></details>
+    <details class="grp" data-k="src:time"><summary><span class="gt">Time</span><span class="muted">time zones of the sources</span></summary><div class="grp-body" id="time-note"></div></details>
+    <details class="grp" data-k="src:device"><summary><span class="gt">Device state</span><span class="badge" id="dev-cnt"></span><span class="muted">dsregcmd values</span></summary><div class="grp-body" id="device-list"></div></details>
+    <details class="grp" data-k="src:files"><summary><span class="gt">Sources</span><span class="badge" id="src-cnt"></span><span class="muted">files read</span></summary><div class="grp-body">
+      <table class="grid"><thead><tr><th>File</th><th>Kind</th><th>Status</th><th>Entries</th><th>Note</th></tr></thead><tbody id="src-body"></tbody></table></div></details>
+    <details class="grp" data-k="src:arch"><summary><span class="gt">Archives</span><span class="badge" id="arch-cnt"></span><span class="muted">ZIP/CAB containers</span></summary><div class="grp-body" id="arch-list"></div></details>
   </section>
 
   <section id="logs" class="view logs" hidden>

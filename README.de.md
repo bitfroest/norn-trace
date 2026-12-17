@@ -19,6 +19,20 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
   dekodierte Zeilen, Befunde hervorgehoben, Sprungleiste, Suche) und ein
   Detailbereich mit Regel- und Code-Erklärung.
   Export nach HTML / Markdown / JSON.
+- **Neu in 0.5.0:** ein aufgeräumteres Fenster.
+  - **Koordinaten-Leiste** oben: Hostname, OS und Build, Benutzer (UPN),
+    Tenant, Entra- und Intune-Geräte-ID, Zeitraum (UTC) und Paketname, jeder
+    Wert per Klick kopierbar, dazu «copy all» als Textblock (unter «more»:
+    FQDN, Modell, Join-Art, Tenant-ID). Quellen: `dsregcmd /status`,
+    msinfo32, Enrollment-Registry und Event-Logs; fehlende Werte werden
+    ausgeblendet. Bei aktiver Maskierung maskiert.
+  - **Overview** nach Schweregrad gegliedert: zuerst Fehler und fehlgeschlagene
+    Abläufe, dann Warnungen; wiederholte Fehler, Lücken, Info und Noise sind
+    eingeklappt. Jede Gruppe zeigt ihre Anzahl, leere Gruppen fallen weg.
+  - Klappbare Abschnitte überall (Befunde, Belege, Abläufe, Quellen & Lücken)
+    mit «Expand all / Collapse all»; das Fenster merkt sich, was offen war.
+  - Dieselben Koordinaten stehen oben in den HTML-/Markdown-Berichten und im
+    JSON (`coords`).
 - **Neu in 0.4.0:**
   - Englische Oberfläche und CLI.
   - Explorer-Spalten in der Breite verstellbar: Trenner ziehen, die Breiten

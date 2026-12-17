@@ -1,0 +1,463 @@
+//! Key facts of a package ("coordinates"): host name, OS and build, device and
+//! tenant IDs, enrolled user, period of the package. Shown as a bar at the top of
+//! the window and at the top of the reports.
+//!
+//! Every value is offered by one or more sources with a priority; the best
+//! (lowest) priority wins. Values that no source provides are left out.
+
+use crate::parse::{dsreg::DsregState, reg::RegValue};
+use serde::Serialize;
+
+/// One coordinate as shown in the window and the reports.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Coord {
+    /// Stable key (`host`, `os`, `build`, `upn`, ...).
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    /// Where the value comes from (e.g. `dsregcmd /status`).
+    pub source: String,
+}
+
+/// Order and labels of the coordinates.
+pub const KEYS: &[(&str, &str)] = &[
+    ("host", "Host name"),
+    ("fqdn", "FQDN"),
+    ("os", "OS"),
+    ("build", "Build"),
+    ("model", "Model"),
+    ("join", "Join type"),
+    ("upn", "User (UPN)"),
+    ("tenant", "Tenant"),
+    ("tenant_id", "Tenant ID"),
+    ("entra_device_id", "Entra device ID"),
+    ("intune_device_id", "Intune device ID"),
+    ("first", "First event (UTC)"),
+    ("last", "Last event (UTC)"),
+    ("package", "Package"),
+];
+
+/// Candidate value of one source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    pub key: &'static str,
+    pub prio: u8,
+    pub value: String,
+    pub source: String,
+}
+
+impl Fact {
+    pub fn new(key: &'static str, prio: u8, value: &str, source: &str) -> Option<Fact> {
+        let v = value.trim().trim_matches('"').trim();
+        if v.is_empty() || v.eq_ignore_ascii_case("n/a") || v == "-" {
+            return None;
+        }
+        Some(Fact {
+            key,
+            prio,
+            value: v.to_string(),
+            source: source.to_string(),
+        })
+    }
+}
+
+/// Collects candidates and picks the best per key.
+#[derive(Debug, Default, Clone)]
+pub struct Facts {
+    all: Vec<Fact>,
+}
+
+impl Facts {
+    pub fn push(&mut self, f: Option<Fact>) {
+        if let Some(f) = f {
+            self.all.push(f);
+        }
+    }
+    pub fn extend<I: IntoIterator<Item = Fact>>(&mut self, it: I) {
+        self.all.extend(it);
+    }
+    pub fn best(&self, key: &str) -> Option<&Fact> {
+        self.all
+            .iter()
+            .filter(|f| f.key == key)
+            .min_by_key(|f| f.prio)
+    }
+
+    /// Final list in display order. A host name with dots is split into the
+    /// short name (`host`) and the full name (`fqdn`).
+    pub fn resolve(&self) -> Vec<Coord> {
+        let mut out = Vec::new();
+        let mut host: Option<(String, String)> = None;
+        let mut fqdn: Option<(String, String)> = None;
+        if let Some(h) = self.best("host") {
+            if let Some((short, _)) = h.value.split_once('.') {
+                host = Some((short.to_string(), h.source.clone()));
+                fqdn = Some((h.value.clone(), h.source.clone()));
+            } else {
+                host = Some((h.value.clone(), h.source.clone()));
+                // a full name from another source that matches the short name
+                fqdn = self
+                    .all
+                    .iter()
+                    .filter(|f| f.key == "host")
+                    .filter(|f| {
+                        f.value
+                            .split_once('.')
+                            .is_some_and(|(s, _)| s.eq_ignore_ascii_case(&h.value))
+                    })
+                    .min_by_key(|f| f.prio)
+                    .map(|f| (f.value.clone(), f.source.clone()));
+            }
+        }
+        for (key, label) in KEYS {
+            let picked = match *key {
+                "host" => host.clone(),
+                "fqdn" => fqdn.clone(),
+                k => self.best(k).map(|f| (f.value.clone(), f.source.clone())),
+            };
+            if let Some((value, source)) = picked {
+                out.push(Coord {
+                    key: key.to_string(),
+                    label: label.to_string(),
+                    value,
+                    source,
+                });
+            }
+        }
+        out
+    }
+
+    /// Values that identify the device, the tenant or the user; they feed the
+    /// masker as literals (kind, value).
+    pub fn sensitive(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for c in self.resolve() {
+            let kind = match c.key.as_str() {
+                "host" | "fqdn" => "host",
+                "upn" => "upn",
+                "tenant" => "tenant",
+                "tenant_id" | "entra_device_id" | "intune_device_id" => "id",
+                _ => continue,
+            };
+            out.push((kind.to_string(), c.value));
+        }
+        out
+    }
+}
+
+pub const SRC_DSREG: &str = "dsregcmd /status";
+pub const SRC_MSINFO: &str = "msinfo32 (system summary)";
+pub const SRC_EVTX: &str = "event logs (Computer field)";
+
+/// Facts from `dsregcmd /status`.
+pub fn from_dsreg(ds: &DsregState) -> Vec<Fact> {
+    let mut v = Vec::new();
+    let mut add = |key, prio, k: &str| {
+        if let Some(f) = ds.get(k).and_then(|x| Fact::new(key, prio, x, SRC_DSREG)) {
+            v.push(f);
+        }
+    };
+    add("host", 0, "Device Name");
+    add("entra_device_id", 0, "DeviceId");
+    add("tenant", 0, "TenantName");
+    add("tenant_id", 0, "TenantId");
+    add("upn", 1, "UserEmail");
+    let yes = |k: &str| ds.get(k).is_some_and(|x| x.eq_ignore_ascii_case("YES"));
+    let join = if ds.get("AzureAdJoined").is_none() {
+        None
+    } else if yes("AzureAdJoined") && yes("DomainJoined") {
+        Some("Hybrid Entra joined")
+    } else if yes("AzureAdJoined") {
+        Some("Entra joined")
+    } else if yes("DomainJoined") {
+        Some("Domain joined")
+    } else if yes("WorkplaceJoined") {
+        Some("Entra registered")
+    } else {
+        Some("not joined")
+    };
+    if let Some(j) = join.and_then(|j| Fact::new("join", 0, j, SRC_DSREG)) {
+        v.push(j);
+    }
+    v
+}
+
+/// Facts from registry exports: enrollments (UPN, Intune device ID, tenant ID),
+/// `Windows NT\CurrentVersion` (build) and `ComputerName`.
+pub fn from_reg(vals: &[RegValue], file: &str) -> Vec<Fact> {
+    let src = format!("registry ({})", short_name(file));
+    let mut out = Vec::new();
+    // group values per key (exports list each key once, values follow)
+    let mut i = 0;
+    while i < vals.len() {
+        let key = &vals[i].key;
+        let mut j = i;
+        while j < vals.len() && vals[j].key == *key {
+            j += 1;
+        }
+        let group = &vals[i..j];
+        let get = |n: &str| {
+            group
+                .iter()
+                .find(|v| v.name.eq_ignore_ascii_case(n))
+                .map(|v| v.value.as_str())
+        };
+        let k = key.to_ascii_lowercase();
+        let tail: Vec<&str> = k.rsplit('\\').take(3).collect();
+        if tail.len() >= 2 && tail[1] == "enrollments" && is_guid(tail[0]) {
+            // MDM enrollment of Intune first, other providers after
+            let prio = match get("ProviderID") {
+                Some(p) if p.eq_ignore_ascii_case("MS DM Server") => 0,
+                _ => 5,
+            };
+            if let Some(u) = get("UPN") {
+                out.extend(Fact::new("upn", prio, clean_upn(u), &src));
+            }
+            if let Some(t) = get("AADTenantID") {
+                out.extend(Fact::new("tenant_id", 2 + prio, t, &src));
+            }
+        }
+        if k.ends_with("\\dmclient\\ms dm server") {
+            if let Some(id) = get("EntDMID") {
+                out.extend(Fact::new("intune_device_id", 0, id, &src));
+            }
+        }
+        if k.ends_with("\\microsoft\\windows nt\\currentversion") {
+            if let Some(b) = get("CurrentBuild").or(get("CurrentBuildNumber")) {
+                let mut s = b.to_string();
+                if let Some(u) = get("UBR") {
+                    s = format!("{s}.{u}");
+                }
+                if let Some(d) = get("DisplayVersion").or(get("ReleaseId")) {
+                    s = format!("{s} ({d})");
+                }
+                out.extend(Fact::new("build", 0, &s, &src));
+            }
+            if let Some(p) = get("ProductName") {
+                // ProductName says "Windows 10" on Windows 11 too; msinfo32 wins
+                out.extend(Fact::new("os", 2, p, &src));
+            }
+        }
+        if k.ends_with("\\control\\computername\\computername") {
+            if let Some(c) = get("ComputerName") {
+                out.extend(Fact::new("host", 1, c, &src));
+            }
+        }
+        i = j;
+    }
+    out
+}
+
+fn clean_upn(u: &str) -> &str {
+    // some enrollments store "user@domain@<id>"; keep the address
+    match u.match_indices('@').nth(1) {
+        Some((p, _)) => &u[..p],
+        None => u,
+    }
+}
+
+fn is_guid(s: &str) -> bool {
+    let s = s.trim_matches(|c| c == '{' || c == '}');
+    s.len() == 36
+        && s.chars().enumerate().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn short_name(path: &str) -> String {
+    let n = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    // "(7) RegistryKey HKLM_Software_Microsoft_Enrollments export.reg" -> key name
+    let n = n.trim_end_matches(" export.reg").trim_end_matches(".reg");
+    let n = match n.split_once(") ") {
+        Some((a, b)) if a.starts_with('(') => b,
+        _ => n,
+    };
+    n.trim_start_matches("RegistryKey ").to_string()
+}
+
+/// True if the text looks like an msinfo32 text report.
+pub fn looks_like_msinfo(path: &str, text: &str) -> bool {
+    let head: String = text.chars().take(300).collect();
+    path.to_ascii_lowercase().contains("msinfo32")
+        && (head.contains("System Information report")
+            || head.contains("Systeminformationsbericht")
+            || head.contains("[System Summary]")
+            || head.contains("[Systemübersicht]"))
+}
+
+/// Facts from the system summary of an msinfo32 text report (English or German).
+pub fn from_msinfo(text: &str) -> Vec<Fact> {
+    const MAP: &[(&str, &[&str])] = &[
+        (
+            "os",
+            &["OS Name", "Betriebsystemname", "Betriebssystemname"],
+        ),
+        ("build", &["Version"]),
+        ("host", &["System Name", "Systemname"]),
+        ("manufacturer", &["System Manufacturer", "Systemhersteller"]),
+        ("model", &["System Model", "Systemmodell"]),
+    ];
+    let mut found: Vec<(&str, String)> = Vec::new();
+    let mut sections = 0;
+    for line in text.lines() {
+        let l = line.trim_end_matches('\r');
+        if l.starts_with('[') && l.ends_with(']') {
+            sections += 1;
+            if sections > 1 {
+                break; // only the system summary
+            }
+            continue;
+        }
+        let Some((k, v)) = l.split_once('\t') else {
+            continue;
+        };
+        let k = k.trim();
+        for (key, names) in MAP {
+            if names.iter().any(|n| n.eq_ignore_ascii_case(k))
+                && !found.iter().any(|(a, _)| a == key)
+            {
+                found.push((key, v.trim().to_string()));
+            }
+        }
+    }
+    let get = |k: &str| found.iter().find(|(a, _)| *a == k).map(|(_, v)| v.as_str());
+    let mut out = Vec::new();
+    for key in ["os", "host"] {
+        if let Some(v) = get(key) {
+            out.extend(Fact::new(
+                key,
+                if key == "os" { 0 } else { 2 },
+                v,
+                SRC_MSINFO,
+            ));
+        }
+    }
+    if let Some(v) = get("build") {
+        out.extend(Fact::new("build", 1, v, SRC_MSINFO));
+    }
+    let model = match (get("manufacturer"), get("model")) {
+        (Some(m), Some(d)) if !d.to_lowercase().contains(&m.to_lowercase()) => {
+            Some(format!("{m} {d}"))
+        }
+        (_, Some(d)) => Some(d.to_string()),
+        (Some(m), None) => Some(m.to_string()),
+        _ => None,
+    };
+    if let Some(m) = model {
+        out.extend(Fact::new("model", 0, &m, SRC_MSINFO));
+    }
+    out
+}
+
+/// Package name(s) from the input paths (file or folder name).
+pub fn package_name(inputs: &[String]) -> Option<Fact> {
+    let names: Vec<String> = inputs
+        .iter()
+        .map(|p| {
+            let t = p.trim_end_matches(['/', '\\']);
+            t.rsplit(['/', '\\']).next().unwrap_or(t).to_string()
+        })
+        .filter(|n| !n.is_empty())
+        .collect();
+    Fact::new("package", 0, &names.join(", "), "input")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::{dsreg, reg};
+
+    const DSREG: &str = "+----------------------------------------------------------------------+\n| Device State                                                         |\n+----------------------------------------------------------------------+\n\n             AzureAdJoined : YES\n          EnterpriseJoined : NO\n              DomainJoined : NO\n               Device Name : PC-CONTOSO-7.contoso.example\n\n+----------------------------------------------------------------------+\n| Device Details                                                       |\n+----------------------------------------------------------------------+\n\n                  DeviceId : 11111111-2222-4333-8444-555555555555\n\n+----------------------------------------------------------------------+\n| Tenant Details                                                       |\n+----------------------------------------------------------------------+\n\n                TenantName : Contoso AG\n                  TenantId : aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\n    Executing Account Name : CONTOSO\\PC-CONTOSO-7$, PC-CONTOSO-7$@contoso.example\n";
+
+    const REG: &str = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\software\\microsoft\\enrollments\\0F0F0F0F-1111-4222-8333-444444444444]\r\n\"EnrollmentType\"=dword:0000001a\r\n\"ProviderID\"=\"Microsoft Device Management\"\r\n\"UPN\"=\"svc@contoso.example@99999999-0000-4000-8000-000000000000\"\r\n\r\n[HKEY_LOCAL_MACHINE\\software\\microsoft\\enrollments\\1A1A1A1A-1111-4222-8333-444444444444]\r\n\"EnrollmentType\"=dword:00000006\r\n\"ProviderID\"=\"MS DM Server\"\r\n\"UPN\"=\"anna.muster@contoso.example\"\r\n\"AADTenantID\"=\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"\r\n\r\n[HKEY_LOCAL_MACHINE\\software\\microsoft\\enrollments\\1A1A1A1A-1111-4222-8333-444444444444\\DMClient\\MS DM Server]\r\n\"EntDMID\"=\"22222222-3333-4444-8555-666666666666\"\r\n";
+
+    const MSINFO_DE: &str = "Systeminformationsbericht erstellt am: 12/16/26 14:09:16\r\nSystemname: PC-CONTOSO-7\r\n[Systemübersicht]\r\n\r\nElement\tWert\t\r\nBetriebsystemname\tMicrosoft Windows 11 Enterprise\t\r\nVersion\t10.0.26100 Build 26100\t\r\nSystemname\tPC-CONTOSO-7\t\r\nSystemhersteller\tContoso Devices\t\r\nSystemmodell\tModel 7\t\r\nBIOS-Version/-Datum\tContoso 1.0, 01.01.2026\t\r\n\r\n[Hardwareressourcen]\r\n\r\nVersion\t99\t\r\n";
+
+    #[test]
+    fn dsreg_reg_and_msinfo_make_coordinates() {
+        let mut f = Facts::default();
+        f.extend(from_dsreg(&dsreg::parse(DSREG)));
+        f.extend(from_reg(
+            &reg::parse(REG),
+            "x.zip/(7) RegistryKey HKLM_Software_Microsoft_Enrollments export.reg",
+        ));
+        f.extend(from_msinfo(MSINFO_DE));
+        f.push(package_name(&["C:\\Temp\\DiagLogs-sample.zip".to_string()]));
+        let c = f.resolve();
+        let get = |k: &str| c.iter().find(|x| x.key == k).map(|x| x.value.as_str());
+        assert_eq!(get("host"), Some("PC-CONTOSO-7"));
+        assert_eq!(get("fqdn"), Some("PC-CONTOSO-7.contoso.example"));
+        assert_eq!(get("os"), Some("Microsoft Windows 11 Enterprise"));
+        assert_eq!(get("build"), Some("10.0.26100 Build 26100"));
+        assert_eq!(get("model"), Some("Contoso Devices Model 7"));
+        assert_eq!(get("join"), Some("Entra joined"));
+        assert_eq!(get("upn"), Some("anna.muster@contoso.example"));
+        assert_eq!(get("tenant"), Some("Contoso AG"));
+        assert_eq!(
+            get("tenant_id"),
+            Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        );
+        assert_eq!(
+            get("entra_device_id"),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+        assert_eq!(
+            get("intune_device_id"),
+            Some("22222222-3333-4444-8555-666666666666")
+        );
+        assert_eq!(get("package"), Some("DiagLogs-sample.zip"));
+        // display order follows KEYS
+        let keys: Vec<&str> = c.iter().map(|x| x.key.as_str()).collect();
+        assert_eq!(&keys[..3], &["host", "fqdn", "os"]);
+        // sources are named
+        assert_eq!(c[0].source, SRC_DSREG);
+        assert!(c
+            .iter()
+            .find(|x| x.key == "upn")
+            .unwrap()
+            .source
+            .contains("HKLM_Software_Microsoft_Enrollments"));
+        let s = f.sensitive();
+        assert!(s.contains(&("host".into(), "PC-CONTOSO-7".into())));
+        assert!(s.contains(&("upn".into(), "anna.muster@contoso.example".into())));
+    }
+
+    #[test]
+    fn missing_values_are_left_out_and_fallbacks_apply() {
+        let mut f = Facts::default();
+        f.push(Fact::new("host", 3, "pc-contoso-9", SRC_EVTX));
+        f.push(Fact::new("upn", 0, "  ", "x"));
+        f.push(Fact::new("os", 0, "n/a", "x"));
+        let c = f.resolve();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "host");
+        assert_eq!(c[0].source, SRC_EVTX);
+        // registry build beats msinfo32 version
+        let reg = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion]\r\n\"ProductName\"=\"Windows 10 Enterprise\"\r\n\"CurrentBuild\"=\"26100\"\r\n\"DisplayVersion\"=\"24H2\"\r\n\"UBR\"=dword:00000a2d\r\n";
+        let mut f = Facts::default();
+        f.extend(from_reg(&reg::parse(reg), "CurrentVersion.reg"));
+        f.extend(from_msinfo("System Information report written at: x\r\n[System Summary]\r\nItem\tValue\r\nOS Name\tMicrosoft Windows 11 Enterprise\r\nVersion\t10.0.26100 Build 26100\r\n"));
+        let c = f.resolve();
+        let get = |k: &str| c.iter().find(|x| x.key == k).map(|x| x.value.as_str());
+        assert_eq!(get("build"), Some("26100.2605 (24H2)"));
+        assert_eq!(get("os"), Some("Microsoft Windows 11 Enterprise"));
+        assert_eq!(get("host"), None);
+    }
+
+    #[test]
+    fn msinfo_detection() {
+        assert!(looks_like_msinfo(
+            "x/(75) FoldersFiles temp_MDMDiagnostics_msinfo32_log/msinfo32.log",
+            MSINFO_DE
+        ));
+        assert!(!looks_like_msinfo("x/other.log", MSINFO_DE));
+        assert!(!looks_like_msinfo(
+            "x/msinfo32 output.log",
+            "The operation completed"
+        ));
+    }
+}

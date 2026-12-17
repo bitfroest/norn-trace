@@ -55,6 +55,8 @@ pub struct Report {
     pub inputs: Vec<String>,
     pub masked: bool,
     pub masking: Vec<(String, usize)>,
+    /// Key facts (host name, OS, IDs, user, period), masked like the rest.
+    pub coords: Vec<crate::coords::Coord>,
     pub summary: Summary,
     pub findings: Vec<Finding>,
     pub flows: Vec<Flow>,
@@ -331,6 +333,17 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         inputs: a.inputs.iter().map(|s| m(s)).collect(),
         masked,
         masking: if masked { a.masker.stats() } else { Vec::new() },
+        coords: a
+            .coords
+            .iter()
+            .map(|c| crate::coords::Coord {
+                value: match c.key.as_str() {
+                    "first" | "last" | "os" | "build" | "model" | "join" => c.value.clone(),
+                    _ => m(&c.value),
+                },
+                ..c.clone()
+            })
+            .collect(),
         summary,
         findings,
         flows,

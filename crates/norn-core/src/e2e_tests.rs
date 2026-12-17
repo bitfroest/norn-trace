@@ -376,6 +376,70 @@ fn sample_enum_and_flag_fields_are_named() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The coordinates bar: host name, OS, IDs and user come from dsregcmd,
+/// msinfo32 and the enrollment registry of the sample; masking hides the
+/// identifying values but keeps OS, build and period.
+#[test]
+fn sample_coordinates_and_masking() {
+    use crate::sample::*;
+    let dir = tmp("coords");
+    let p = dir.join("sample.zip");
+    crate::sample::generate(&p, 2).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let plain = crate::report::build(&a, false);
+    let get = |r: &crate::report::Report, k: &str| {
+        r.coords
+            .iter()
+            .find(|c| c.key == k)
+            .map(|c| c.value.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(get(&plain, "host"), SAMPLE_HOST);
+    assert_eq!(
+        get(&plain, "fqdn"),
+        format!("{SAMPLE_HOST}.{SAMPLE_DOMAIN}")
+    );
+    assert_eq!(get(&plain, "os"), "Microsoft Windows 11 Enterprise");
+    assert_eq!(get(&plain, "build"), "10.0.26100 Build 26100");
+    assert_eq!(get(&plain, "upn"), SAMPLE_UPN);
+    assert_eq!(get(&plain, "tenant_id"), SAMPLE_TENANT_ID);
+    assert_eq!(get(&plain, "entra_device_id"), SAMPLE_DEVICE_ID);
+    assert_eq!(get(&plain, "intune_device_id"), SAMPLE_INTUNE_ID);
+    assert_eq!(get(&plain, "join"), "Entra joined");
+    assert_eq!(get(&plain, "package"), "sample.zip");
+    assert!(get(&plain, "first").starts_with("2026-12-"));
+    assert!(get(&plain, "last") >= get(&plain, "first"));
+
+    let masked = crate::report::build(&a, true);
+    for k in [
+        "host",
+        "fqdn",
+        "upn",
+        "tenant",
+        "tenant_id",
+        "entra_device_id",
+        "intune_device_id",
+    ] {
+        let v = get(&masked, k);
+        assert!(
+            v.starts_with('<') && v.ends_with('>'),
+            "{k} not masked: {v}"
+        );
+    }
+    assert_eq!(get(&masked, "os"), get(&plain, "os"));
+    assert_eq!(get(&masked, "first"), get(&plain, "first"));
+    // same value, same placeholder as in the rest of the report
+    let json = crate::report::to_json(&masked);
+    assert!(!json.contains(SAMPLE_HOST) && !json.contains(SAMPLE_UPN));
+    assert!(!json.contains(SAMPLE_DEVICE_ID) && !json.contains(SAMPLE_INTUNE_ID));
+    drop(a);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The Event Logs view reads every record of an evtx file, not only the ones
 /// the analysis keeps. Without a synthetic evtx writer this checks the empty
 /// case and the error path.

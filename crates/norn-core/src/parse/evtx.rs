@@ -22,6 +22,8 @@ pub struct EvtxResult {
     pub events: Vec<Event>,
     pub total: usize,
     pub errors: usize,
+    /// Most frequent `Computer` value of the records (host name).
+    pub computer: Option<String>,
 }
 
 pub fn parse(bytes: &[u8], source: &str, file: &str) -> Result<EvtxResult, String> {
@@ -37,6 +39,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
     let mut events = Vec::new();
     let mut total = 0usize;
     let mut errors = 0usize;
+    let mut computers: Vec<(String, usize)> = Vec::new();
     for rec in parser.records_json_value() {
         let rec = match rec {
             Ok(r) => r,
@@ -47,6 +50,13 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         };
         total += 1;
         let sys = &rec.data["Event"]["System"];
+        if let Some(c) = sys["Computer"].as_str() {
+            if let Some(x) = computers.iter_mut().find(|(n, _)| n == c) {
+                x.1 += 1;
+            } else if computers.len() < 16 {
+                computers.push((c.to_string(), 1));
+            }
+        }
         let provider = sys["Provider"]["#attributes"]["Name"]
             .as_str()
             .unwrap_or("")
@@ -105,10 +115,16 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         };
         events.push(ev);
     }
+    let computer = computers
+        .into_iter()
+        .filter(|(n, _)| !n.trim().is_empty())
+        .max_by_key(|(_, k)| *k)
+        .map(|(n, _)| n);
     Ok(EvtxResult {
         events,
         total,
         errors,
+        computer,
     })
 }
 

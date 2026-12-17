@@ -97,6 +97,8 @@ pub struct Analysis {
     pub gaps: Vec<Gap>,
     pub sources: Vec<SourceInfo>,
     pub device: Vec<(String, String)>,
+    /// Key facts of the package (host name, OS, IDs, user, period), unmasked.
+    pub coords: Vec<crate::coords::Coord>,
     pub installed: Vec<(String, String)>,
     pub inventory: Vec<(String, String)>,
     pub masker: Masker,
@@ -207,6 +209,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut inventory = Vec::new();
     let mut literals: Vec<(String, String)> = Vec::new();
     let mut dsreg_state: Option<dsreg::DsregState> = None;
+    let mut facts = crate::coords::Facts::default();
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
     let mut etl_agg = EtlAggregate::default();
@@ -264,11 +267,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                     device.push((format!("dsregcmd: {k}"), v.to_string()));
                 }
             }
+            facts.extend(crate::coords::from_dsreg(&ds));
             dsreg_state = Some(ds);
         }
         if !p.reg.is_empty() {
             registry_facts(&p.reg, &f.path, &mut all, &mut installed);
+            facts.extend(crate::coords::from_reg(&p.reg, &f.path));
         }
+        facts.extend(p.facts.iter().cloned());
         inventory.extend(p.inventory.iter().cloned());
         jumps.extend(timeline::detect_jumps(&p.events));
         sources.push(SourceInfo {
@@ -367,6 +373,24 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
 
+    // coordinates: period of the package and its name
+    let input_names: Vec<String> = opts
+        .inputs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    facts.push(crate::coords::package_name(&input_names));
+    let (first, last) = package_period(&events);
+    let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S").to_string();
+    facts.push(first.and_then(|t| crate::coords::Fact::new("first", 0, &fmt(t), "events")));
+    facts.push(last.and_then(|t| crate::coords::Fact::new("last", 0, &fmt(t), "events")));
+    for (k, v) in facts.sensitive() {
+        if !literals.iter().any(|(a, b)| *a == k && *b == v) {
+            literals.push((k, v));
+        }
+    }
+    let coords = facts.resolve();
+
     // masking corpus
     let mut corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
     let paths: Vec<String> = sources.iter().map(|s| s.file.clone()).collect();
@@ -462,6 +486,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         gaps,
         sources,
         device,
+        coords,
         installed,
         inventory,
         masker,
@@ -599,6 +624,23 @@ impl EtlAggregate {
             });
         }
         out
+    }
+}
+
+/// First and last UTC time of the package. Events whose time zone is unknown
+/// only count when no event has a known time zone.
+fn package_period(events: &[Event]) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let known = || {
+        events
+            .iter()
+            .filter(|e| e.tz != crate::model::TzBasis::Unknown)
+            .filter_map(|e| e.utc)
+    };
+    if known().next().is_some() {
+        (known().min(), known().max())
+    } else {
+        let all = || events.iter().filter_map(|e| e.utc);
+        (all().min(), all().max())
     }
 }
 

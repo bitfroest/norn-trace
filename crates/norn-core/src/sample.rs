@@ -1,7 +1,9 @@
 //! Synthetic diagnostics package for load tests (`norn-trace gen-sample`).
 //!
 //! The ZIP looks like an Intune "Collect diagnostics" package: CMTrace logs of
-//! the Intune Management Extension, an ETL trace and large binary members.
+//! the Intune Management Extension, an ETL trace, the device facts of the
+//! coordinates bar (dsregcmd, msinfo32, enrollment registry) and large binary
+//! members.
 //! Every byte is generated here: no real device, user, tenant or network name
 //! appears in it. The content is deterministic for a given size.
 
@@ -139,6 +141,49 @@ fn log_member(rng: &mut Rng, size: u64, day: u32) -> (Vec<u8>, usize) {
     (out, lines)
 }
 
+/// Synthetic device of the sample (coordinates bar, masking).
+pub const SAMPLE_HOST: &str = "PC-SAMPLE-0042";
+pub const SAMPLE_DOMAIN: &str = "contoso.example";
+pub const SAMPLE_UPN: &str = "anna.muster@contoso.example";
+pub const SAMPLE_TENANT_ID: &str = "00000000-aaaa-4bbb-8ccc-000000000001";
+pub const SAMPLE_DEVICE_ID: &str = "00000000-dddd-4eee-8fff-000000000002";
+pub const SAMPLE_INTUNE_ID: &str = "00000000-1111-4222-8333-000000000003";
+
+fn utf16_bom(s: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    for u in s.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
+}
+
+/// dsregcmd /status, msinfo32 summary and enrollment registry export.
+fn device_members() -> Vec<(String, Vec<u8>)> {
+    let dsreg = format!(
+        "\r\n+----------------------------------------------------------------------+\r\n| Device State                                                         |\r\n+----------------------------------------------------------------------+\r\n\r\n             AzureAdJoined : YES\r\n          EnterpriseJoined : NO\r\n              DomainJoined : NO\r\n               Device Name : {SAMPLE_HOST}.{SAMPLE_DOMAIN}\r\n\r\n+----------------------------------------------------------------------+\r\n| Device Details                                                       |\r\n+----------------------------------------------------------------------+\r\n\r\n                  DeviceId : {SAMPLE_DEVICE_ID}\r\n               TpmProtected : YES\r\n          DeviceAuthStatus : SUCCESS\r\n\r\n+----------------------------------------------------------------------+\r\n| Tenant Details                                                       |\r\n+----------------------------------------------------------------------+\r\n\r\n                TenantName : Contoso Sample\r\n                  TenantId : {SAMPLE_TENANT_ID}\r\n                    MdmUrl : https://enrollment.manage.microsoft.com/enrollmentserver/discovery.svc\r\n\r\n+----------------------------------------------------------------------+\r\n| SSO State                                                            |\r\n+----------------------------------------------------------------------+\r\n\r\n                AzureAdPrt : YES\r\n"
+    );
+    let msinfo = format!(
+        "System Information report written at: 12/17/26 09:00:00\r\nSystem Name: {SAMPLE_HOST}\r\n[System Summary]\r\n\r\nItem\tValue\t\r\nOS Name\tMicrosoft Windows 11 Enterprise\t\r\nVersion\t10.0.26100 Build 26100\t\r\nSystem Name\t{SAMPLE_HOST}\t\r\nSystem Manufacturer\tContoso Devices\t\r\nSystem Model\tSample Book 14\t\r\n\r\n[Hardware Resources]\r\n\r\n"
+    );
+    let enroll = format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\software\\microsoft\\enrollments\\0A0A0A0A-0000-4000-8000-00000000000A]\r\n\"EnrollmentState\"=dword:00000001\r\n\"EnrollmentType\"=dword:00000006\r\n\"ProviderID\"=\"MS DM Server\"\r\n\"UPN\"=\"{SAMPLE_UPN}\"\r\n\"AADTenantID\"=\"{SAMPLE_TENANT_ID}\"\r\n\r\n[HKEY_LOCAL_MACHINE\\software\\microsoft\\enrollments\\0A0A0A0A-0000-4000-8000-00000000000A\\DMClient\\MS DM Server]\r\n\"EntDMID\"=\"{SAMPLE_INTUNE_ID}\"\r\n\r\n"
+    );
+    vec![
+        (
+            "(31) Command windir_system32_Dsregcmd_exe_status output.log".to_string(),
+            dsreg.into_bytes(),
+        ),
+        (
+            "(75) FoldersFiles temp_MDMDiagnostics_msinfo32_log/msinfo32.log".to_string(),
+            utf16_bom(&msinfo),
+        ),
+        (
+            "(7) RegistryKey HKLM_Software_Microsoft_Enrollments export.reg".to_string(),
+            utf16_bom(&enroll),
+        ),
+    ]
+}
+
 fn etl_member(rng: &mut Rng) -> (Vec<u8>, usize) {
     let tpm = Guid::parse(TPM_PROVIDER).expect("guid");
     let aad = Guid::parse(AAD_PROVIDER).expect("guid");
@@ -227,6 +272,12 @@ pub fn generate(out: &Path, size_mb: u64) -> Result<Summary, String> {
         s.log_lines += lines;
         s.members += 1;
         k += 1;
+    }
+
+    for (name, data) in device_members() {
+        z.start_file(name, deflate).map_err(|e| e.to_string())?;
+        z.write_all(&data).map_err(|e| e.to_string())?;
+        s.members += 1;
     }
 
     let (etl, n) = etl_member(&mut rng);

@@ -5,6 +5,7 @@
 pub mod analyze;
 pub mod cabx;
 pub mod codes;
+pub mod coords;
 pub mod etw;
 pub mod eventlog;
 pub mod explore;

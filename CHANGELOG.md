@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.5.0] - 2026-12-17
+
+### Added
+- **Coordinates bar** below the toolbar once a package is loaded: host name,
+  OS, build, user (UPN), tenant, Entra device ID, Intune device ID, period
+  (first/last event, UTC) and package name; "more" adds FQDN, model, join
+  type and tenant ID. Click a value or its copy icon to copy it ("copied"
+  feedback); "copy all" copies every coordinate as a text block. Values
+  follow the Mask switch.
+- New core module `norn_core::coords`: picks each coordinate from the best
+  source (`dsregcmd /status`; msinfo32 system summary, English and German;
+  enrollment registry: UPN of the Intune enrollment, `EntDMID`, tenant ID;
+  `Windows NT\CurrentVersion` and `ComputerName` exports; the `Computer`
+  field of the event logs). Missing values are left out. Identifying values
+  feed the masker, so they are masked everywhere in the report.
+- Reports: the coordinates are at the top of the HTML and Markdown reports
+  and in the JSON (`coords`, each with `source`).
+- `gen-sample` writes a synthetic `dsregcmd /status`, msinfo32 summary and
+  enrollment export (contoso.example); end-to-end test for the coordinates
+  and their masking.
+
+### Changed
+- Overview (formerly "Findings") grouped by severity: Errors and Failed flows
+  first, then Warnings (open); Repeated errors, Gaps, Info and Noise folded.
+  Count badges on every group, empty groups hidden. Clicking a failed flow
+  opens it in the Flows tab.
+- Finding cards fold: title line first; cause and fix when opened; evidence
+  and details (rule, period, codes, links) in their own folds.
+- Flows tab: "Failed" (open) and "Succeeded / other" (folded) instead of the
+  "failed only" checkbox. Sources & gaps: every block is a fold with a count.
+- "Expand all / Collapse all" on Overview, Flows and Sources & gaps; open and
+  closed states are remembered (localStorage).
+- Toolbar: "All lines", "Check for updates" and the theme switch moved into
+  the "⋯" menu.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

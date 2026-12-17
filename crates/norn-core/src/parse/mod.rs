@@ -40,6 +40,8 @@ pub struct Parsed {
     pub status: Option<String>,
     /// ETL statistics.
     pub etl: Option<crate::etw::FileStats>,
+    /// Key facts for the coordinates bar (host name, OS, ...).
+    pub facts: Vec<crate::coords::Fact>,
 }
 
 fn etl_note(r: &etl::EtlResult) -> String {
@@ -198,6 +200,9 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                         p.note.push_str(&format!(", {} corrupt", r.errors));
                     }
                     p.events = r.events;
+                    p.facts.extend(r.computer.and_then(|c| {
+                        crate::coords::Fact::new("host", 3, &c, crate::coords::SRC_EVTX)
+                    }));
                 }
                 Err(e) => p.error = Some(format!("evtx unreadable: {e}")),
             }
@@ -267,6 +272,9 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                 p.dsreg = Some(dsreg::parse(&text));
                 p.note = "dsregcmd /status".into();
                 return;
+            }
+            if crate::coords::looks_like_msinfo(&f.path, &text) {
+                p.facts = crate::coords::from_msinfo(&text);
             }
             let src = if plain::is_msi_log(&text) {
                 "msi".to_string()

@@ -29,6 +29,14 @@ pub fn markdown(r: &Report) -> String {
     let s = &r.summary;
     let _ = writeln!(o, "# norn-trace report\n");
     let _ = writeln!(o, "**Result:** {}\n", s.verdict);
+    if !r.coords.is_empty() {
+        let line: Vec<String> = r
+            .coords
+            .iter()
+            .map(|c| format!("{}: `{}`", c.label, md_inline(&c.value)))
+            .collect();
+        let _ = writeln!(o, "{}\n", line.join(" · "));
+    }
     let _ = writeln!(
         o,
         "- Blockers: {} · Warnings: {} · Context: {} · Noise: {}",
@@ -229,6 +237,7 @@ html[data-theme=dark]{--bg:#15171b;--fg:#e6e6e3;--mut:#9aa1ad;--card:#1d2026;--l
 header{padding:18px 28px;border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 header h1{font-size:18px;margin:0}header .meta{color:var(--mut);font-size:12px}
 main{padding:20px 28px;max-width:1400px}
+.coords{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 12px;font-size:12.5px}.coords i{color:var(--mut);font-style:normal}.coords code{background:var(--code);padding:0 4px;border-radius:3px}
 h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding-bottom:4px}
 .verdict{font-size:16px;font-weight:600;padding:14px 16px;border-radius:8px;background:var(--card);border:1px solid var(--line)}
 .verdict.b{border-left:6px solid var(--blk)}.verdict.w{border-left:6px solid var(--wrn)}.verdict.o{border-left:6px solid var(--ok)}
@@ -288,6 +297,19 @@ pub fn html(r: &Report) -> String {
         s.files,
         s.duration_ms
     );
+    if !r.coords.is_empty() {
+        let _ = write!(o, "<div class=\"coords\">");
+        for c in &r.coords {
+            let _ = write!(
+                o,
+                "<span title=\"{}\"><i>{}</i> <code>{}</code></span>",
+                esc(&c.source),
+                esc(&c.label),
+                esc(&c.value)
+            );
+        }
+        let _ = write!(o, "</div>");
+    }
     let _ = write!(o, "<div class=\"verdict {cls}\">{}</div>", esc(&s.verdict));
     let _ = write!(
         o,
