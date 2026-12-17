@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2] - 2026-12-17
+
+### Changed
+- New app icon: three threads (the norns) join into a timeline. Master in
+  `docs/icon.svg` / `docs/icon-1024.png`; `tools/make_icon.py` renders the
+  app icons from it (ICO with 16 to 256 px).
+
 ## [0.3.1] - 2026-12-16
 
 ### Added
