@@ -329,8 +329,52 @@ $("summary").addEventListener("click", (e) => {
   if (c) show(c.dataset.goto);
 });
 
+// ---------- origin of a message (file in the package, channel/provider, line)
+// "IntuneManagementExtension.log:12" / "Event log: Application #4711"
+function srcLoc(src) {
+  const n = src.lines && src.lines.length ? src.lines[0] : null;
+  if (n == null) return src.label;
+  return src.unit === "line" ? `${src.label}:${n}` : `${src.label} #${n}`;
+}
+// one-line text with all numbers: "AgentExecutor.log:12, 40 (3×)"
+function srcText(src) {
+  let t = src.label;
+  if (src.lines && src.lines.length) {
+    const more = src.count > src.lines.length ? ", …" : "";
+    t += src.unit === "line" ? `:${src.lines.join(", ")}${more}` : ` (${src.unit} ${src.lines.join(", ")}${more})`;
+  }
+  return src.count > 1 ? `${t} (${src.count}×)` : t;
+}
+function srcTip(src) {
+  const t = [src.path];
+  if (src.channel) t.push(`Channel: ${src.channel}`);
+  if (src.provider) t.push(`Provider: ${src.provider}`);
+  if (src.lines && src.lines.length) t.push(`${src.unit}: ${src.lines.join(", ")}${src.count > src.lines.length ? ", …" : ""}`);
+  if (src.count > 1) t.push(`${src.count} hits · ${src.first || "?"} – ${src.last || "?"}`);
+  return t.join("\n");
+}
+function srcBadge(src, loc) {
+  const text = loc ? srcLoc(src) : (src.count > 1 ? `${src.label} ×${src.count}` : src.label);
+  return `<span class="src ${esc(src.kind)}" title="${esc(srcTip(src))}">${esc(text)}</span>`;
+}
+// header of a finding card: first sources as badges, the rest as "+N"
+function srcBadges(list, max) {
+  if (!list || !list.length) return "";
+  const shown = list.slice(0, max).map((s) => srcBadge(s, false)).join("");
+  const rest = list.slice(max);
+  return `<span class="srcs">${shown}${rest.length ? `<span class="src more" title="${esc(rest.map((s) => srcText(s) + "\n  " + s.path).join("\n"))}">+${rest.length} more</span>` : ""}</span>`;
+}
+// text block of a finding for the clipboard (values as shown, i.e. masked with Mask on)
+function findingFacts(f) {
+  const l = [`${sevLabel(f.severity)}: ${f.title}${f.subject ? " – " + f.subject : ""}`,
+    `Rule: ${f.rule_id} · ${f.count}× · ${f.first || "?"} – ${f.last || "?"}`];
+  for (const s of f.sources || []) l.push(`Source: ${srcText(s)} · ${s.path}`);
+  for (const c of f.codes) l.push(`Code: ${c.hex} ${c.name} – ${c.text}`);
+  return l.join("\n");
+}
+
 function evidenceHtml(list) {
-  return list.map((e) => `<div class="ev" data-event="${e.event}"><span class="loc">${esc(e.time || "")} ${esc(e.file.split("/").pop())}:${e.line}</span>\n${withCodes(e.text)}</div>`).join("");
+  return list.map((e) => `<div class="ev" data-event="${e.event}"><span class="loc">${esc(e.time || "")}</span> ${e.source ? srcBadge(e.source, true) : `<span class="loc">${esc(e.file.split("/").pop())}:${e.line}</span>`}\n${withCodes(e.text)}</div>`).join("");
 }
 function refsHtml(refs) {
   return refs.map((r) => `<a class="ref" data-url="${esc(r)}">${esc(r)}</a>`).join("<br>");
@@ -349,17 +393,18 @@ const GROUPS = [
 
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}`;
-  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span>`;
+  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${srcBadges(f.sources, 3)}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, rule, period, sources, codes) as shown">⧉</button>`;
   const details = `<dl>
       ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
       <dt>Rule</dt><dd>${esc(f.rule_id)}</dd>
       <dt>Period</dt><dd>${esc(f.first || "?")} – ${esc(f.last || "?")}</dd>
+      ${f.sources && f.sources.length ? `<dt>${f.sources.length === 1 ? "Source" : "Sources"}</dt><dd>${f.sources.map((x) => `<div>${srcBadge(x, false)} <span class="muted">${esc(srcText(x))}</span><div class="path">${esc(x.path)}</div></div>`).join("")}</dd>` : ""}
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
-      ${f.refs.length ? `<dt>Sources</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
+      ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
   const body = `<dl><dt>Cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd></dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
-    ${fold("fd:" + id, false, `Details <span class="muted">rule, period${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
+    ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
   return fold("f:" + id, f.severity === "blocker", head, body, `card ${f.severity}" data-fi="${i}`);
 }
 
@@ -376,7 +421,7 @@ function renderFindings() {
   const warns = bySev("warning");
   out.push(group(gWarn, warns.length, warns.map(([f, i]) => findingCard(f, i)).join("")));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
-    report.clusters.map((c, k) => fold(`c:${c.source}:${k}`, false, `<b>${c.count}×</b> <span class="muted">${esc(c.source)}</span> ${withCodes(c.pattern)}`,
+    report.clusters.map((c, k) => fold(`c:${c.source}:${k}`, false, `<b>${c.count}×</b> ${c.example && c.example.source ? srcBadge(c.example.source, false) : `<span class="muted">${esc(c.source)}</span>`} ${withCodes(c.pattern)}`,
       `<div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}`, "card")).join("")));
   out.push(group({ sev: "warning", key: "grp:gaps", title: "Gaps", note: "missing or undecoded sources: details in Sources & gaps", open: false, badge: "" }, report.gaps.length,
     report.gaps.map((g) => `<div class="line"><b>${esc(g.what)}</b> <span class="muted">${esc(g.why)}</span></div>`).join("")));
@@ -386,7 +431,18 @@ function renderFindings() {
   out.push(group(gNoise, noise.length, noise.map(([f, i]) => findingCard(f, i)).join("")));
   $("finding-list").innerHTML = out.join("") || '<p class="muted">No findings.</p>';
 }
-$("finding-list").addEventListener("click", (e) => {
+$("finding-list").addEventListener("click", async (e) => {
+  const cp = e.target.closest("[data-fcopy]");
+  if (cp) {
+    // the button sits in the card summary: do not fold the card
+    e.preventDefault();
+    e.stopPropagation();
+    const f = report.findings[Number(cp.dataset.fcopy)];
+    const ok = f ? await copyText(findingFacts(f)) : false;
+    cp.textContent = ok ? "✓" : "✗";
+    setTimeout(() => { cp.textContent = "⧉"; }, 1200);
+    return;
+  }
   const fl = e.target.closest("[data-flow]");
   if (fl) openFlow(Number(fl.dataset.flow));
 });
@@ -574,7 +630,7 @@ $("log-rows").addEventListener("click", (e) => {
 async function showDetail(idx) {
   try {
     const d = await invoke("event_detail", { idx });
-    $("log-detail").innerHTML = `<b>${esc(d.time || "")}</b> · ${esc(d.source)} · ${esc(d.file)}:${d.line}${d.subject ? " · " + esc(d.subject) : ""}\n${withCodes(d.text)}${d.codes.length ? "\n\n" + d.codes.map((c) => `${c.hex} ${c.name}: ${c.text}`).map(esc).join("\n") : ""}`;
+    $("log-detail").innerHTML = `<b>${esc(d.time || "")}</b> · ${d.origin ? srcBadge(d.origin, true) : esc(d.source)} · <span class="muted">${esc(d.file)}</span>${d.subject ? " · " + esc(d.subject) : ""}\n${withCodes(d.text)}${d.codes.length ? "\n\n" + d.codes.map((c) => `${c.hex} ${c.name}: ${c.text}`).map(esc).join("\n") : ""}`;
   } catch (e) { $("log-detail").textContent = String(e); }
 }
 // keyboard: up/down moves the selection
@@ -820,7 +876,7 @@ function renderRowDetail(d) {
   const fs = d.findings.map((f) => `<div class="card ${f.severity}"><h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}</h3>
     <dl><dt>Rule</dt><dd>${esc(f.rule_id)}${f.finding != null ? ` · <a class="ref-finding ref" data-finding="${f.finding}">go to finding</a>` : ""}</dd>
     <dt>Cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd>
-    ${f.refs.length ? `<dt>Sources</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
+    ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
   $("ex-detail").innerHTML = `<div class="muted">Row ${d.line}${d.event != null ? ` · <a class="ref" data-log="${d.event}">in the Logs view</a>` : ""}</div>
     <pre>${withCodes(d.text)}</pre>
     ${fs || '<p class="muted">No finding on this row.</p>'}

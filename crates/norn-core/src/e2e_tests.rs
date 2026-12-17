@@ -475,3 +475,204 @@ fn eventlog_collect_without_evtx_is_empty() {
     drop(a);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Snapshot of the source fields of the JSON report (gen-sample package,
+/// masked). `NORN_UPDATE_SNAPSHOTS=1 cargo test` rewrites the file.
+const SOURCES_SNAPSHOT: &str = "src/snapshots/report_sources_masked.json";
+
+fn sources_view(r: &crate::report::Report) -> serde_json::Value {
+    let findings: Vec<serde_json::Value> = r
+        .findings
+        .iter()
+        .filter(|f| f.subject.is_none())
+        .map(|f| {
+            serde_json::json!({
+                "rule_id": f.rule_id,
+                "count": f.count,
+                "sources": f.sources,
+                "evidence": f.evidence.iter().map(|e| &e.source).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    // clusters with the same count come in no fixed order: sort for the snapshot
+    let mut clusters: Vec<&crate::report::ClusterOut> = r.clusters.iter().collect();
+    clusters.sort_by(|x, y| {
+        (&x.example.source.path, &x.pattern).cmp(&(&y.example.source.path, &y.pattern))
+    });
+    let clusters: Vec<serde_json::Value> = clusters
+        .iter()
+        .map(|c| serde_json::json!({ "pattern": c.pattern, "source": c.example.source }))
+        .collect();
+    serde_json::json!({ "findings": findings, "clusters": clusters })
+}
+
+/// Every finding names its sources (file, line, time), grouped per file;
+/// with Mask on the folders are masked and the file names stay readable.
+#[test]
+fn findings_name_their_sources_masked_and_unmasked() {
+    use crate::sample;
+    let dir = tmp("sources");
+    // like a real package name: "DiagLogs-<host>-<date>.zip"
+    let zip = dir.join(format!("DiagLogs-{}-20261217.zip", sample::SAMPLE_HOST));
+    sample::generate(&zip, 2).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![zip],
+        ..Default::default()
+    })
+    .unwrap();
+
+    // unmasked: the real paths, grouped per file
+    let r = crate::report::build(&a, false);
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "WIN32-EXIT-1603" && f.subject.is_none())
+        .expect("1603 without subject");
+    let names: Vec<&str> = f.sources.iter().map(|s| s.name.as_str()).collect();
+    assert!(
+        names.contains(&"IntuneManagementExtension.log"),
+        "{names:?}"
+    );
+    assert!(names.contains(&"AgentExecutor.log"), "{names:?}");
+    assert!(names.contains(&"MSI4f2a1.LOG"), "{names:?}");
+    assert_eq!(
+        f.sources.iter().map(|s| s.count).sum::<usize>(),
+        f.sources
+            .iter()
+            .map(|s| s.count)
+            .sum::<usize>()
+            .max(f.evidence.len())
+    );
+    let agent = f
+        .sources
+        .iter()
+        .find(|s| s.name == "AgentExecutor.log")
+        .unwrap();
+    assert_eq!(
+        agent.path,
+        format!(
+            "DiagLogs-{}-20261217.zip/(71) FoldersFiles Enrollments_{}/AgentExecutor.log",
+            sample::SAMPLE_HOST,
+            sample::SAMPLE_TENANT_ID
+        )
+    );
+    assert_eq!((agent.kind.as_str(), agent.unit.as_str()), ("log", "line"));
+    assert_eq!(agent.lines, vec![1]);
+    for e in &f.evidence {
+        assert_eq!(e.source.lines, vec![e.line]);
+        assert_eq!(e.source.path, e.file);
+    }
+    let json = crate::report::to_json(&r);
+    assert!(json.contains("\"sources\": ["));
+    assert!(json.contains("\"source\": {"));
+
+    // masked: no host, user or tenant in any path or source field
+    let r = crate::report::build(&a, true);
+    let json = crate::report::to_json(&r);
+    for leak in [
+        sample::SAMPLE_HOST,
+        sample::SAMPLE_TENANT_ID,
+        sample::SAMPLE_USER,
+        sample::SAMPLE_UPN,
+    ] {
+        assert!(!json.contains(leak), "{leak} in the masked report");
+    }
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "WIN32-EXIT-1603" && f.subject.is_none())
+        .unwrap();
+    let msi = f.sources.iter().find(|s| s.name == "MSI4f2a1.LOG").unwrap();
+    assert!(
+        msi.path.starts_with("DiagLogs-<host-")
+            && msi.path.ends_with(
+                "-20261217.zip/(66) FoldersFiles Users_<user-1>_AppData_Local_Temp/MSI4f2a1.LOG"
+            ),
+        "{}",
+        msi.path
+    );
+    assert_eq!(msi.label, "MSI4f2a1.LOG");
+    // the markdown report names the sources too
+    let md = crate::render::markdown(&r);
+    assert!(md.contains("**Sources:** "), "{md}");
+    assert!(md.contains("[AgentExecutor.log:1]"));
+    let html = crate::render::html(&r);
+    assert!(html.contains("<span class=\"src log\" title=\"DiagLogs-&lt;host-"));
+
+    // snapshot of the source fields
+    let view = serde_json::to_string_pretty(&sources_view(&r)).unwrap() + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SOURCES_SNAPSHOT);
+    if std::env::var_os("NORN_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &view).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        want == view,
+        "snapshot {SOURCES_SNAPSHOT} differs (NORN_UPDATE_SNAPSHOTS=1 to rewrite):\n{view}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Event log and ETL events: channel and provider in the source label.
+#[test]
+fn origin_names_channel_and_provider() {
+    let dir = tmp("origin");
+    let zip = zip_with(&[(
+        "(82) FoldersFiles windir_logs_WindowsUpdate/WindowsUpdate.20260101.000000.001.1.etl",
+        synthetic_etl(),
+    )]);
+    let input = dir.join("diag.zip");
+    std::fs::write(&input, zip).unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "ETL-WU-SCAN-FAILED")
+        .unwrap();
+    let s = &f.sources[0];
+    assert_eq!((s.kind.as_str(), s.unit.as_str()), ("etl", "event"));
+    assert_eq!(s.name, "WindowsUpdate.20260101.000000.001.1.etl");
+    let provider = s.provider.as_deref().expect("ETW provider");
+    assert_eq!(s.label, format!("{} · {provider}", s.name));
+    assert!(s.channel.is_none());
+
+    // an evtx event (no synthetic evtx writer: the event is rewritten in place)
+    let i = f.evidence[0].event;
+    {
+        let e = &mut a.events[i];
+        e.file = "diag.zip/(12) Events Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider%4Admin.evtx".into();
+        e.source =
+            "evtx:Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin".into();
+        e.channel =
+            "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin".into();
+        e.component = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider".into();
+        e.line = 4711;
+    }
+    let o = crate::report::origin(&a, i, true);
+    assert_eq!(o.kind, "evtx");
+    assert_eq!(o.unit, "record");
+    assert_eq!(
+        o.label,
+        "Event log: Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin"
+    );
+    assert_eq!(
+        o.provider.as_deref(),
+        Some("Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider")
+    );
+    assert_eq!(o.lines, vec![4711]);
+    assert_eq!(
+        crate::render::evidence_loc(&o),
+        "Event log: Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin #4711"
+    );
+    assert_eq!(
+        crate::report::origin_text(&o),
+        "Event log: Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin (record 4711)"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

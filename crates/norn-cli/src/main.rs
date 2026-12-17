@@ -338,6 +338,10 @@ fn run_analyze(
                     .unwrap_or_default(),
                 f.count
             );
+            let src: Vec<String> = f.sources.iter().map(report::origin_text).collect();
+            if !src.is_empty() {
+                println!("      source: {}", src.join("; "));
+            }
         }
         if !mask {
             println!("WARNING: the report is NOT masked.");
@@ -419,7 +423,7 @@ fn events(
                 "provider": r.provider,
                 "channel": r.channel,
                 "event_id": r.event_id,
-                "file": m(&r.file),
+                "file": if mask { a.masker.mask_path(&r.file) } else { r.file.clone() },
                 "record": r.record,
                 "message": m(&r.message),
             });

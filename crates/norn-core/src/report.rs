@@ -2,11 +2,15 @@
 
 use crate::analyze::Analysis;
 use crate::codes;
-use crate::model::{CodeInfo, Evidence, Finding, Flow, Gap, Level, Severity, SourceInfo};
+use crate::model::{
+    CodeInfo, Event, Evidence, Finding, Flow, Gap, Level, Severity, SourceInfo, SourceRef,
+};
 use serde::Serialize;
 
 pub const MAX_EVIDENCE: usize = 6;
 pub const MAX_TIMELINE: usize = 4000;
+/// Line numbers kept per source of a finding.
+pub const MAX_SOURCE_LINES: usize = 5;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
@@ -83,15 +87,150 @@ pub fn fmt_time(a: &Analysis, idx: usize) -> Option<String> {
     Some(format!("{} {}", local.format("%Y-%m-%d %H:%M:%S"), tz))
 }
 
-pub fn evidence(a: &Analysis, idx: usize, mask: &dyn Fn(&str) -> String) -> Evidence {
+/// File name of a bundle path (last component, '/' or '\\').
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn source_kind(e: &Event) -> &'static str {
+    let lower = e.file.to_ascii_lowercase();
+    if lower.ends_with(".evtx") || e.source.starts_with("evtx:") {
+        "evtx"
+    } else if lower.ends_with(".etl") || e.source.starts_with("etl:") {
+        "etl"
+    } else if lower.ends_with(".reg") || e.source == "registry" {
+        "registry"
+    } else if lower.ends_with(".xml") {
+        "xml"
+    } else {
+        "log"
+    }
+}
+
+/// Origin of one event: file in the package, channel/provider, line.
+/// `masked`: mask the path (folders) and the other texts like the report.
+pub fn origin(a: &Analysis, idx: usize, masked: bool) -> SourceRef {
+    let e = &a.events[idx];
+    let m = |s: &str| {
+        if masked {
+            a.masker.mask(s)
+        } else {
+            s.to_string()
+        }
+    };
+    let kind = source_kind(e);
+    let name = m(file_name(&e.file));
+    let path = if masked {
+        a.masker.mask_path(&e.file)
+    } else {
+        e.file.clone()
+    };
+    let channel = (kind == "evtx" && !e.channel.is_empty()).then(|| m(&e.channel));
+    let provider =
+        (matches!(kind, "evtx" | "etl") && !e.component.is_empty() && e.component != "ETW")
+            .then(|| m(&e.component));
+    let label = match (kind, &channel, &provider) {
+        ("evtx", Some(c), _) => format!("Event log: {c}"),
+        ("evtx", None, _) => format!("Event log: {name}"),
+        ("etl", _, Some(p)) => format!("{name} · {p}"),
+        _ => name.clone(),
+    };
+    let unit = match kind {
+        "evtx" => "record",
+        "etl" => "event",
+        _ => "line",
+    };
+    let time = fmt_time(a, idx);
+    SourceRef {
+        label,
+        name,
+        path,
+        kind: kind.into(),
+        channel,
+        provider,
+        unit: unit.into(),
+        lines: if e.line > 0 { vec![e.line] } else { Vec::new() },
+        count: 1,
+        first: time.clone(),
+        last: time,
+    }
+}
+
+/// Origins of a set of events, grouped by file and channel/provider; most
+/// hits first, then by path. `idx` must be sorted (event order = time order).
+pub fn origins(a: &Analysis, idx: &[usize], masked: bool) -> Vec<SourceRef> {
+    let mut out: Vec<SourceRef> = Vec::new();
+    // key: raw file + channel + provider (masking may merge distinct paths)
+    let mut keys: Vec<(&str, &str, &str)> = Vec::new();
+    for &i in idx {
+        let Some(e) = a.events.get(i) else { continue };
+        let key = (e.file.as_str(), e.channel.as_str(), e.component.as_str());
+        let kind = source_kind(e);
+        let key = if matches!(kind, "evtx" | "etl") {
+            key
+        } else {
+            (key.0, "", "")
+        };
+        match keys.iter().position(|k| *k == key) {
+            Some(p) => {
+                let g = &mut out[p];
+                g.count += 1;
+                if e.line > 0 && g.lines.len() < MAX_SOURCE_LINES && !g.lines.contains(&e.line) {
+                    g.lines.push(e.line);
+                }
+                let t = fmt_time(a, i);
+                if t.is_some() {
+                    if g.first.is_none() {
+                        g.first = t.clone();
+                    }
+                    g.last = t;
+                }
+            }
+            None => {
+                keys.push(key);
+                out.push(origin(a, i, masked));
+            }
+        }
+    }
+    for g in out.iter_mut() {
+        g.lines.sort_unstable();
+    }
+    out.sort_by(|x, y| y.count.cmp(&x.count).then_with(|| x.path.cmp(&y.path)));
+    out
+}
+
+/// One-line text of an origin for reports and the console:
+/// "IntuneManagementExtension.log:12, 40 (3×)".
+pub fn origin_text(s: &SourceRef) -> String {
+    let mut o = s.label.clone();
+    if !s.lines.is_empty() {
+        let lines: Vec<String> = s.lines.iter().map(|l| l.to_string()).collect();
+        let more = if s.count > s.lines.len() { ", …" } else { "" };
+        match s.unit.as_str() {
+            "line" => o.push_str(&format!(":{}{more}", lines.join(", "))),
+            u => o.push_str(&format!(" ({u} {}{more})", lines.join(", "))),
+        }
+    }
+    if s.count > 1 {
+        o.push_str(&format!(" ({}×)", s.count));
+    }
+    o
+}
+
+pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
     let e = &a.events[idx];
     let text: String = e.message.chars().take(1200).collect();
     Evidence {
         event: idx,
-        file: mask(&e.file),
+        file: if masked {
+            a.masker.mask_path(&e.file)
+        } else {
+            e.file.clone()
+        },
         line: e.line,
         time: fmt_time(a, idx),
-        text: mask(&text),
+        source: origin(a, idx, masked),
+        text: if masked { a.masker.mask(&text) } else { text },
     }
 }
 
@@ -99,6 +238,13 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     let m = |s: &str| {
         if masked {
             a.masker.mask(s)
+        } else {
+            s.to_string()
+        }
+    };
+    let mp = |s: &str| {
+        if masked {
+            a.masker.mask_path(s)
         } else {
             s.to_string()
         }
@@ -145,7 +291,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             first: ev_idx.first().and_then(|i| fmt_time(a, *i)),
             last: ev_idx.last().and_then(|i| fmt_time(a, *i)),
             codes: code_info,
-            evidence: pick.iter().map(|i| evidence(a, *i, &m)).collect(),
+            sources: origins(a, &ev_idx, masked),
+            evidence: pick.iter().map(|i| evidence(a, *i, masked)).collect(),
         });
     }
 
@@ -181,7 +328,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .iter()
                 .flat_map(|x| db.explain(*x).into_iter().take(1))
                 .collect(),
-            example: evidence(a, c.first, &m),
+            example: evidence(a, c.first, masked),
         })
         .collect();
 
@@ -330,7 +477,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         generated_utc: chrono::Utc::now()
             .format("%Y-%m-%d %H:%M:%S UTC")
             .to_string(),
-        inputs: a.inputs.iter().map(|s| m(s)).collect(),
+        inputs: a.inputs.iter().map(|s| mp(s)).collect(),
         masked,
         masking: if masked { a.masker.stats() } else { Vec::new() },
         coords: a
@@ -363,7 +510,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .sources
             .iter()
             .map(|s| SourceInfo {
-                file: m(&s.file),
+                file: mp(&s.file),
                 kind: s.kind.clone(),
                 events: s.events,
                 note: s.note.clone(),
@@ -373,7 +520,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         archives: a
             .archives
             .iter()
-            .map(|(p, k, n)| (m(p), k.clone(), *n))
+            .map(|(p, k, n)| (mp(p), k.clone(), *n))
             .collect(),
         timeline: rows,
         timeline_truncated: truncated,

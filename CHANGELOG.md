@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.5.2] - 2026-12-17
+
+### Added
+- **Source of every message** (issue #2): findings, evidence lines and
+  repeated errors name where they come from, so it is clear at a glance
+  whether a message belongs to the problem at hand or opens a side issue.
+  - Core: new `SourceRef` (`label`, `name`, `path`, `kind`, `channel`,
+    `provider`, `unit`, `lines`, `count`, `first`, `last`). `Finding.sources`
+    groups all hits of a finding by file (evtx: also channel and provider;
+    ETL: also provider), most hits first; `Evidence.source` describes one
+    line. Events keep the evtx channel (`Event.channel`).
+  - Window: badges next to the finding title (first three, "+N more"),
+    a "Source(s)" entry with full paths under Details, badges on evidence
+    lines, repeated errors and in the Logs detail; tooltips with the full
+    path in the ZIP, line/record/event numbers and period. New copy button
+    per finding (title, rule, period, sources, codes; values as shown). The
+    rule links under Details are now called "References".
+  - HTML report: source badges with tooltip; Markdown: `Source(s):` line per
+    finding and `[file:line]` before evidence lines; JSON: `sources` and
+    `source`; CLI console summary: `source:` line per blocker.
+  - `gen-sample` adds an MSI log in a user's temp folder and an
+    AgentExecutor log in a folder named after the tenant ID, both with the
+    exit code 1603 of the IME log (one finding, three sources).
+- Tests: end-to-end test over the gen-sample package (sources unmasked and
+  masked, Markdown and HTML), snapshot of the source fields of the masked
+  JSON report (`crates/norn-core/src/snapshots/report_sources_masked.json`,
+  `NORN_UPDATE_SNAPSHOTS=1` rewrites it), evtx/ETL labels, path masking.
+
+### Changed
+- Masking of file paths (`Masker::mask_path`, used for sources, evidence,
+  inputs, archives, the Logs and Event Logs views and `events --json`):
+  besides the normal masking every GUID in a folder name, the user of a
+  profile folder (`C:\Users\<name>`, `C:/Users/<name>`, `Users/<name>`,
+  `/home/<name>`, the `Users_<name>_…` folders of MDM packages) is masked;
+  the file name stays readable.
+- Masking in general: UNC paths (`\\server\share`) get `<host-n>` and
+  `<share-n>`; `C:/Users/<name>` with forward slashes is masked like
+  `C:\Users\<name>`.
+
 ## [0.5.1] - 2026-12-17
 
 ### Changed

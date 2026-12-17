@@ -1,0 +1,168 @@
+{
+  "findings": [
+    {
+      "rule_id": "WIN32-EXIT-1603",
+      "count": 5,
+      "sources": [
+        {
+          "label": "IntuneManagementExtension.log",
+          "name": "IntuneManagementExtension.log",
+          "path": "DiagLogs-<host-2>-20261217.zip/(64) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/IntuneManagementExtension.log",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            18,
+            152,
+            598
+          ],
+          "count": 3,
+          "first": "2026-12-01 00:00:18 UTC+00:00",
+          "last": "2026-12-01 00:09:30 UTC+00:00"
+        },
+        {
+          "label": "MSI4f2a1.LOG",
+          "name": "MSI4f2a1.LOG",
+          "path": "DiagLogs-<host-2>-20261217.zip/(66) FoldersFiles Users_<user-1>_AppData_Local_Temp/MSI4f2a1.LOG",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            3
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:05:01 ?",
+          "last": "2026-12-01 00:05:01 ?"
+        },
+        {
+          "label": "AgentExecutor.log",
+          "name": "AgentExecutor.log",
+          "path": "DiagLogs-<host-2>-20261217.zip/(71) FoldersFiles Enrollments_<id-1>/AgentExecutor.log",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            1
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:06:00 UTC+00:00",
+          "last": "2026-12-01 00:06:00 UTC+00:00"
+        }
+      ],
+      "evidence": [
+        {
+          "label": "IntuneManagementExtension.log",
+          "name": "IntuneManagementExtension.log",
+          "path": "DiagLogs-<host-2>-20261217.zip/(64) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/IntuneManagementExtension.log",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            18
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:00:18 UTC+00:00",
+          "last": "2026-12-01 00:00:18 UTC+00:00"
+        },
+        {
+          "label": "IntuneManagementExtension.log",
+          "name": "IntuneManagementExtension.log",
+          "path": "DiagLogs-<host-2>-20261217.zip/(64) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/IntuneManagementExtension.log",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            152
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:02:20 UTC+00:00",
+          "last": "2026-12-01 00:02:20 UTC+00:00"
+        },
+        {
+          "label": "MSI4f2a1.LOG",
+          "name": "MSI4f2a1.LOG",
+          "path": "DiagLogs-<host-2>-20261217.zip/(66) FoldersFiles Users_<user-1>_AppData_Local_Temp/MSI4f2a1.LOG",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            3
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:05:01 ?",
+          "last": "2026-12-01 00:05:01 ?"
+        },
+        {
+          "label": "AgentExecutor.log",
+          "name": "AgentExecutor.log",
+          "path": "DiagLogs-<host-2>-20261217.zip/(71) FoldersFiles Enrollments_<id-1>/AgentExecutor.log",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            1
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:06:00 UTC+00:00",
+          "last": "2026-12-01 00:06:00 UTC+00:00"
+        },
+        {
+          "label": "IntuneManagementExtension.log",
+          "name": "IntuneManagementExtension.log",
+          "path": "DiagLogs-<host-2>-20261217.zip/(64) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/IntuneManagementExtension.log",
+          "kind": "log",
+          "unit": "line",
+          "lines": [
+            598
+          ],
+          "count": 1,
+          "first": "2026-12-01 00:09:30 UTC+00:00",
+          "last": "2026-12-01 00:09:30 UTC+00:00"
+        }
+      ]
+    }
+  ],
+  "clusters": [
+    {
+      "pattern": "[Win#App] lpExitCode #",
+      "source": {
+        "label": "IntuneManagementExtension.log",
+        "name": "IntuneManagementExtension.log",
+        "path": "DiagLogs-<host-2>-20261217.zip/(64) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/IntuneManagementExtension.log",
+        "kind": "log",
+        "unit": "line",
+        "lines": [
+          18
+        ],
+        "count": 1,
+        "first": "2026-12-01 00:00:18 UTC+00:00",
+        "last": "2026-12-01 00:00:18 UTC+00:00"
+      }
+    },
+    {
+      "pattern": "MSI (s) (A#:BC) [#:#:#:#]: Product: <tenant-1> Tool -- Installation failed.",
+      "source": {
+        "label": "MSI4f2a1.LOG",
+        "name": "MSI4f2a1.LOG",
+        "path": "DiagLogs-<host-2>-20261217.zip/(66) FoldersFiles Users_<user-1>_AppData_Local_Temp/MSI4f2a1.LOG",
+        "kind": "log",
+        "unit": "line",
+        "lines": [
+          2
+        ],
+        "count": 1,
+        "first": "2026-12-01 00:05:01 ?",
+        "last": "2026-12-01 00:05:01 ?"
+      }
+    },
+    {
+      "pattern": "[Win#App] lpExitCode #",
+      "source": {
+        "label": "AgentExecutor.log",
+        "name": "AgentExecutor.log",
+        "path": "DiagLogs-<host-2>-20261217.zip/(71) FoldersFiles Enrollments_<id-1>/AgentExecutor.log",
+        "kind": "log",
+        "unit": "line",
+        "lines": [
+          1
+        ],
+        "count": 1,
+        "first": "2026-12-01 00:06:00 UTC+00:00",
+        "last": "2026-12-01 00:06:00 UTC+00:00"
+      }
+    }
+  ]
+}

@@ -107,6 +107,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         ev.offset_min = Some(0);
         ev.tz = TzBasis::Explicit;
         ev.component = provider;
+        ev.channel = channel;
         ev.thread = event_id.to_string();
         ev.level = match level_num {
             1 | 2 => Level::Error,

@@ -217,3 +217,13 @@ details.sub > :not(summary) { margin-left: 14px; }
 .line[data-flow]:hover { background: var(--sel); }
 .line .outcome { color: var(--blocker); font-weight: 600; }
 .flow > summary { align-items: baseline; }
+/* origin of a message: file in the package, event log channel, ETW provider */
+.srcs { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; margin-left: 4px; }
+.src { display: inline-block; max-width: 34em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font: 11.5px/1.5 var(--mono); padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: help; }
+.src.evtx { border-color: var(--context); }
+.src.etl { border-color: var(--warning); }
+.src.more { color: var(--muted); }
+.ev .src { margin-right: 4px; }
+dd .path { font: 11px/1.4 var(--mono); color: var(--muted); word-break: break-all; margin: 1px 0 4px; }
+.fcopy { border-color: transparent; background: transparent; color: var(--muted); padding: 0 5px; margin-left: 4px; }
+.fcopy:hover { color: var(--fg); }

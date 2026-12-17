@@ -19,6 +19,31 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
   dekodierte Zeilen, Befunde hervorgehoben, Sprungleiste, Suche) und ein
   Detailbereich mit Regel- und Code-Erklärung.
   Export nach HTML / Markdown / JSON.
+- **Neu in 0.5.2: Herkunft jeder Meldung.** Jeder Befund zeigt neben dem
+  Titel als kleines Badge, woher er stammt: die Datei im Paket
+  (`IntuneManagementExtension.log`, `AgentExecutor.log`, ein MSI-Log), bei
+  Event-Logs den Kanal (`Event log: Application`,
+  `Event log: Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin`),
+  bei ETL-Traces die Datei mit dem ETW-Provider. Der Tooltip zeigt den vollen
+  Pfad im ZIP, die Zeile (Textlogs), den Record (evtx) bzw. die
+  Ereignisnummer (ETL) und den Zeitraum. Treffer derselben Regel aus mehreren
+  Dateien werden pro Datei aufgezählt (meiste Treffer zuerst, «+N more» im
+  Kopf, alle unter Details). Belegzeilen, wiederholte Fehler und die
+  Logs-Ansicht tragen dasselbe Badge; der Kopier-Knopf (⧉) eines Befunds
+  kopiert Titel, Regel, Zeitraum, Quellen und Codes als Textblock.
+  - Berichte: Zeile `Source(s):` pro Befund im Markdown, Badges mit Tooltip
+    im HTML, `[Datei:Zeile]` vor jeder Belegzeile.
+  - JSON: jeder Befund hat `sources` (Liste), jede Belegzeile ein Objekt
+    `source`: `label`, `name` (Dateiname), `path` (Pfad im Paket), `kind`
+    (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` und `provider` (nur
+    evtx/ETL), `unit` (`line`, `record`, `event`), `lines`, `count`,
+    `first`, `last`.
+  - CLI: in der Konsolen-Zusammenfassung folgt jedem Blocker
+    `source: IntuneManagementExtension.log:18, 152, 598 (3×); …`.
+  - Die Maskierung greift auch für die Quellpfade: Ordner werden maskiert
+    (Benutzerprofil inkl. der `Users_<name>_…`-Ordner von MDM-Paketen,
+    `\\server\share`, jede GUID, bekannte Host- und Tenant-Namen), der
+    Dateiname bleibt lesbar.
 - **Neu in 0.5.0:** ein aufgeräumteres Fenster.
   - **Koordinaten-Leiste** oben: Hostname, OS und Build, Benutzer (UPN),
     Tenant, Entra- und Intune-Geräte-ID, Zeitraum (UTC) und Paketname, jeder

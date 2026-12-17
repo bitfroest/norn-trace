@@ -318,7 +318,11 @@ fn evlog_query(
                 channel: r.channel.clone(),
                 event_id: r.event_id,
                 file_id: r.file_id,
-                file: mask(&r.file),
+                file: if s.masked {
+                    a.masker.mask_path(&r.file)
+                } else {
+                    r.file.clone()
+                },
                 record: r.record,
                 text: mask(&cut(&r.message, ROW_TEXT)),
             }
@@ -490,7 +494,11 @@ fn log_query(state: State<'_, AppState>, q: Query) -> Result<Page, String> {
             component: e.component.clone(),
             thread: e.thread.clone(),
             level: level_str(e.level),
-            file: mask(&e.file),
+            file: if s.masked {
+                a.masker.mask_path(&e.file)
+            } else {
+                e.file.clone()
+            },
             line: e.line,
             text: mask(&cut(&e.message, ROW_TEXT)),
         })
@@ -545,6 +553,8 @@ struct Detail {
     source: String,
     file: String,
     line: usize,
+    /// File, channel/provider and line, masked like the rest.
+    origin: norn_core::model::SourceRef,
     component: String,
     thread: String,
     level: &'static str,
@@ -573,8 +583,13 @@ fn event_detail(state: State<'_, AppState>, idx: usize) -> Result<Detail, String
         idx,
         time: report::fmt_time(a, idx),
         source: e.source.clone(),
-        file: mask(&e.file),
+        file: if s.masked {
+            a.masker.mask_path(&e.file)
+        } else {
+            e.file.clone()
+        },
         line: e.line,
+        origin: report::origin(a, idx, s.masked),
         component: e.component.clone(),
         thread: e.thread.clone(),
         level: level_str(e.level),

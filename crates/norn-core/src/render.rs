@@ -1,6 +1,6 @@
 //! Markdown and self-contained HTML output.
 
-use crate::model::{Finding, Severity};
+use crate::model::{Finding, Severity, SourceRef};
 use crate::report::Report;
 use std::fmt::Write;
 
@@ -130,7 +130,7 @@ pub fn markdown(r: &Report) -> String {
                 "- {}× `{}` ({})",
                 c.count,
                 md_inline(&c.pattern).replace('`', "'"),
-                c.source
+                md_inline(&c.example.source.label)
             );
         }
         let _ = writeln!(o);
@@ -175,6 +175,25 @@ fn md_finding(o: &mut String, f: &Finding) {
         f.first.as_deref().unwrap_or("?"),
         f.last.as_deref().unwrap_or("?")
     );
+    if !f.sources.is_empty() {
+        let list: Vec<String> = f
+            .sources
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} (`{}`)",
+                    md_inline(&crate::report::origin_text(s)),
+                    md_inline(&s.path).replace('`', "'")
+                )
+            })
+            .collect();
+        let _ = writeln!(
+            o,
+            "- **{}:** {}",
+            if list.len() == 1 { "Source" } else { "Sources" },
+            list.join("; ")
+        );
+    }
     for c in &f.codes {
         let _ = writeln!(
             o,
@@ -201,10 +220,9 @@ fn md_finding(o: &mut String, f: &Finding) {
                 .collect();
             let _ = writeln!(
                 o,
-                "{} {}:{} {}",
+                "{} [{}] {}",
                 e.time.as_deref().unwrap_or(""),
-                short_path(&e.file),
-                e.line,
+                evidence_loc(&e.source),
                 first
             );
         }
@@ -216,8 +234,45 @@ fn md_finding(o: &mut String, f: &Finding) {
     let _ = writeln!(o);
 }
 
-fn short_path(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_string()
+/// Location of one evidence line: "IntuneManagementExtension.log:12",
+/// "Event log: Application #4711", "trace.etl · Provider #170".
+pub fn evidence_loc(s: &SourceRef) -> String {
+    match (s.unit.as_str(), s.lines.first()) {
+        (_, None) => s.label.clone(),
+        ("line", Some(l)) => format!("{}:{l}", s.label),
+        (_, Some(l)) => format!("{} #{l}", s.label),
+    }
+}
+
+/// Source badge for HTML: short label, full path and numbers in the tooltip.
+fn html_badge(s: &SourceRef, loc: bool) -> String {
+    let mut tip = s.path.clone();
+    if let Some(c) = &s.channel {
+        tip.push_str(&format!("\nChannel: {c}"));
+    }
+    if let Some(p) = &s.provider {
+        tip.push_str(&format!("\nProvider: {p}"));
+    }
+    if !s.lines.is_empty() {
+        let l: Vec<String> = s.lines.iter().map(|x| x.to_string()).collect();
+        tip.push_str(&format!("\n{}: {}", s.unit, l.join(", ")));
+    }
+    if s.count > 1 {
+        tip.push_str(&format!("\n{} hits", s.count));
+    }
+    let text = if loc {
+        evidence_loc(s)
+    } else if s.count > 1 {
+        format!("{} ×{}", s.label, s.count)
+    } else {
+        s.label.clone()
+    };
+    format!(
+        "<span class=\"src {}\" title=\"{}\">{}</span>",
+        esc(&s.kind),
+        esc(&tip),
+        esc(&text)
+    )
 }
 
 pub fn flow_failed(o: &str) -> bool {
@@ -254,6 +309,8 @@ td.mono,span.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 .filters{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}.filters input[type=search]{padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);min-width:260px}
 details>summary{cursor:pointer;color:var(--ctx)}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}
 a{color:var(--ctx)}.code{font-family:ui-monospace,Consolas,monospace}
+.srcs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 4px}.src{display:inline-block;max-width:46em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font:11.5px/1.5 ui-monospace,Consolas,monospace;padding:0 6px;border-radius:4px;border:1px solid var(--line);background:var(--code);color:var(--fg);cursor:help}
+.src.evtx{border-color:var(--ctx)}.src.etl{border-color:var(--wrn)}
 "#;
 
 const JS: &str = r#"
@@ -371,7 +428,7 @@ pub fn html(r: &Report) -> String {
                 "<tr><td><b>{}</b></td><td class=\"mono\">{}</td><td>{}</td><td class=\"muted\">{} – {}</td><td>{}</td></tr>",
                 c.count,
                 esc(&c.pattern),
-                esc(&c.source),
+                html_badge(&c.example.source, false),
                 esc(c.first.as_deref().unwrap_or("")),
                 esc(c.last.as_deref().unwrap_or("")),
                 code
@@ -513,6 +570,17 @@ fn html_finding(o: &mut String, f: &Finding) {
         esc(&f.title),
         f.subject.as_ref().map(|s| format!(" – {}", esc(s))).unwrap_or_default()
     );
+    if !f.sources.is_empty() {
+        let _ = write!(
+            o,
+            "<div class=\"srcs\">{}</div>",
+            f.sources
+                .iter()
+                .map(|s| html_badge(s, false))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
     let _ = write!(
         o,
         "<div class=\"muted\">Rule {} · {}× · {} to {}{}</div>",
@@ -552,10 +620,9 @@ fn html_finding(o: &mut String, f: &Finding) {
         for e in &f.evidence {
             let _ = write!(
                 o,
-                "<div class=\"muted\">{} · {}:{}</div><pre>{}</pre>",
+                "<div class=\"muted\">{} · {}</div><pre>{}</pre>",
                 esc(e.time.as_deref().unwrap_or("")),
-                esc(&e.file),
-                e.line,
+                html_badge(&e.source, true),
                 esc(&e.text)
             );
         }

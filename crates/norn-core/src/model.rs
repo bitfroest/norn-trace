@@ -73,6 +73,9 @@ pub struct Event {
     pub utc: Option<DateTime<Utc>>,
     pub tz: TzBasis,
     pub component: String,
+    /// Event log channel (evtx only), e.g. "Application".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub channel: String,
     pub thread: String,
     pub level: Level,
     pub message: String,
@@ -94,6 +97,7 @@ impl Event {
             utc: None,
             tz: TzBasis::Unknown,
             component: String::new(),
+            channel: String::new(),
             thread: String::new(),
             level: Level::Info,
             message,
@@ -105,6 +109,38 @@ impl Event {
     }
 }
 
+/// Origin of an evidence line or of a group of hits: file in the package,
+/// event log channel or ETW provider, line/record numbers and time span.
+///
+/// With Mask on, `path` is masked like every other field (user profile, UNC
+/// host and share, GUIDs in folder names); `name` keeps the file name readable.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SourceRef {
+    /// Short text for badges, e.g. "IntuneManagementExtension.log",
+    /// "Event log: Application", "trace.etl · Microsoft-Windows-…-Provider".
+    pub label: String,
+    /// File name inside the package.
+    pub name: String,
+    /// Full path inside the package (archive levels separated by '/').
+    pub path: String,
+    /// log | evtx | etl | registry | xml
+    pub kind: String,
+    /// Event log channel (evtx).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// Event provider (evtx) or ETW provider (etl).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// What `lines` count: "line" (text logs), "record" (evtx), "event" (etl).
+    pub unit: String,
+    /// Line/record numbers of the hits from this source (first few, ascending).
+    pub lines: Vec<usize>,
+    /// Number of hits from this source.
+    pub count: usize,
+    pub first: Option<String>,
+    pub last: Option<String>,
+}
+
 /// A piece of evidence: reference into the event list plus a rendered line.
 #[derive(Debug, Clone, Serialize)]
 pub struct Evidence {
@@ -112,6 +148,8 @@ pub struct Evidence {
     pub file: String,
     pub line: usize,
     pub time: Option<String>,
+    /// Where the line comes from (file, channel/provider, line).
+    pub source: SourceRef,
     pub text: String,
 }
 
@@ -139,6 +177,9 @@ pub struct Finding {
     pub first: Option<String>,
     pub last: Option<String>,
     pub codes: Vec<CodeInfo>,
+    /// Origins of all hits of this finding, grouped by file and
+    /// channel/provider, most hits first.
+    pub sources: Vec<SourceRef>,
     pub evidence: Vec<Evidence>,
 }
 

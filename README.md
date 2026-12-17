@@ -17,6 +17,30 @@ Since 0.4.0 the window and the CLI are in English.
   reader for every file (ETL/EVTX as decoded rows, findings highlighted, jump
   bar, search) and a detail pane with rule and code explanation.
   Export to HTML / Markdown / JSON.
+- **New in 0.5.2: where each message comes from.** Every finding shows its
+  source next to the title as a small badge: the file in the package
+  (`IntuneManagementExtension.log`, `AgentExecutor.log`, an MSI log), for
+  event logs the channel (`Event log: Application`,
+  `Event log: Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin`),
+  for ETL traces the file plus the ETW provider. The tooltip has the full
+  path inside the ZIP, the line (text logs), record (evtx) or event number
+  (ETL) and the period. Hits of the same rule from several files are listed
+  per file (most hits first, "+N more" in the header, all of them under
+  Details). Evidence lines, repeated errors and the Logs view carry the same
+  badge; the copy button (⧉) of a finding copies title, rule, period, sources
+  and codes as a text block.
+  - Reports: `Source(s):` line per finding in Markdown, badges with tooltip
+    in HTML, `[file:line]` in front of each evidence line.
+  - JSON: each finding has `sources` (list), each evidence line a `source`
+    object: `label`, `name` (file name), `path` (path in the package),
+    `kind` (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` and
+    `provider` (evtx/ETL only), `unit` (`line`, `record`, `event`),
+    `lines`, `count`, `first`, `last`.
+  - CLI: each blocker in the console summary is followed by
+    `source: IntuneManagementExtension.log:18, 152, 598 (3×); …`.
+  - Masking covers the source paths: folders are masked (user profile incl.
+    the `Users_<name>_…` folders of MDM packages, `\\server\share`, every
+    GUID, known host and tenant names), the file name stays readable.
 - **New in 0.5.0:** a tidier window.
   - **Coordinates bar** at the top: host name, OS and build, user (UPN),
     tenant, Entra and Intune device ID, period (UTC) and package name, each
@@ -45,8 +69,11 @@ Since 0.4.0 the window and the CLI are in English.
 - **Nothing leaves the machine.** The only network access is the explicit
   self-update against GitHub releases.
 - **Masking on by default:** UPNs, SIDs, user paths, DOMAIN\user, serials,
-  host/tenant names (incl. values from `dsregcmd /status`) and context-sensitive
-  GUIDs are replaced by stable placeholders (`<upn-1>` is always the same user).
+  host/tenant names (incl. values from `dsregcmd /status`), UNC host and share
+  names and context-sensitive GUIDs are replaced by stable placeholders
+  (`<upn-1>` is always the same user). In file paths (sources, evidence,
+  inputs) every GUID and user folder is masked too; the file name stays
+  readable.
 
 ## Download
 

@@ -3,7 +3,9 @@
 //! The ZIP looks like an Intune "Collect diagnostics" package: CMTrace logs of
 //! the Intune Management Extension, an ETL trace, the device facts of the
 //! coordinates bar (dsregcmd, msinfo32, enrollment registry) and large binary
-//! members.
+//! members. A few small logs in other folders (a user profile, an enrollment
+//! folder named after the tenant) repeat an error of the IME log, so the same
+//! finding has several sources and the path masking has something to do.
 //! Every byte is generated here: no real device, user, tenant or network name
 //! appears in it. The content is deterministic for a given size.
 
@@ -148,6 +150,8 @@ pub const SAMPLE_UPN: &str = "anna.muster@contoso.example";
 pub const SAMPLE_TENANT_ID: &str = "00000000-aaaa-4bbb-8ccc-000000000001";
 pub const SAMPLE_DEVICE_ID: &str = "00000000-dddd-4eee-8fff-000000000002";
 pub const SAMPLE_INTUNE_ID: &str = "00000000-1111-4222-8333-000000000003";
+/// Profile folder of the sample user (path masking).
+pub const SAMPLE_USER: &str = "sample.user";
 
 fn utf16_bom(s: &str) -> Vec<u8> {
     let mut out = vec![0xFF, 0xFE];
@@ -180,6 +184,26 @@ fn device_members() -> Vec<(String, Vec<u8>)> {
         (
             "(7) RegistryKey HKLM_Software_Microsoft_Enrollments export.reg".to_string(),
             utf16_bom(&enroll),
+        ),
+    ]
+}
+
+/// Small logs outside the IME folder with the same installer error as the IME
+/// log (exit code 1603): an MSI log in the user's temp folder and an
+/// AgentExecutor log in a folder named after the tenant ID.
+pub fn source_members() -> Vec<(String, Vec<u8>)> {
+    let msi = "=== Verbose logging started: 12/01/2026  00:05:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\n\
+MSI (s) (A8:BC) [00:05:01:000]: Product: Contoso Sample Tool -- Installation failed.\r\n\
+MSI (s) (A8:BC) [00:05:01:010]: Windows Installer installed the product. Product Name: Contoso Sample Tool. Product Version: 1.0.0. Installation success or error status: 1603.\r\n";
+    let agent = "<![LOG[[Win32App] lpExitCode 1603]LOG]!><time=\"00:06:00.0000000+000\" date=\"12-01-2026\" component=\"AgentExecutor\" context=\"\" type=\"3\" thread=\"7\" file=\"\">\r\n";
+    vec![
+        (
+            format!("(66) FoldersFiles Users_{SAMPLE_USER}_AppData_Local_Temp/MSI4f2a1.LOG"),
+            msi.as_bytes().to_vec(),
+        ),
+        (
+            format!("(71) FoldersFiles Enrollments_{SAMPLE_TENANT_ID}/AgentExecutor.log"),
+            agent.as_bytes().to_vec(),
         ),
     ]
 }
@@ -274,7 +298,7 @@ pub fn generate(out: &Path, size_mb: u64) -> Result<Summary, String> {
         k += 1;
     }
 
-    for (name, data) in device_members() {
+    for (name, data) in device_members().into_iter().chain(source_members()) {
         z.start_file(name, deflate).map_err(|e| e.to_string())?;
         z.write_all(&data).map_err(|e| e.to_string())?;
         s.members += 1;

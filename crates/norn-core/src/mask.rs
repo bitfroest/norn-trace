@@ -4,6 +4,9 @@
 //! Same value → same placeholder within one analysis. App/policy GUIDs are kept
 //! because they are needed to correlate flows; only GUIDs seen in an identity
 //! context (tenant, device, user, account, enrollment) are masked everywhere.
+//!
+//! File paths (`mask_path`) are stricter: every GUID and the user/host part of
+//! a folder is masked, only the file name stays readable.
 
 use regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +24,9 @@ struct Patterns {
     any_guid: Regex,
     serial: Regex,
     host: Regex,
+    unc: Regex,
+    home: Regex,
+    mdm_user: Regex,
 }
 
 fn pats() -> &'static Patterns {
@@ -28,7 +34,7 @@ fn pats() -> &'static Patterns {
     P.get_or_init(|| Patterns {
         email: Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}").unwrap(),
         sid: Regex::new(r"\bS-1-(?:5-21|12-1)(?:-\d+){3,5}\b").unwrap(),
-        user_path: Regex::new(r#"(?i)\b([A-Z]:\\+Users\\+)([^\\/"'\s<>:|?*]+)"#).unwrap(),
+        user_path: Regex::new(r#"(?i)\b([A-Z]:(?:\\+|/+)Users(?:\\+|/+))([^\\/"'\s<>:|?*]+)"#).unwrap(),
         domain_user: Regex::new(
             r"(?i)((?:user name is|user ?name\s*[:=]|impersonation:|logged[- ]on user\s*[:=]?|account\s*[:=]|run as\s*[:=]?|for user)\s*)([A-Za-z0-9][A-Za-z0-9_.\-]{0,30}\\[A-Za-z0-9_.\-$]{1,64})",
         )
@@ -41,6 +47,12 @@ fn pats() -> &'static Patterns {
         any_guid: Regex::new(GUID).unwrap(),
         serial: Regex::new(r#"(?i)\b(serial ?number|serialnumber|systemserialnumber|serial)(\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9\-]{4,40})"#).unwrap(),
         host: Regex::new(r#"(?i)\b(computer ?name|device ?name|host ?name|machine ?name|computername|devicename|hostname)(\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9][A-Za-z0-9\-]{1,62})"#).unwrap(),
+        // \\server\share (not \\?\ or \\.\, not the doubled backslash of "C:\\dir")
+        unc: Regex::new(r#"(^|[\s"'=(\[,;])(\\\\|//)([A-Za-z0-9][A-Za-z0-9.\-]{0,62})(?:([\\/])([^\\/\s"'<>|]+))?"#).unwrap(),
+        // profile folder anywhere in a path: "/home/<name>", "Users/<name>", "Users\<name>"
+        home: Regex::new(r#"(?i)(^|[\s"'=(\[,;/\\])(home|Users)([/\\]+)([^/\\\s"'<>|]+)"#).unwrap(),
+        // folder names of MDM diagnostics packages: "(66) FoldersFiles Users_<name>_AppData_..."
+        mdm_user: Regex::new(r#"(?i)((?:^|[\s/\\_])Users_)([^_/\\\s]+)"#).unwrap(),
     })
 }
 
@@ -107,6 +119,11 @@ impl Masker {
                     m.assign("user", &c[2]);
                 }
             }
+            for c in p.mdm_user.captures_iter(t) {
+                if !is_builtin_profile(&c[2]) {
+                    m.assign("user", &c[2]);
+                }
+            }
             for c in p.domain_user.captures_iter(t) {
                 m.assign("account", &c[2]);
             }
@@ -115,6 +132,12 @@ impl Masker {
             }
             for c in p.host.captures_iter(t) {
                 m.assign("host", &c[3]);
+            }
+            for c in p.unc.captures_iter(t) {
+                m.assign("host", &c[3]);
+                if let Some(share) = c.get(5) {
+                    m.assign("share", share.as_str());
+                }
             }
         }
         if !m.literals.is_empty() {
@@ -207,6 +230,18 @@ impl Masker {
                 format!("{}{}{}", &c[1], &c[2], self.get("host", &c[3]))
             })
             .into_owned();
+        out = p
+            .unc
+            .replace_all(&out, |c: &Captures| {
+                let share = match (c.get(4), c.get(5)) {
+                    (Some(sep), Some(share)) => {
+                        format!("{}{}", sep.as_str(), self.get("share", share.as_str()))
+                    }
+                    _ => String::new(),
+                };
+                format!("{}{}{}{share}", &c[1], &c[2], self.get("host", &c[3]))
+            })
+            .into_owned();
         if !self.sensitive_guids.is_empty() {
             out = p
                 .any_guid
@@ -221,6 +256,49 @@ impl Masker {
                 .into_owned();
         }
         out
+    }
+
+    /// Mask a file path (inside the package or on disk): the folder part gets
+    /// the normal masking (user profile, UNC host and share, known host and
+    /// tenant names) plus every GUID, the user of a home directory and the
+    /// "Users_<name>_" folders of MDM diagnostics packages; the file name only the normal masking, so
+    /// it stays readable ("IntuneManagementExtension.log").
+    pub fn mask_path(&self, path: &str) -> String {
+        if !self.enabled {
+            return path.to_string();
+        }
+        let p = pats();
+        let cut = path.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
+        let (dir, name) = path.split_at(cut);
+        if dir.is_empty() {
+            return self.mask(name);
+        }
+        let mut d = self.mask(dir);
+        d = p
+            .home
+            .replace_all(&d, |c: &Captures| {
+                if is_builtin_profile(&c[4]) {
+                    c[0].to_string()
+                } else {
+                    format!("{}{}{}{}", &c[1], &c[2], &c[3], self.get("user", &c[4]))
+                }
+            })
+            .into_owned();
+        d = p
+            .mdm_user
+            .replace_all(&d, |c: &Captures| {
+                if is_builtin_profile(&c[2]) {
+                    c[0].to_string()
+                } else {
+                    format!("{}{}", &c[1], self.get("user", &c[2]))
+                }
+            })
+            .into_owned();
+        d = p
+            .any_guid
+            .replace_all(&d, |c: &Captures| self.get("id", &c[0].to_lowercase()))
+            .into_owned();
+        format!("{d}{}", self.mask(name))
     }
 }
 
@@ -280,5 +358,72 @@ mod tests {
     fn disabled_passes_through() {
         let m = Masker::disabled();
         assert_eq!(m.mask("a@b.example"), "a@b.example");
+        let p = r"\\fs01\homes$\amuster\IntuneManagementExtension.log";
+        assert_eq!(m.mask_path(p), p);
+    }
+
+    /// Source paths: folders are masked (profile, UNC host and share, GUIDs,
+    /// known host and tenant names), the file name stays readable.
+    #[test]
+    fn paths_mask_folders_keep_file_name() {
+        let tenant = "00000000-aaaa-4bbb-8ccc-000000000001";
+        let paths = [
+            r"C:\Users\amuster\AppData\Local\Temp\MSI4f2a1.LOG".to_string(),
+            r"\\fs01.contoso.example\homes$\IntuneManagementExtension.log".to_string(),
+            format!("DiagLogs-PC-CONTOSO-01-20261217.zip/(71) FoldersFiles Enrollments_{tenant}/AgentExecutor.log"),
+            "diag.zip/(66) FoldersFiles Users_amuster_AppData_Local_Temp/MSI4f2a1.LOG".to_string(),
+            "/home/amuster/Downloads/diag.zip".to_string(),
+            "logs/Users/amuster/AppData/Local/Temp/setup.log".to_string(),
+            "C:/Users/amuster/Desktop/Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider%4Admin.evtx".to_string(),
+            "(12) Events Application.evtx".to_string(),
+            "diag.zip/C_Users_Public_Documents/x.log".to_string(),
+        ];
+        let m = Masker::build(
+            paths.iter().map(|s| s.as_str()),
+            &[("host".into(), "PC-CONTOSO-01".into())],
+        );
+        let out: Vec<String> = paths.iter().map(|p| m.mask_path(p)).collect();
+        for o in &out {
+            for leak in ["amuster", "fs01", "homes$", tenant, "PC-CONTOSO-01"] {
+                assert!(!o.contains(leak), "{leak} in {o}");
+            }
+        }
+        assert_eq!(out[0], r"C:\Users\<user-1>\AppData\Local\Temp\MSI4f2a1.LOG");
+        assert!(
+            out[1].starts_with(r"\\<host-") && out[1].ends_with(r"\IntuneManagementExtension.log"),
+            "{}",
+            out[1]
+        );
+        assert!(out[1].contains("<share-"), "{}", out[1]);
+        assert!(
+            out[2].starts_with("DiagLogs-<host-1>-20261217.zip/(71) FoldersFiles Enrollments_<id-"),
+            "{}",
+            out[2]
+        );
+        assert!(out[2].ends_with("/AgentExecutor.log"), "{}", out[2]);
+        assert_eq!(
+            out[3],
+            "diag.zip/(66) FoldersFiles Users_<user-1>_AppData_Local_Temp/MSI4f2a1.LOG"
+        );
+        assert_eq!(out[4], "/home/<user-1>/Downloads/diag.zip");
+        assert_eq!(out[5], "logs/Users/<user-1>/AppData/Local/Temp/setup.log");
+        assert!(out[6].ends_with(
+            "/Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider%4Admin.evtx"
+        ));
+        // nothing personal: unchanged
+        assert_eq!(out[7], paths[7]);
+        assert_eq!(out[8], paths[8]);
+        // the same UNC host in a message is masked with the same placeholder
+        let host_ph = out[1][2..].split('\\').next().unwrap().to_string();
+        let msg = m.mask(r"copy from \\fs01.contoso.example\homes$ failed");
+        assert!(
+            msg.contains(&host_ph) && !msg.contains("fs01") && !msg.contains("homes$"),
+            "{msg}"
+        );
+        // a local path with doubled backslashes is no UNC path
+        assert_eq!(
+            m.mask(r#"path "C:\\Windows\\Temp""#),
+            r#"path "C:\\Windows\\Temp""#
+        );
     }
 }
