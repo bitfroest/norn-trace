@@ -607,7 +607,10 @@ fn findings_name_their_sources_masked_and_unmasked() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &view).unwrap();
     }
-    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    // a Windows checkout may turn LF into CRLF; compare the text, not the line endings
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
     assert!(
         want == view,
         "snapshot {SOURCES_SNAPSHOT} differs (NORN_UPDATE_SNAPSHOTS=1 to rewrite):\n{view}"
