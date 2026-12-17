@@ -296,7 +296,15 @@ fn run_analyze(
         eprintln!("Error: {}: {e}", dir.display());
         return ExitCode::from(2);
     }
-    let stem = format!("{}.norn-trace", base_name(first));
+    // with Mask the output file name carries no device or user name either
+    let base = if mask {
+        a.masker
+            .mask_file_name(&base_name(first))
+            .replace(['<', '>'], "")
+    } else {
+        base_name(first)
+    };
+    let stem = format!("{base}.norn-trace");
     let mut written = Vec::new();
     for f in format.split(',').map(|s| s.trim().to_ascii_lowercase()) {
         let (ext, body) = match f.as_str() {

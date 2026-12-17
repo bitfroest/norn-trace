@@ -392,10 +392,15 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let coords = facts.resolve();
 
     // masking corpus
-    let mut corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
-    let paths: Vec<String> = sources.iter().map(|s| s.file.clone()).collect();
-    corpus.extend(paths.iter().map(|s| s.as_str()));
-    let masker = Masker::build(corpus, &literals);
+    let corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
+    let mut paths: Vec<String> = sources.iter().map(|s| s.file.clone()).collect();
+    paths.extend(events.iter().map(|e| e.source.clone()));
+    paths.sort();
+    paths.dedup();
+    // local input paths last: their folders (operator's profile, temp dir)
+    // must not shift the placeholder numbers of the package
+    paths.extend(input_names.iter().cloned());
+    let masker = Masker::build_with_paths(corpus, paths.iter().map(|s| s.as_str()), &literals);
     phase("mask", &mut t);
 
     // flows

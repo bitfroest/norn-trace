@@ -23,6 +23,18 @@
   - `gen-sample` adds an MSI log in a user's temp folder and an
     AgentExecutor log in a folder named after the tenant ID, both with the
     exit code 1603 of the IME log (one finding, three sources).
+- Masking closes path and source leaks found in review: values found
+  anywhere (users, hosts, shares, accounts, companies, mail domains) are
+  masked as words everywhere incl. folder and file names; profile names
+  with blanks or underscores, `OneDrive - <company>`, home shares and
+  `homes`/`Documents and Settings`, host-like and DNS-like folder names,
+  the device in `DiagLogs-<device>-<timestamp>.zip` (also in the report file
+  names), identity-bearing file names, logical source names (clusters,
+  timeline, Logs view), the Explorer tree and file view; UNC paths after
+  `word:`/`>` and JSON-escaped; `user@x.example.log` keeps its extension;
+  `inputs` only the file name; unseen values get a salted hash; Markdown
+  escapes HTML in source labels; the window's fold keys no longer contain
+  source names.
 - Tests: end-to-end test over the gen-sample package (sources unmasked and
   masked, Markdown and HTML), snapshot of the source fields of the masked
   JSON report (`crates/norn-core/src/snapshots/report_sources_masked.json`,

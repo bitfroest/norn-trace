@@ -41,6 +41,14 @@ Since 0.4.0 the window and the CLI are in English.
   - Masking covers the source paths: folders are masked (user profile incl.
     the `Users_<name>_…` folders of MDM packages, `\\server\share`, every
     GUID, known host and tenant names), the file name stays readable.
+  - Every user, host, share, account, company and domain value found anywhere
+    (dsregcmd or a pattern hit in any message or path) is masked as a word
+    everywhere, also in folder and file names, logical source names, the
+    Explorer and the name of the report files (`DiagLogs-<device>-…` counts as
+    a host). File names that carry an identity (host, user, GUID) get every
+    non-standard part masked; freely chosen file names without a recognisable
+    pattern stay visible, so check them before sharing a report. With Mask on,
+    `inputs` holds only the file name, not the local path.
 - **New in 0.5.0:** a tidier window.
   - **Coordinates bar** at the top: host name, OS and build, user (UPN),
     tenant, Entra and Intune device ID, period (UTC) and package name, each

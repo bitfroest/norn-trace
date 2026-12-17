@@ -23,6 +23,17 @@ fn md_inline(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")
 }
 
+/// Inline text from file names: no raw HTML or link syntax in a Markdown renderer.
+fn md_text(s: &str) -> String {
+    md_inline(s)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace('`', "'")
+}
+
 /// Markdown: suitable as ticket text.
 pub fn markdown(r: &Report) -> String {
     let mut o = String::new();
@@ -130,7 +141,7 @@ pub fn markdown(r: &Report) -> String {
                 "- {}× `{}` ({})",
                 c.count,
                 md_inline(&c.pattern).replace('`', "'"),
-                md_inline(&c.example.source.label)
+                md_text(&c.example.source.label)
             );
         }
         let _ = writeln!(o);
@@ -182,7 +193,7 @@ fn md_finding(o: &mut String, f: &Finding) {
             .map(|s| {
                 format!(
                     "{} (`{}`)",
-                    md_inline(&crate::report::origin_text(s)),
+                    md_text(&crate::report::origin_text(s)),
                     md_inline(&s.path).replace('`', "'")
                 )
             })

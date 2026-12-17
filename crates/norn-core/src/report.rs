@@ -119,7 +119,11 @@ pub fn origin(a: &Analysis, idx: usize, masked: bool) -> SourceRef {
         }
     };
     let kind = source_kind(e);
-    let name = m(file_name(&e.file));
+    let name = if masked {
+        a.masker.mask_file_name(file_name(&e.file))
+    } else {
+        file_name(&e.file).to_string()
+    };
     let path = if masked {
         a.masker.mask_path(&e.file)
     } else {
@@ -249,6 +253,14 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             s.to_string()
         }
     };
+    // logical source names come from file names
+    let ms = |s: &str| {
+        if masked {
+            a.masker.mask_file_name(s)
+        } else {
+            s.to_string()
+        }
+    };
     let db = codes::db();
     let mut findings = Vec::new();
     for h in &a.hits {
@@ -319,7 +331,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         .iter()
         .map(|c| ClusterOut {
             pattern: m(&c.pattern),
-            source: c.source.clone(),
+            source: ms(&c.source),
             count: c.count,
             first: fmt_time(a, c.first),
             last: fmt_time(a, c.last),
@@ -373,7 +385,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             event: e.idx,
             time: fmt_time(a, e.idx),
             severity,
-            source: e.source.clone(),
+            source: ms(&e.source),
             subject: a
                 .subject
                 .get(e.idx)
@@ -477,7 +489,12 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         generated_utc: chrono::Utc::now()
             .format("%Y-%m-%d %H:%M:%S UTC")
             .to_string(),
-        inputs: a.inputs.iter().map(|s| mp(s)).collect(),
+        // a local path of the operator: with Mask only the (masked) file name
+        inputs: a
+            .inputs
+            .iter()
+            .map(|s| if masked { mp(file_name(s)) } else { s.clone() })
+            .collect(),
         masked,
         masking: if masked { a.masker.stats() } else { Vec::new() },
         coords: a

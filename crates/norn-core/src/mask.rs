@@ -25,16 +25,28 @@ struct Patterns {
     serial: Regex,
     host: Regex,
     unc: Regex,
+    unc_home: Regex,
     home: Regex,
     mdm_user: Regex,
+    onedrive: Regex,
+    host_like: Regex,
+    diaglogs: Regex,
+    device_hash: Regex,
+    fqdn_dir: Regex,
 }
+
+const NAME: &str = r#"[^\\/"'\s<>:|?*]+"#;
 
 fn pats() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
         email: Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}").unwrap(),
         sid: Regex::new(r"\bS-1-(?:5-21|12-1)(?:-\d+){3,5}\b").unwrap(),
-        user_path: Regex::new(r#"(?i)\b([A-Z]:(?:\\+|/+)Users(?:\\+|/+))([^\\/"'\s<>:|?*]+)"#).unwrap(),
+        // "C:\Users\<name>": a name with spaces only when a separator follows
+        user_path: Regex::new(&format!(
+            r#"(?i)\b([A-Z]:(?:\\+|/+)Users(?:\\+|/+))(?:({NAME}(?: {NAME}){{1,3}})([\\/])|({NAME}))"#
+        ))
+        .unwrap(),
         domain_user: Regex::new(
             r"(?i)((?:user name is|user ?name\s*[:=]|impersonation:|logged[- ]on user\s*[:=]?|account\s*[:=]|run as\s*[:=]?|for user)\s*)([A-Za-z0-9][A-Za-z0-9_.\-]{0,30}\\[A-Za-z0-9_.\-$]{1,64})",
         )
@@ -47,13 +59,150 @@ fn pats() -> &'static Patterns {
         any_guid: Regex::new(GUID).unwrap(),
         serial: Regex::new(r#"(?i)\b(serial ?number|serialnumber|systemserialnumber|serial)(\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9\-]{4,40})"#).unwrap(),
         host: Regex::new(r#"(?i)\b(computer ?name|device ?name|host ?name|machine ?name|computername|devicename|hostname)(\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9][A-Za-z0-9\-]{1,62})"#).unwrap(),
-        // \\server\share (not \\?\ or \\.\, not the doubled backslash of "C:\\dir")
-        unc: Regex::new(r#"(^|[\s"'=(\[,;])(\\\\|//)([A-Za-z0-9][A-Za-z0-9.\-]{0,62})(?:([\\/])([^\\/\s"'<>|]+))?"#).unwrap(),
+        // \\server\share (not \\?\ or \\.\, not the doubled backslash of "C:\\dir"),
+        // also JSON-escaped (\\\\server\\share) and after "word:" or ">"
+        unc: Regex::new(r#"(^|[\s"'=(\[,;>]|[A-Za-z0-9_]{2}:)(\\\\\\\\|\\\\|//)([A-Za-z0-9][A-Za-z0-9.\-]{0,62})(?:(\\\\|[\\/])([^\\/\s"'<>|]+))?"#).unwrap(),
+        // \\server\homes$\<name>: the folder below a home/users/profile share is a user
+        unc_home: Regex::new(r#"(?i)((?:\\\\|//)[A-Za-z0-9][A-Za-z0-9.\-]*[\\/]+(?:home|users|profile)[^\\/\s]*[\\/]+)([^\\/"'<>|]+)"#).unwrap(),
         // profile folder anywhere in a path: "/home/<name>", "Users/<name>", "Users\<name>"
-        home: Regex::new(r#"(?i)(^|[\s"'=(\[,;/\\])(home|Users)([/\\]+)([^/\\\s"'<>|]+)"#).unwrap(),
-        // folder names of MDM diagnostics packages: "(66) FoldersFiles Users_<name>_AppData_..."
-        mdm_user: Regex::new(r#"(?i)((?:^|[\s/\\_])Users_)([^_/\\\s]+)"#).unwrap(),
+        // (a path segment: the name runs up to the next separator, spaces included)
+        home: Regex::new(r#"(?i)(^|[\s"'=(\[,;/\\])(home|homes|Users|Documents and Settings)([/\\]+)([^/\\"'<>|]+)"#).unwrap(),
+        // folder names of MDM diagnostics packages: "(66) FoldersFiles Users_<name>_AppData_...";
+        // the name runs up to a known profile subfolder, else to the end of the folder name
+        mdm_user: Regex::new(r#"(?i)((?:^|[\s/\\_])(?:Users|Documents and Settings)_)([^/\\]+?)(_(?:AppData|Desktop|Documents|Downloads|OneDrive|Temp|Pictures|Music|Videos|Favorites|Links|Contacts|Searches|Saved Games|NTUSER|Local|Roaming)(?:[_/\\ ]|$)|[/\\]|$)"#).unwrap(),
+        // "OneDrive - <company>"
+        onedrive: Regex::new(r#"(?i)(OneDrive - )([^_/\\]+)"#).unwrap(),
+        // device names in path parts: "ZZHOST-777", "PC-CONTOSO-01", "DESKTOP-AB12CD"
+        host_like: Regex::new(r#"(^|[^A-Za-z0-9<])([A-Z][A-Z0-9]{1,14}(?:-[A-Z0-9]{1,15})+)"#).unwrap(),
+        // Intune standard package name "DiagLogs-<device>-<timestamp>.zip"
+        diaglogs: Regex::new(r#"(?i)DiagLogs-([A-Za-z0-9][A-Za-z0-9\-]{0,62}?)-\d{8}(?:[-T_]?\d{4,6})?"#).unwrap(),
+        // "DeviceHash_<device>.csv"
+        device_hash: Regex::new(r#"(?i)DeviceHash_([^._/\\]+)"#).unwrap(),
+        // a folder named like a DNS name: "intra.contoso.example"
+        fqdn_dir: Regex::new(r#"(?i)(^|[/\\])([a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+\.([a-z]{2,10}))([/\\])"#).unwrap(),
     })
+}
+
+/// Kinds whose values, once found anywhere, are masked as words everywhere.
+const LIT_KINDS: &[&str] = &[
+    "user", "host", "share", "account", "org", "domain", "name", "serial", "upn", "tenant",
+];
+
+/// Words that are never treated as identity literals (they would mask the whole report).
+const STOP_WORDS: &[&str] = &[
+    "windows",
+    "microsoft",
+    "system",
+    "system32",
+    "programdata",
+    "program files",
+    "users",
+    "user",
+    "appdata",
+    "local",
+    "roaming",
+    "temp",
+    "logs",
+    "log",
+    "intune",
+    "http",
+    "https",
+    "www",
+    "localhost",
+    "admin$",
+    "ipc$",
+    "home",
+    "homes",
+    "public",
+    "default",
+];
+
+/// Parts of file names that carry no identity.
+const STD_NAME_PARTS: &[&str] = &[
+    "msi",
+    "setup",
+    "install",
+    "installer",
+    "uninstall",
+    "log",
+    "logs",
+    "trace",
+    "debug",
+    "verbose",
+    "devicehash",
+    "intune",
+    "app",
+    "apps",
+    "error",
+    "errors",
+    "output",
+    "result",
+    "results",
+    "update",
+    "upgrade",
+    "x64",
+    "x86",
+    "arm64",
+    "report",
+    "diag",
+    "diaglogs",
+    "temp",
+    "tmp",
+    "user",
+    "machine",
+    "system",
+    "admin",
+    "old",
+    "new",
+    "bak",
+    "backup",
+    "current",
+];
+
+/// Public mail domains that are not the customer's.
+const PUBLIC_DOMAINS: &[&str] = &[
+    "microsoft.com",
+    "microsoftonline.com",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "gmail.com",
+    "windows.net",
+    "onmicrosoft.com",
+    "example.com",
+];
+
+/// "ZZHOST-555-20261217" -> "ZZHOST-555": a host-like token without a trailing timestamp,
+/// only when it contains a digit and is long enough.
+fn host_token(tok: &str) -> Option<&str> {
+    let mut t = tok;
+    if let Some(i) = t.rfind('-') {
+        let tail = &t[i + 1..];
+        if tail.len() >= 8 && tail.bytes().all(|b| b.is_ascii_digit()) {
+            t = &t[..i];
+        }
+    }
+    (t.len() >= 5 && t.contains('-') && t.bytes().any(|b| b.is_ascii_digit())).then_some(t)
+}
+
+/// Split "name.ext" (ext up to 5 alphanumerics) so the extension is never eaten
+/// by a pattern ("user@x.example.log").
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i)
+            if i > 0
+                && name.len() - i - 1 <= 5
+                && name.len() - i > 1
+                && name[i + 1..].bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            name.split_at(i)
+        }
+        _ => (name, ""),
+    }
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -64,6 +213,7 @@ pub struct Masker {
     sensitive_guids: HashSet<String>,
     literals: Vec<(String, String)>,
     literal_re: Option<Regex>,
+    salt: u64,
 }
 
 impl Masker {
@@ -81,72 +231,259 @@ impl Masker {
         texts: I,
         literals: &[(String, String)],
     ) -> Self {
+        Self::build_with_paths(texts, std::iter::empty(), literals)
+    }
+
+    /// Like `build`, with the file paths (package paths and input files) given
+    /// separately: path parts get the stricter path patterns. Every user, host,
+    /// share, account, company and domain value found anywhere becomes a literal
+    /// that is masked as a word everywhere (text, folder and file names).
+    pub fn build_with_paths<'a, 'b, I, P>(texts: I, paths: P, literals: &[(String, String)]) -> Self
+    where
+        I: IntoIterator<Item = &'a str>,
+        P: IntoIterator<Item = &'b str>,
+    {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(0x6e6f726e);
         let mut m = Masker {
             enabled: true,
+            salt: h.finish(),
             ..Default::default()
         };
+        let mut lits: Vec<(String, String)> = Vec::new();
         for (kind, v) in literals {
             let v = v.trim();
             if v.len() >= 3 {
-                let ph = m.assign(kind, v);
-                m.literals.push((v.to_lowercase(), ph));
+                m.assign(kind, v);
+                lits.push((kind.clone(), v.to_string()));
             }
         }
-        let p = pats();
         for t in texts {
-            for c in p.id_guid.captures_iter(t) {
-                let g = c[1].to_lowercase();
-                if m.sensitive_guids.insert(g.clone()) {
-                    m.assign("id", &g);
-                }
+            m.scan_text(t);
+        }
+        let paths: Vec<&str> = paths.into_iter().collect();
+        for t in &paths {
+            m.scan_text(t);
+            m.scan_path(t);
+        }
+        // the literal set so far: needed to tell identity-bearing file names
+        m.make_literals(&lits);
+        for t in &paths {
+            m.scan_file_name(t);
+        }
+        m.make_literals(&lits);
+        m
+    }
+
+    fn scan_text(&mut self, t: &str) {
+        let p = pats();
+        for c in p.id_guid.captures_iter(t) {
+            let g = c[1].to_lowercase();
+            if self.sensitive_guids.insert(g.clone()) {
+                self.assign("id", &g);
             }
-            if p.telemetry.is_match(t) {
-                for g in p.any_guid.find_iter(t) {
-                    let g = g.as_str().to_lowercase();
-                    if m.sensitive_guids.insert(g.clone()) {
-                        m.assign("id", &g);
-                    }
-                }
-            }
-            for x in p.email.find_iter(t) {
-                m.assign("upn", x.as_str());
-            }
-            for x in p.sid.find_iter(t) {
-                m.assign("sid", x.as_str());
-            }
-            for c in p.user_path.captures_iter(t) {
-                if !is_builtin_profile(&c[2]) {
-                    m.assign("user", &c[2]);
-                }
-            }
-            for c in p.mdm_user.captures_iter(t) {
-                if !is_builtin_profile(&c[2]) {
-                    m.assign("user", &c[2]);
-                }
-            }
-            for c in p.domain_user.captures_iter(t) {
-                m.assign("account", &c[2]);
-            }
-            for c in p.serial.captures_iter(t) {
-                m.assign("serial", &c[3]);
-            }
-            for c in p.host.captures_iter(t) {
-                m.assign("host", &c[3]);
-            }
-            for c in p.unc.captures_iter(t) {
-                m.assign("host", &c[3]);
-                if let Some(share) = c.get(5) {
-                    m.assign("share", share.as_str());
+        }
+        if p.telemetry.is_match(t) {
+            for g in p.any_guid.find_iter(t) {
+                let g = g.as_str().to_lowercase();
+                if self.sensitive_guids.insert(g.clone()) {
+                    self.assign("id", &g);
                 }
             }
         }
-        if !m.literals.is_empty() {
-            let mut lits: Vec<&String> = m.literals.iter().map(|x| &x.0).collect();
+        for x in p.email.find_iter(t) {
+            // a file name "user@x.example.log": without the extension
+            let v = x.as_str();
+            let v = if x.end() == t.len() || t[x.end()..].starts_with(['/', '\\']) {
+                split_ext(v).0
+            } else {
+                v
+            };
+            let v = if v.contains('@') { v } else { x.as_str() };
+            self.assign("upn", v);
+            if let Some((_, dom)) = v.split_once('@') {
+                if !PUBLIC_DOMAINS.contains(&dom.to_ascii_lowercase().as_str()) {
+                    self.assign("domain", dom);
+                }
+            }
+        }
+        for x in p.sid.find_iter(t) {
+            self.assign("sid", x.as_str());
+        }
+        for c in p.user_path.captures_iter(t) {
+            if let Some(n) = c.get(2).or(c.get(4)) {
+                if !is_builtin_profile(n.as_str()) {
+                    self.assign("user", n.as_str());
+                }
+            }
+        }
+        for c in p.domain_user.captures_iter(t) {
+            self.assign("account", &c[2]);
+            if let Some((_, u)) = c[2].split_once('\\') {
+                self.assign("user", u);
+            }
+        }
+        for c in p.serial.captures_iter(t) {
+            self.assign("serial", &c[3]);
+        }
+        for c in p.host.captures_iter(t) {
+            self.assign("host", &c[3]);
+        }
+        for c in p.unc.captures_iter(t) {
+            if c[1].ends_with(':') && &c[2] == "//" {
+                continue; // URL scheme
+            }
+            self.assign("host", &c[3]);
+            if let Some(share) = c.get(5) {
+                self.assign("share", share.as_str());
+            }
+        }
+        for c in p.unc_home.captures_iter(t) {
+            if !is_builtin_profile(&c[2]) {
+                self.assign("user", &c[2]);
+            }
+        }
+    }
+
+    fn scan_path(&mut self, t: &str) {
+        let p = pats();
+        let cut = t.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
+        let dir = &t[..cut];
+        for c in p.home.captures_iter(dir) {
+            if !is_builtin_profile(&c[4]) {
+                self.assign("user", &c[4]);
+            }
+        }
+        for c in p.mdm_user.captures_iter(t) {
+            if !is_builtin_profile(&c[2]) {
+                self.assign("user", &c[2]);
+            }
+        }
+        for c in p.onedrive.captures_iter(t) {
+            self.assign("org", c[2].trim());
+        }
+        for c in p.diaglogs.captures_iter(t) {
+            self.assign("host", &c[1]);
+        }
+        for c in p.device_hash.captures_iter(t) {
+            self.assign("host", &c[1]);
+        }
+        for c in p.host_like.captures_iter(t) {
+            if let Some(h) = host_token(&c[2]) {
+                self.assign("host", h);
+            }
+        }
+        for c in p.fqdn_dir.captures_iter(dir) {
+            if fqdn_ok(&c[2], &c[3]) {
+                self.assign("domain", &c[2]);
+            }
+        }
+        for g in p.any_guid.find_iter(t) {
+            self.assign("id", &g.as_str().to_lowercase());
+        }
+    }
+
+    /// A file name that carries an identity (host, user, GUID): every other
+    /// part that is not a standard word is masked as well.
+    fn scan_file_name(&mut self, t: &str) {
+        let name = t.rsplit(['/', '\\']).next().unwrap_or(t);
+        let (stem, _) = split_ext(name);
+        let masked = self.mask_literals(stem);
+        let has_id = masked != stem || pats().any_guid.is_match(stem) || stem.contains('@');
+        if !has_id {
+            return;
+        }
+        let parts: Vec<String> = stem.split(['_', ' ']).map(str::to_string).collect();
+        for part in parts {
+            let lower = part.to_ascii_lowercase();
+            if part.len() < 3
+                || STD_NAME_PARTS.contains(&lower.as_str())
+                || part
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b'.')
+                || pats().any_guid.is_match(&part)
+                || part.contains('@')
+                || self.mask_literals(&part) != part
+            {
+                continue;
+            }
+            self.assign("name", &part);
+        }
+    }
+
+    /// (Re)build the word literals from the coordinates and every value found.
+    fn make_literals(&mut self, given: &[(String, String)]) {
+        let mut seen = HashSet::new();
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (kind, v) in given {
+            let lv = v.to_lowercase();
+            if seen.insert(lv.clone()) {
+                out.push((lv, self.get(kind, v)));
+            }
+        }
+        let mut found: Vec<(&(String, String), &String)> = self
+            .map
+            .iter()
+            .filter(|((k, _), _)| LIT_KINDS.contains(&k.as_str()))
+            .collect();
+        found.sort_by(|a, b| a.1.cmp(b.1));
+        for ((_, v), ph) in found {
+            let v = v.trim();
+            if v.len() < 3
+                || v.starts_with('<')
+                || is_builtin_profile(v)
+                || STOP_WORDS.contains(&v)
+                || v.bytes().all(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            if seen.insert(v.to_string()) {
+                out.push((v.to_string(), ph.clone()));
+            }
+        }
+        self.literals = out;
+        self.literal_re = None;
+        if !self.literals.is_empty() {
+            let mut lits: Vec<&String> = self.literals.iter().map(|x| &x.0).collect();
             lits.sort_by_key(|s| std::cmp::Reverse(s.len()));
             let alt: Vec<String> = lits.iter().map(|s| regex::escape(s)).collect();
-            m.literal_re = Regex::new(&format!("(?i){}", alt.join("|"))).ok();
+            self.literal_re = Regex::new(&format!("(?i){}", alt.join("|"))).ok();
         }
-        m
+    }
+
+    /// Replace known literals as words (not inside a longer word or a placeholder).
+    fn mask_literals(&self, s: &str) -> String {
+        let Some(re) = &self.literal_re else {
+            return s.to_string();
+        };
+        let b = s.as_bytes();
+        let mut out = String::with_capacity(s.len());
+        let mut last = 0;
+        for x in re.find_iter(s) {
+            let before = x.start().checked_sub(1).map(|i| b[i]);
+            let after = b.get(x.end()).copied();
+            let starts_word = x.as_str().bytes().next().is_some_and(is_word_byte);
+            let ends_word = x.as_str().bytes().last().is_some_and(is_word_byte);
+            if before == Some(b'<')
+                || (starts_word && before.is_some_and(is_word_byte))
+                || (ends_word && after.is_some_and(is_word_byte))
+            {
+                continue;
+            }
+            let v = x.as_str().to_lowercase();
+            let ph = self
+                .literals
+                .iter()
+                .find(|(l, _)| *l == v)
+                .map(|(_, ph)| ph.clone())
+                .unwrap_or_else(|| "<masked>".into());
+            out.push_str(&s[last..x.start()]);
+            out.push_str(&ph);
+            last = x.end();
+        }
+        out.push_str(&s[last..]);
+        out
     }
 
     fn assign(&mut self, kind: &str, value: &str) -> String {
@@ -161,10 +498,15 @@ impl Masker {
         ph
     }
 
+    /// Placeholder of a value; a value not seen while building gets a salted
+    /// hash (stable within this analysis, not usable to confirm a guessed name).
     fn get(&self, kind: &str, value: &str) -> String {
         match self.map.get(&(kind.to_string(), value.to_lowercase())) {
             Some(p) => p.clone(),
-            None => format!("<{kind}-x{:04x}>", fnv(&value.to_lowercase()) & 0xffff),
+            None => format!(
+                "<{kind}-x{:04x}>",
+                fnv(&value.to_lowercase(), self.salt) & 0xffff
+            ),
         }
     }
 
@@ -181,34 +523,26 @@ impl Masker {
             return s.to_string();
         }
         let p = pats();
-        let mut out = s.to_string();
-        if let Some(re) = &self.literal_re {
-            out = re
-                .replace_all(&out, |c: &Captures| {
-                    let v = c[0].to_lowercase();
-                    self.literals
-                        .iter()
-                        .find(|(l, _)| *l == v)
-                        .map(|(_, ph)| ph.clone())
-                        .unwrap_or_else(|| "<masked>".into())
-                })
-                .into_owned();
-        }
-        out = p
+        let mut out = p
             .email
-            .replace_all(&out, |c: &Captures| self.get("upn", &c[0]))
+            .replace_all(s, |c: &Captures| self.get("upn", &c[0]))
             .into_owned();
         out = p
             .sid
             .replace_all(&out, |c: &Captures| self.get("sid", &c[0]))
             .into_owned();
+        out = self.mask_literals(&out);
         out = p
             .user_path
             .replace_all(&out, |c: &Captures| {
-                if is_builtin_profile(&c[2]) {
+                let (n, sep) = match c.get(2) {
+                    Some(n) => (n.as_str(), c.get(3).map_or("", |x| x.as_str())),
+                    None => (c.get(4).map_or("", |x| x.as_str()), ""),
+                };
+                if is_builtin_profile(n) {
                     c[0].to_string()
                 } else {
-                    format!("{}{}", &c[1], self.get("user", &c[2]))
+                    format!("{}{}{sep}", &c[1], self.get("user", n))
                 }
             })
             .into_owned();
@@ -233,6 +567,9 @@ impl Masker {
         out = p
             .unc
             .replace_all(&out, |c: &Captures| {
+                if c[1].ends_with(':') && &c[2] == "//" {
+                    return c[0].to_string();
+                }
                 let share = match (c.get(4), c.get(5)) {
                     (Some(sep), Some(share)) => {
                         format!("{}{}", sep.as_str(), self.get("share", share.as_str()))
@@ -258,11 +595,49 @@ impl Masker {
         out
     }
 
+    /// Mask a file name: the normal masking, every known literal, every GUID
+    /// and host-like token; the extension is kept and standard names stay
+    /// readable ("IntuneManagementExtension.log").
+    pub fn mask_file_name(&self, name: &str) -> String {
+        if !self.enabled {
+            return name.to_string();
+        }
+        let p = pats();
+        let (stem, ext) = split_ext(name);
+        let mut s = self.mask(stem);
+        s = p
+            .device_hash
+            .replace_all(&s, |c: &Captures| {
+                if c[1].starts_with('<') {
+                    c[0].to_string()
+                } else {
+                    format!("DeviceHash_{}", self.get("host", &c[1]))
+                }
+            })
+            .into_owned();
+        s = self.mask_host_like(&s);
+        s = p
+            .any_guid
+            .replace_all(&s, |c: &Captures| self.get("id", &c[0].to_lowercase()))
+            .into_owned();
+        format!("{s}{ext}")
+    }
+
+    fn mask_host_like(&self, s: &str) -> String {
+        pats()
+            .host_like
+            .replace_all(s, |c: &Captures| match host_token(&c[2]) {
+                Some(h) => format!("{}{}{}", &c[1], self.get("host", h), &c[2][h.len()..]),
+                None => c[0].to_string(),
+            })
+            .into_owned()
+    }
+
     /// Mask a file path (inside the package or on disk): the folder part gets
     /// the normal masking (user profile, UNC host and share, known host and
-    /// tenant names) plus every GUID, the user of a home directory and the
-    /// "Users_<name>_" folders of MDM diagnostics packages; the file name only the normal masking, so
-    /// it stays readable ("IntuneManagementExtension.log").
+    /// tenant names) plus every GUID, the user of a home directory or home share,
+    /// the "Users_<name>_" folders of MDM diagnostics packages, "OneDrive - <company>",
+    /// host-like and DNS-like folder names; the file name `mask_file_name`.
     pub fn mask_path(&self, path: &str) -> String {
         if !self.enabled {
             return path.to_string();
@@ -270,10 +645,21 @@ impl Masker {
         let p = pats();
         let cut = path.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
         let (dir, name) = path.split_at(cut);
+        let name = self.mask_file_name(name);
         if dir.is_empty() {
-            return self.mask(name);
+            return name;
         }
-        let mut d = self.mask(dir);
+        let mut d = p
+            .unc_home
+            .replace_all(dir, |c: &Captures| {
+                if is_builtin_profile(&c[2]) {
+                    c[0].to_string()
+                } else {
+                    format!("{}{}", &c[1], self.get("user", &c[2]))
+                }
+            })
+            .into_owned();
+        d = self.mask(&d);
         d = p
             .home
             .replace_all(&d, |c: &Captures| {
@@ -290,16 +676,72 @@ impl Masker {
                 if is_builtin_profile(&c[2]) {
                     c[0].to_string()
                 } else {
-                    format!("{}{}", &c[1], self.get("user", &c[2]))
+                    format!("{}{}{}", &c[1], self.get("user", &c[2]), &c[3])
                 }
             })
             .into_owned();
         d = p
+            .onedrive
+            .replace_all(&d, |c: &Captures| {
+                if c[2].starts_with('<') {
+                    c[0].to_string()
+                } else {
+                    format!("{}{}", &c[1], self.get("org", c[2].trim()))
+                }
+            })
+            .into_owned();
+        d = p
+            .diaglogs
+            .replace_all(&d, |c: &Captures| {
+                let h = c.get(1).unwrap();
+                if h.as_str().starts_with('<') {
+                    c[0].to_string()
+                } else {
+                    let all = c.get(0).unwrap();
+                    format!(
+                        "{}{}{}",
+                        &d[all.start()..h.start()],
+                        self.get("host", h.as_str()),
+                        &d[h.end()..all.end()]
+                    )
+                }
+            })
+            .into_owned();
+        d = self.mask_host_like(&d);
+        loop {
+            // adjacent DNS-like folders share a separator: repeat until stable
+            let next = p
+                .fqdn_dir
+                .replace_all(&d, |c: &Captures| {
+                    if fqdn_ok(&c[2], &c[3]) {
+                        format!("{}{}{}", &c[1], self.get("domain", &c[2]), &c[4])
+                    } else {
+                        c[0].to_string()
+                    }
+                })
+                .into_owned();
+            if next == d {
+                break;
+            }
+            d = next;
+        }
+        d = p
             .any_guid
             .replace_all(&d, |c: &Captures| self.get("id", &c[0].to_lowercase()))
             .into_owned();
-        format!("{d}{}", self.mask(name))
+        format!("{d}{name}")
     }
+}
+
+/// A DNS-like folder name, not an archive ("x.tar.gz") or a vendor folder.
+fn fqdn_ok(name: &str, tld: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    !matches!(
+        tld.to_ascii_lowercase().as_str(),
+        "zip" | "gz" | "cab" | "7z" | "tar" | "log" | "etl" | "evtx" | "txt" | "xml" | "json"
+    ) && !l.starts_with("microsoft.")
+        && !l.starts_with("windows.")
+        && !l.starts_with("system.")
 }
 
 fn is_builtin_profile(name: &str) -> bool {
@@ -315,8 +757,8 @@ fn is_builtin_profile(name: &str) -> bool {
     ) || name.starts_with('<')
 }
 
-fn fnv(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
+fn fnv(s: &str, salt: u64) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325 ^ salt;
     for b in s.bytes() {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
@@ -424,6 +866,182 @@ mod tests {
         assert_eq!(
             m.mask(r#"path "C:\\Windows\\Temp""#),
             r#"path "C:\\Windows\\Temp""#
+        );
+    }
+
+    /// B1: a user or host found in a message is masked as a word in folder
+    /// and file names too, with the same placeholder.
+    #[test]
+    fn found_values_are_literals_everywhere() {
+        let msg = r"user C:\Users\kkuser\x computername: KKHOST-1";
+        let paths = [
+            "t2.zip/(1) FoldersFiles x/kkuser_install.log",
+            "t2.zip/(2) FoldersFiles kkuser/b.log",
+            "t2.zip/(3) FoldersFiles KKHOST-1/c.log",
+            "t2.zip/(5) FoldersFiles x/KKHOST-1_setup.log",
+        ];
+        let m = Masker::build_with_paths([msg], paths, &[]);
+        let t = m.mask(msg);
+        assert_eq!(t, r"user C:\Users\<user-1>\x computername: <host-1>");
+        let out: Vec<String> = paths.iter().map(|p| m.mask_path(p)).collect();
+        assert_eq!(out[0], "t2.zip/(1) FoldersFiles x/<user-1>_install.log");
+        assert_eq!(out[1], "t2.zip/(2) FoldersFiles <user-1>/b.log");
+        assert_eq!(out[2], "t2.zip/(3) FoldersFiles <host-1>/c.log");
+        assert_eq!(out[3], "t2.zip/(5) FoldersFiles x/<host-1>_setup.log");
+        // a literal is a word: not inside a longer one, not inside a placeholder
+        assert_eq!(m.mask("kkusers KKHOST-10"), "kkusers KKHOST-10");
+    }
+
+    /// B2: profile names with blanks or underscores are masked in full.
+    #[test]
+    fn profile_names_with_blanks_and_underscores() {
+        let paths = [
+            "p.zip/(66) FoldersFiles Users_erika_beispiel_AppData_Local_Temp/a1.log",
+            "p.zip/(67) FoldersFiles Users_Erika Beispiel_AppData_Local_Temp/a2.log",
+            "p.zip/Users/Otto Normal/AppData/a5.log",
+            "p.zip/(75) FoldersFiles documents and settings_yyuser_temp/a8.log",
+            "p.zip/(78) FoldersFiles Users_Erika Beispiel/a9.log",
+        ];
+        let m = Masker::build_with_paths(std::iter::empty(), paths, &[]);
+        for p in paths {
+            let o = m.mask_path(p);
+            for leak in [
+                "erika", "Erika", "beispiel", "Beispiel", "Otto", "Normal", "yyuser",
+            ] {
+                assert!(!o.contains(leak), "{leak} in {o}");
+            }
+        }
+        assert!(m
+            .mask_path(paths[0])
+            .contains("Users_<user-1>_AppData_Local_Temp/a1.log"));
+        // free text: "C:\Users\First Last\..." up to the separator
+        assert_eq!(
+            m.mask(r"in C:\Users\Otto Normal\AppData x"),
+            format!(r"in C:\Users\{}\AppData x", m.get("user", "Otto Normal"))
+        );
+    }
+
+    /// S1/N5: the device in "DiagLogs-<device>-<timestamp>.zip" is a host everywhere.
+    #[test]
+    fn diaglogs_package_name_is_a_host() {
+        let p = "DiagLogs-ZZHOST-555-20261217.zip/(12) Events/x.evtx";
+        let m = Masker::build_with_paths(std::iter::empty(), [p], &[]);
+        assert_eq!(
+            m.mask_path(p),
+            "DiagLogs-<host-1>-20261217.zip/(12) Events/x.evtx"
+        );
+        assert_eq!(
+            m.mask_file_name("DiagLogs-ZZHOST-555-20261217.zip"),
+            "DiagLogs-<host-1>-20261217.zip"
+        );
+        assert_eq!(m.mask("device zzhost-555 seen"), "device <host-1> seen");
+    }
+
+    /// S4: identity-bearing file names: host, GUID and the other non-standard
+    /// parts are masked; standard names stay readable.
+    #[test]
+    fn file_names_with_identity() {
+        let paths = [
+            "x/MSI_ZZHOST-888_wwuser.log",
+            "x/ZZHOST-999_uuuser_install.LOG",
+            "x/setup_11111111-2222-4333-8444-555555555555.log",
+            "x/DeviceHash_PC1.csv",
+            "x/IntuneManagementExtension.log",
+            "x/MSI4f2a1.LOG",
+        ];
+        let m = Masker::build_with_paths(std::iter::empty(), paths, &[]);
+        let out: Vec<String> = paths.iter().map(|p| m.mask_path(p)).collect();
+        for o in &out {
+            for leak in ["ZZHOST", "wwuser", "uuuser", "11111111", "PC1"] {
+                assert!(!o.contains(leak), "{leak} in {o}");
+            }
+        }
+        assert!(
+            out[0].starts_with("x/MSI_<host-") && out[0].ends_with(".log"),
+            "{}",
+            out[0]
+        );
+        assert!(out[1].ends_with("_install.LOG"), "{}", out[1]);
+        assert!(out[2].starts_with("x/setup_<id-1>"), "{}", out[2]);
+        assert_eq!(out[4], paths[4]);
+        assert_eq!(out[5], paths[5]);
+    }
+
+    /// S5: folder parts without a profile pattern.
+    #[test]
+    fn folder_parts_company_home_share_domain_host() {
+        let paths = [
+            "p.zip/(69) FoldersFiles Users_zzuser_OneDrive - Zetacorp AG_Documents/a4.log",
+            "p.zip/share/homes/qquser/a6.log",
+            "p.zip/(76) FoldersFiles x/intra.zetacorp.example/a9.log",
+            "p.zip/(70) FoldersFiles ProgramData_ZZHOST-777_Logs/a7.log",
+            r"\\fs01\homes$\amuster\x.log",
+        ];
+        let m = Masker::build_with_paths(std::iter::empty(), paths, &[]);
+        for p in paths {
+            let o = m.mask_path(p);
+            for leak in [
+                "zzuser", "Zetacorp", "qquser", "zetacorp", "intra", "ZZHOST", "amuster", "fs01",
+                "homes$",
+            ] {
+                assert!(!o.contains(leak), "{leak} in {o}");
+            }
+        }
+        assert!(
+            m.mask_path(paths[0])
+                .contains("Users_<user-1>_OneDrive - <org-1>_Documents/"),
+            "{}",
+            m.mask_path(paths[0])
+        );
+        // an unseen home share user is masked as well
+        let o = m.mask_path(r"\\fs02\users\bmuster\y.log");
+        assert!(!o.contains("bmuster") && !o.contains("fs02"), "{o}");
+        assert_eq!(m.mask("Zetacorp AG"), m.mask_literals("Zetacorp AG"));
+        assert!(!m.mask("Zetacorp AG").contains("Zetacorp"));
+    }
+
+    /// S6: UNC paths after "word:" or ">" and JSON-escaped; no URL schemes.
+    #[test]
+    fn unc_after_colon_and_json_escaped() {
+        let t = r#"x \\\\fsjson01\\dept$ and path:\\fscolon01\dept2$ <a>\\fsgt01\s$"#;
+        let m = Masker::build([t], &[]);
+        let o = m.mask(t);
+        for leak in ["fsjson01", "dept$", "fscolon01", "dept2$", "fsgt01"] {
+            assert!(!o.contains(leak), "{leak} in {o}");
+        }
+        let url = "see https://login.example.net/x and C:\\\\Windows\\\\Temp";
+        assert_eq!(Masker::build([url], &[]).mask(url), url);
+    }
+
+    /// N2: the e-mail pattern does not eat the extension of a file name.
+    #[test]
+    fn email_file_name_keeps_extension() {
+        let p = "x/vvuser@zetacorp.example.log";
+        let m = Masker::build_with_paths(std::iter::empty(), [p], &[]);
+        assert_eq!(m.mask_path(p), "x/<upn-1>.log");
+        assert!(!m.mask("host intra.zetacorp.example").contains("zetacorp"));
+    }
+
+    /// N3: home users and path GUIDs are assigned while building (counted,
+    /// sequential); unseen values get a salted hash, not a plain one.
+    #[test]
+    fn home_and_path_guids_are_counted_and_hash_is_salted() {
+        let p = "/home/kkuser/x_99999999-2222-4333-8444-555555555555/d.log";
+        let m = Masker::build_with_paths(std::iter::empty(), [p], &[]);
+        assert_eq!(m.mask_path(p), "/home/<user-1>/x_<id-1>/d.log");
+        let st = m.stats();
+        assert!(
+            st.contains(&("user".into(), 1)) && st.contains(&("id".into(), 1)),
+            "{st:?}"
+        );
+        let unsalted = format!("<user-x{:04x}>", fnv("otheruser", 0) & 0xffff);
+        let a = Masker::build_with_paths(std::iter::empty(), ["a/b"], &[]);
+        let b = Masker::build_with_paths(std::iter::empty(), ["a/b"], &[]);
+        let ha = a.mask_path("/home/otheruser/x.log");
+        let hb = b.mask_path("/home/otheruser/x.log");
+        assert!(
+            !(ha.contains(&unsalted) && hb.contains(&unsalted)),
+            "{ha} {hb}"
         );
     }
 }

@@ -490,7 +490,11 @@ fn log_query(state: State<'_, AppState>, q: Query) -> Result<Page, String> {
         .map(|e| Row {
             idx: e.idx,
             time: report::fmt_time(a, e.idx),
-            source: e.source.clone(),
+            source: if s.masked {
+                a.masker.mask_file_name(&e.source)
+            } else {
+                e.source.clone()
+            },
             component: e.component.clone(),
             thread: e.thread.clone(),
             level: level_str(e.level),
@@ -582,7 +586,11 @@ fn event_detail(state: State<'_, AppState>, idx: usize) -> Result<Detail, String
     Ok(Detail {
         idx,
         time: report::fmt_time(a, idx),
-        source: e.source.clone(),
+        source: if s.masked {
+            a.masker.mask_file_name(&e.source)
+        } else {
+            e.source.clone()
+        },
         file: if s.masked {
             a.masker.mask_path(&e.file)
         } else {

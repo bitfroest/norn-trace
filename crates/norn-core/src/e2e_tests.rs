@@ -585,9 +585,10 @@ fn findings_name_their_sources_masked_and_unmasked() {
     let msi = f.sources.iter().find(|s| s.name == "MSI4f2a1.LOG").unwrap();
     assert!(
         msi.path.starts_with("DiagLogs-<host-")
-            && msi.path.ends_with(
-                "-20261217.zip/(66) FoldersFiles Users_<user-1>_AppData_Local_Temp/MSI4f2a1.LOG"
-            ),
+            && msi
+                .path
+                .contains("-20261217.zip/(66) FoldersFiles Users_<user-")
+            && msi.path.ends_with(">_AppData_Local_Temp/MSI4f2a1.LOG"),
         "{}",
         msi.path
     );
@@ -675,4 +676,124 @@ fn origin_names_channel_and_provider() {
         "Event log: Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin (record 4711)"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Every leak case of the 0.5.2 review in one package (synthetic values only):
+/// with Mask on, none of the planted values may reach JSON, HTML, Markdown,
+/// the explorer tree or the file view.
+#[test]
+fn review_leak_cases_never_reach_masked_output() {
+    let agent = |n: usize| {
+        format!(
+            "<![LOG[[Win32App] lpExitCode 1603]LOG]!><time=\"00:0{n}:00.0000000+000\" date=\"12-01-2026\" component=\"AgentExecutor\" context=\"\" type=\"3\" thread=\"7\" file=\"\">\r\n"
+        )
+        .into_bytes()
+    };
+    let text = "<![LOG[[Win32App] lpExitCode 1603 user C:\\Users\\kkuser\\x computername: KKHOST-1 \\\\\\\\fsjson01\\\\dept$ and path:\\\\fscolon01\\dept2$ copy \\\\fs01\\homes$\\amuster\\x.log]LOG]!><time=\"00:01:00.0000000+000\" date=\"12-01-2026\" component=\"AgentExecutor\" context=\"\" type=\"3\" thread=\"7\" file=\"\">\r\n";
+    let msi = "=== Verbose logging started: 12/01/2026  00:05:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nMSI (s) (A8:BC) [00:05:01:000]: Product: Sample Tool -- Installation failed.\r\nMSI (s) (A8:BC) [00:05:01:010]: Windows Installer installed the product. Product Name: Sample Tool. Product Version: 1.0.0. Installation success or error status: 1603.\r\n";
+    let names = [
+        "(66) FoldersFiles Users_erika_beispiel_AppData_Local_Temp/a1.log",
+        "(67) FoldersFiles Users_Erika Beispiel_AppData_Local_Temp/a2.log",
+        "(68) FoldersFiles C_Users_ERIKAB~1_AppData/a3.log",
+        "(69) FoldersFiles Users_zzuser_OneDrive - Zetacorp AG_Documents/a4.log",
+        "Users/Otto Normal/AppData/a5.log",
+        "share/homes/qquser/a6.log",
+        "(70) FoldersFiles ProgramData_ZZHOST-777_Logs/a7.log",
+        "(71) FoldersFiles x/MSI_ZZHOST-888_wwuser.log",
+        "(72) FoldersFiles x/setup_11111111-2222-4333-8444-555555555555.log",
+        "(73) FoldersFiles x/vvuser@zetacorp.example.log",
+        "(74) FoldersFiles x/\"><img src=x onerror=alert(1)>.log",
+        "(75) FoldersFiles documents and settings_yyuser_temp/a8.log",
+        "(76) FoldersFiles x/intra.zetacorp.example/a9.log",
+        "(1) FoldersFiles x/kkuser_install.log",
+        "(2) FoldersFiles kkuser/b.log",
+        "(3) FoldersFiles KKHOST-1/c.log",
+        "(4) FoldersFiles x_99999999-2222-4333-8444-555555555555/d.log",
+        "(5) FoldersFiles x/KKHOST-1_setup.log",
+    ];
+    let mut entries: Vec<(&str, Vec<u8>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            (
+                *n,
+                if i >= 13 {
+                    text.as_bytes().to_vec()
+                } else {
+                    agent(i % 9)
+                },
+            )
+        })
+        .collect();
+    entries.push((
+        "(77) FoldersFiles x/ZZHOST-999_uuuser_install.LOG",
+        msi.as_bytes().to_vec(),
+    ));
+    let dir = tmp("leaks");
+    let zip = dir.join("DiagLogs-ZZHOST-555-20261217.zip");
+    std::fs::write(&zip, zip_with(&entries)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![zip],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let mut outputs = vec![
+        ("json", crate::report::to_json(&r)),
+        ("html", crate::render::html(&r)),
+        ("md", crate::render::markdown(&r)),
+    ];
+    let tree = explore::tree(&a, true);
+    let tree_paths: Vec<String> = tree.iter().map(|t| t.path.clone()).collect();
+    outputs.push(("tree", tree_paths.join("\n")));
+    let views: Vec<String> = (0..tree.len())
+        .filter_map(|id| explore::open(&a, id, true).ok())
+        .map(|v| v.path)
+        .collect();
+    outputs.push(("view", views.join("\n")));
+    let planted = [
+        "erika",
+        "beispiel",
+        "erikab~1",
+        "zzuser",
+        "zetacorp",
+        "otto normal",
+        " normal/",
+        "qquser",
+        "zzhost",
+        "wwuser",
+        "11111111-2222-4333",
+        "vvuser",
+        "yyuser",
+        "intra.",
+        "uuuser",
+        "kkuser",
+        "kkhost",
+        "fsjson01",
+        "dept$",
+        "fscolon01",
+        "dept2$",
+        "99999999-2222",
+        "amuster",
+        "homes$",
+    ];
+    for (what, out) in &outputs {
+        let low = out.to_lowercase();
+        for leak in planted {
+            let line = low.lines().find(|l| l.contains(leak)).unwrap_or("");
+            assert!(!low.contains(leak), "{leak} in masked {what}: {line}");
+        }
+    }
+    // N1: no raw HTML from a file name in Markdown or HTML
+    // (inside a code span it is inert)
+    for l in outputs[2].1.lines().filter(|l| l.contains("<img")) {
+        let outside: String = l.split('`').step_by(2).collect();
+        assert!(!outside.contains("<img"), "raw <img in md: {l}");
+    }
+    assert!(!outputs[1].1.contains("<img"), "raw <img in html");
+    // file names that carry no identity stay readable
+    assert!(outputs[0].1.contains("a1.log") && outputs[0].1.contains("install.LOG"));
+    // S3: the GUI fold key of clusters is no longer built from the source name
+    let js = include_str!("../../norn-app/ui/app.js");
+    assert!(!js.contains("c:${c.source}"));
 }

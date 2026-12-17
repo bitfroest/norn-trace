@@ -68,7 +68,7 @@ pub fn tree(a: &Analysis, masked: bool) -> Vec<TreeItem> {
             TreeItem {
                 id,
                 path: if masked {
-                    a.masker.mask(&t.path)
+                    a.masker.mask_path(&t.path)
                 } else {
                     t.path.clone()
                 },
@@ -236,7 +236,11 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
     }
     Ok(FileView {
         id,
-        path: mask(&t.path),
+        path: if masked {
+            a.masker.mask_path(&t.path)
+        } else {
+            t.path.clone()
+        },
         kind: t.kind,
         mode,
         note,
