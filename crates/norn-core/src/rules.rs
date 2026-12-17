@@ -77,22 +77,22 @@ pub const DETECTORS: &[&str] = &[
 
 impl Rule {
     pub fn compile(def: RuleDef) -> Result<Rule, String> {
-        let ctx = |e: regex::Error| format!("Regel {}: {e}", def.id);
+        let ctx = |e: regex::Error| format!("rule {}: {e}", def.id);
         if matches!(def.severity, Severity::Noise | Severity::Context)
             && def.reason.trim().is_empty()
         {
             return Err(format!(
-                "Regel {}: severity {} braucht eine Begründung (reason)",
+                "rule {}: severity {} needs a justification (reason)",
                 def.id,
                 def.severity.as_str()
             ));
         }
         if def.matcher.is_none() && def.detector.is_none() {
-            return Err(format!("Regel {}: weder match noch detector", def.id));
+            return Err(format!("rule {}: neither match nor detector", def.id));
         }
         if let Some(d) = &def.detector {
             if !DETECTORS.contains(&d.as_str()) {
-                return Err(format!("Regel {}: unbekannter detector {d}", def.id));
+                return Err(format!("rule {}: unknown detector {d}", def.id));
             }
         }
         let m = def.matcher.clone().unwrap_or_default();
@@ -103,7 +103,7 @@ impl Rule {
             .transpose()
             .map_err(ctx)?;
         if def.matcher.is_some() && re.is_none() {
-            return Err(format!("Regel {}: match ohne regex", def.id));
+            return Err(format!("rule {}: match without regex", def.id));
         }
         let not_re = m
             .not_regex
@@ -238,7 +238,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             .clone()
             .unwrap_or_else(|| default_test_source(r));
         if r.def.tests.should_match.is_empty() {
-            fails.push(format!("{}: kein Testfall (tests.match)", r.def.id));
+            fails.push(format!("{}: no test case (tests.match)", r.def.id));
         }
         let comp = r.def.tests.component.clone().unwrap_or_default();
         for line in &r.def.tests.should_match {
@@ -246,7 +246,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             ev.level = Level::Error;
             ev.component = comp.clone();
             if !r.matches(&ev) {
-                fails.push(format!("{}: trifft nicht auf «{line}»", r.def.id));
+                fails.push(format!("{}: does not match \"{line}\"", r.def.id));
             }
         }
         for line in &r.def.tests.no_match {
@@ -254,7 +254,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             ev.level = Level::Error;
             ev.component = comp.clone();
             if r.matches(&ev) {
-                fails.push(format!("{}: trifft fälschlich auf «{line}»", r.def.id));
+                fails.push(format!("{}: wrongly matches \"{line}\"", r.def.id));
             }
         }
     }

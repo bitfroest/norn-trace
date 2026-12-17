@@ -9,7 +9,7 @@ order = {"blocker": 0, "warning": 1, "context": 2, "noise": 3}
 rules.sort(key=lambda r: (order[r["severity"]], r["id"]))
 out = ["# Rules", "",
        "Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. "
-       "Rule texts are German (the reports are German); this page lists them as they ship.", "",
+       "This page lists the rule texts as they ship.", "",
        f"{len(rules)} built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), "
        "checked by `cargo test` and by `norn-trace rules`.", "",
        "## Format", "", "```yaml",

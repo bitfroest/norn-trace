@@ -4,11 +4,11 @@
 
 - id: WIN32-EXIT-1603
   severity: blocker
-  title: "Installation mit Exit-Code 1603 (schwerer Fehler) abgebrochen"
+  title: "Installation aborted with exit code 1603 (fatal error)"
   match:
     regex: '(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)'
-  cause: "Windows Installer meldet ERROR_INSTALL_FAILURE: während der Installation trat ein schwerer Fehler auf. Häufig: fehlende Voraussetzung, laufender Prozess sperrt Dateien, fehlende Rechte im SYSTEM-Kontext, abgebrochene Custom Action."
-  fix: "MSI-Log des Installers prüfen (msiexec /l*v), dort die erste Zeile mit «Return value 3» suchen; die Aktion davor ist meist die Ursache. Installationsbefehl lokal als SYSTEM testen (psexec -s)."
+  cause: "Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. Common causes: missing prerequisite, a running process locking files, missing permissions in SYSTEM context, a failed custom action."
+  fix: "Check the installer's MSI log (msiexec /l*v) and find the first line with 'Return value 3'; the action just before it is usually the cause. Test the install command locally as SYSTEM (psexec -s)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -21,11 +21,11 @@
 
 - id: WIN32-EXIT-1618
   severity: warning
-  title: "Andere Installation lief gerade (1618)"
+  title: "Another installation was in progress (1618)"
   match:
     regex: '(?i)(lpExitCode[: ]+1618\b|error status: 1618\b|exit code \[1618\])'
-  cause: "ERROR_INSTALL_ALREADY_RUNNING: Eine andere Windows-Installer-Installation war aktiv (z. B. Windows Update, eine andere App oder ein Benutzer-Setup)."
-  fix: "Meist erledigt sich das beim nächsten Versuch (Intune wertet 1618 standardmässig als «Wiederholen»). Häuft es sich, Abhängigkeiten/Reihenfolge prüfen und nach hängenden msiexec-Prozessen suchen."
+  cause: "ERROR_INSTALL_ALREADY_RUNNING: another Windows Installer installation was active (e.g. Windows Update, another app or a user setup)."
+  fix: "Usually resolves itself on the next attempt (by default Intune treats 1618 as 'Retry'). If it recurs, check dependencies/ordering and look for hung msiexec processes."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -34,11 +34,11 @@
 
 - id: WIN32-EXIT-1638
   severity: blocker
-  title: "Andere Version des Produkts bereits installiert (1638)"
+  title: "Another version of the product is already installed (1638)"
   match:
     regex: '(?i)(lpExitCode[: ]+1638\b|error status: 1638\b|exit code \[1638\])'
-  cause: "ERROR_PRODUCT_VERSION: Eine andere Version dieses Produkts ist bereits installiert; ein Parallel- oder Downgrade-Install ist nicht möglich."
-  fix: "Alte Version vorher deinstallieren (Supersedence mit «Deinstallieren» oder Uninstall im Paket) und die Erkennungsregel auf die Zielversion prüfen."
+  cause: "ERROR_PRODUCT_VERSION: another version of this product is already installed; a side-by-side or downgrade installation is not possible."
+  fix: "Uninstall the old version first (supersedence with 'Uninstall previous version' or an uninstall step in the package) and verify that the detection rule targets the new version."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -47,12 +47,12 @@
 
 - id: WIN32-EXIT-3010
   severity: context
-  reason: "Erfolg mit ausstehendem Neustart; erst problematisch, wenn der Neustart ausbleibt (siehe REBOOT-PENDING-3010)."
-  title: "Installation erfolgreich, Neustart erforderlich (3010)"
+  reason: "Success with a pending restart; only a problem if the restart never happens (see REBOOT-PENDING-3010)."
+  title: "Installation succeeded, restart required (3010)"
   match:
     regex: '(?i)(lpExitCode[: ]+3010\b|error status: 3010\b|exit code \[3010\])'
-  cause: "ERROR_SUCCESS_REBOOT_REQUIRED: Die Installation war erfolgreich, wird aber erst nach einem Neustart wirksam."
-  fix: "Neustart-Verhalten der App in Intune prüfen (Geräteneustartverhalten, Rückgabecode 3010 = Soft-Reboot)."
+  cause: "ERROR_SUCCESS_REBOOT_REQUIRED: the installation succeeded but only takes effect after a restart."
+  fix: "Check the app's restart settings in Intune (Device restart behavior; return code 3010 = Soft reboot)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -61,12 +61,12 @@
 
 - id: WIN32-EXIT-1641
   severity: context
-  reason: "Der Installer hat selbst einen Neustart ausgelöst; erwartetes Verhalten, sofern so gewollt."
-  title: "Installer hat einen Neustart ausgelöst (1641)"
+  reason: "The installer initiated a restart itself; expected behavior if intended."
+  title: "Installer initiated a restart (1641)"
   match:
     regex: '(?i)(lpExitCode[: ]+1641\b|error status: 1641\b|exit code \[1641\])'
-  cause: "ERROR_SUCCESS_REBOOT_INITIATED: Der Installer hat einen Neustart eingeleitet."
-  fix: "Falls unerwartet: Installationsbefehl um REBOOT=ReallySuppress bzw. /norestart ergänzen und das Neustartverhalten über Intune steuern."
+  cause: "ERROR_SUCCESS_REBOOT_INITIATED: the installer initiated a restart."
+  fix: "If unexpected: add REBOOT=ReallySuppress or /norestart to the install command and control restart behavior through Intune."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -75,11 +75,11 @@
 
 - id: WIN32-EXIT-UNMAPPED
   severity: blocker
-  title: "Exit-Code ohne Zuordnung: Intune wertet die Installation als fehlgeschlagen"
+  title: "Unmapped exit code: Intune treats the installation as failed"
   match:
     regex: '(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)'
-  cause: "Der Installer endete mit einem Exit-Code, der in den Rückgabecodes der App nicht hinterlegt ist. Die IME setzt den Status dann auf «Fehler» (Setting enforcementState as: Error … without mapping)."
-  fix: "Exit-Code nachschlagen (norn-trace codes <code>). Ist er ein legitimer Erfolgscode des Herstellers, in Intune unter Rückgabecodes eintragen; sonst die Ursache im Installer-Log (MSI/PSADT) suchen."
+  cause: "The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping)."
+  fix: "Look up the exit code (norn-trace codes <code>). If it is a legitimate vendor success code, add it under Return codes in Intune; otherwise look for the cause in the installer log (MSI/PSADT)."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
   tests:
@@ -88,11 +88,11 @@
 
 - id: PSADT-EXIT-60001
   severity: blocker
-  title: "PSAppDeployToolkit: Fehler im Deploy-Skript (60001)"
+  title: "PSAppDeployToolkit: error in the deploy script (60001)"
   match:
     regex: '(?i)(exit code \[60001\]|lpExitCode[: ]+60001\b|lpExitCode: 60001 of app)'
-  cause: "PSADT-Exit-Code 60001: «An error occurred in Invoke-AppDeployToolkit.ps1. Check your script syntax use.» Das Deploy-Skript ist mit einer Ausnahme abgebrochen."
-  fix: "PSADT-Log der App (…_PSAppDeployToolkit_Install.log im IME-Logordner oder C:\\Windows\\Logs\\Software) öffnen und die letzte Fehlermeldung vor dem Abbruch lesen."
+  cause: "PSADT exit code 60001: 'An error occurred in Invoke-AppDeployToolkit.ps1. Check your script syntax use.' The deploy script aborted with an exception."
+  fix: "Open the app's PSADT log (…_PSAppDeployToolkit_Install.log in the IME log folder or C:\\Windows\\Logs\\Software) and read the last error message before the abort."
   refs:
     - https://psappdeploytoolkit.com/docs/reference/exit-codes
   tests:
@@ -101,12 +101,12 @@
 
 - id: PSADT-EXIT-FAILED
   severity: blocker
-  title: "PSAppDeployToolkit meldet fehlgeschlagene Ausführung"
+  title: "PSAppDeployToolkit reports a failed run"
   match:
     regex: '(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]'
     not: '(?i)exit code \[(3010|1641|60001)\]'
-  cause: "Das PSADT-Paket hat mit einem Fehlercode geendet."
-  fix: "Im PSADT-Log die Zeilen vor «exit code» lesen; Code nachschlagen (norn-trace codes <code>)."
+  cause: "The PSADT package exited with an error code."
+  fix: "In the PSADT log, read the lines before 'exit code'; look up the code (norn-trace codes <code>)."
   refs:
     - https://psappdeploytoolkit.com/docs/reference/exit-codes
   tests:
@@ -115,11 +115,11 @@
 
 - id: MSI-RETURN-VALUE-3
   severity: blocker
-  title: "MSI-Aktion fehlgeschlagen (Return value 3)"
+  title: "MSI action failed (Return value 3)"
   match:
     regex: 'Return value 3\.?'
-  cause: "Eine Windows-Installer-Aktion ist fehlgeschlagen; die Installation wird zurückgerollt. Die Aktion in derselben Zeile bzw. die Zeilen davor zeigen die Ursache."
-  fix: "Im MSI-Log die erste Zeile mit «Return value 3» und die 20 Zeilen davor lesen (oft eine Custom Action, eine fehlende Datei oder ein Rechteproblem)."
+  cause: "A Windows Installer action failed; the installation is rolled back. The action on the same line or the lines before it show the cause."
+  fix: "In the MSI log, read the first line with 'Return value 3' and the 20 lines before it (often a custom action, a missing file or a permissions problem)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -128,11 +128,11 @@
 
 - id: INSTALL-NOT-DETECTED
   severity: blocker
-  title: "App nach Installation nicht erkannt (0x87D1041C)"
+  title: "App not detected after installation (0x87D1041C)"
   match:
     regex: '(?i)(0x87D1041C|-2016345060)'
-  cause: "Intune: «The application was not detected after installation completed successfully.» Der Installer meldete Erfolg, die Erkennungsregel findet die App aber nicht."
-  fix: "Erkennungsregel gegen das reale Ergebnis prüfen (Pfad, Version, Registry-Schlüssel, 32/64-Bit-Pfad WOW6432Node, Benutzer- vs. Systemkontext)."
+  cause: "Intune: 'The application was not detected after installation completed successfully.' The installer reported success, but the detection rule does not find the app."
+  fix: "Check the detection rule against the actual result (path, version, registry key, 32/64-bit path WOW6432Node, user vs. system context)."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes
   tests:
@@ -141,12 +141,12 @@
 
 - id: CODE-87D13B9F
   severity: context
-  reason: "Microsoft dokumentiert diesen Code nur für iOS/iPadOS (VPP-Update verfügbar); für Windows-Apps ist keine Bedeutung belegt."
-  title: "Code 0x87D13B9F gemeldet"
+  reason: "Microsoft documents this code only for iOS/iPadOS (VPP update available); no meaning is documented for Windows apps."
+  title: "Code 0x87D13B9F reported"
   match:
     regex: '(?i)(0x87D13B9F|-2016330849)'
-  cause: "Laut Microsoft-Tabelle der App-Installationsfehler: «The VPP App has an update available» (iOS/iPadOS)."
-  fix: "Bei Windows-Geräten den Ablauf der betroffenen App in der Zeitachse prüfen; der Code allein erklärt keinen Windows-Fehler."
+  cause: "According to Microsoft's table of app installation errors: 'The VPP App has an update available' (iOS/iPadOS)."
+  fix: "On Windows devices, check the affected app's sequence in the timeline; the code alone does not explain a Windows error."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes
   tests:
@@ -155,12 +155,12 @@
 
 - id: FILE-NOT-FOUND
   severity: warning
-  title: "Datei nicht gefunden (0x80070002)"
+  title: "File not found (0x80070002)"
   match:
     regex: '(?i)(0x80070002|-2147024894)'
     source: '(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|msi|registry)$'
-  cause: "ERROR_FILE_NOT_FOUND: Eine angegebene Datei existiert nicht. Bei Win32-Apps oft ein falscher Installationsbefehl, eine fehlende Datei im .intunewin-Paket oder ein falsches Arbeitsverzeichnis."
-  fix: "Installationsbefehl und Paketinhalt vergleichen; relativen Pfad im IMECache prüfen."
+  cause: "ERROR_FILE_NOT_FOUND: a specified file does not exist. For Win32 apps often a wrong install command, a file missing from the .intunewin package or a wrong working directory."
+  fix: "Compare the install command with the package contents; check the relative path in the IMECache."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
   tests:
@@ -169,13 +169,13 @@
 
 - id: ACCESS-DENIED
   severity: warning
-  title: "Zugriff verweigert (0x80070005)"
+  title: "Access denied (0x80070005)"
   match:
     regex: '(?i)(0x80070005|-2147024891|access (is )?denied|UnauthorizedAccessException)'
     not: '(?i)pending delete until reboot'
     source: '(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|msi|registry)$'
-  cause: "ERROR_ACCESS_DENIED: Der ausführende Kontext (SYSTEM oder Benutzer) hat keine Rechte auf die Ressource."
-  fix: "Installationskontext (System/Benutzer) der App bzw. «Als angemeldeter Benutzer ausführen» des Skripts prüfen; AppLocker/WDAC-Ereignisse in der Zeitachse ansehen."
+  cause: "ERROR_ACCESS_DENIED: the executing context (SYSTEM or user) has no permissions on the resource."
+  fix: "Check the app's install behavior (System/User) or the script's 'Run this script using the logged on credentials' setting; review AppLocker/WDAC events in the timeline."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
   tests:
@@ -184,11 +184,11 @@
 
 - id: DISK-FULL
   severity: blocker
-  title: "Zu wenig Speicherplatz"
+  title: "Not enough disk space"
   match:
     regex: '(?i)(0x80070070|-2147024784|ERROR_DISK_FULL|not enough (disk )?space|insufficient (disk )?space)'
-  cause: "ERROR_DISK_FULL: Auf dem Datenträger ist nicht genug Platz für Download, Entpacken oder Installation."
-  fix: "Freien Platz auf C: prüfen (IMECache und Content-Staging brauchen etwa das Doppelte der Paketgrösse)."
+  cause: "ERROR_DISK_FULL: not enough space on the disk for download, extraction or installation."
+  fix: "Check free space on C: (IMECache and content staging need about twice the package size)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
   tests:
@@ -197,13 +197,13 @@
 
 - id: DOWNLOAD-ERROR
   severity: blocker
-  title: "Download des App-Inhalts fehlgeschlagen"
+  title: "Download of app content failed"
   match:
     regex: '(?i)("NewValue":"ErrorDownloadingContent"|download (failed|error)|failed to download)'
     not: '(?i)Adding new state transition'
     source: '(?i)^(appworkload|intunemanagementextension|appactionprocessor)$'
-  cause: "Der Inhalt (.intunewin) konnte nicht heruntergeladen werden; Netzwerk, Proxy, Delivery Optimization oder CDN-Erreichbarkeit."
-  fix: "Erreichbarkeit der Intune-CDN-Endpunkte und Proxy/SSL-Inspection prüfen; Delivery-Optimization-Ereignisse und freien Speicher kontrollieren."
+  cause: "The content (.intunewin) could not be downloaded; network, proxy, Delivery Optimization or CDN reachability."
+  fix: "Check reachability of the Intune CDN endpoints and proxy/SSL inspection; review Delivery Optimization events and free disk space."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -212,13 +212,13 @@
 
 - id: DOWNLOAD-HASH-MISMATCH
   severity: blocker
-  title: "Hash-Prüfung des Downloads fehlgeschlagen"
+  title: "Download hash validation failed"
   match:
     regex: '(?i)(hash (validation|verification|check) (fail|did not pass|mismatch)|hash mismatch|hash doesn.?t match|failed to verify (the )?hash)'
     # Only the IME download path; MSI patch notes and Defender MOF hashes are unrelated.
     source: '(?i)^(appworkload|intunemanagementextension|appactionprocessor)$'
-  cause: "Der heruntergeladene Inhalt passt nicht zum erwarteten Hash: beschädigter oder veränderter Download (Proxy, SSL-Inspection, Cache)."
-  fix: "Proxy/SSL-Inspection für die Intune-Content-Endpunkte ausnehmen; IME-Content-Cache leeren und erneut synchronisieren."
+  cause: "The downloaded content does not match the expected hash: corrupted or modified download (proxy, SSL inspection, cache)."
+  fix: "Exempt the Intune content endpoints from proxy/SSL inspection; clear the IME content cache and sync again."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -227,11 +227,11 @@
 
 - id: DOWNLOAD-TIMEOUT
   severity: warning
-  title: "Netzwerk-Zeitüberschreitung beim Download"
+  title: "Network timeout during download"
   match:
     regex: '(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT|download[^\n]{0,60}(timed out|timeout reached))'
-  cause: "Die Verbindung zum Download-Server lief in eine Zeitüberschreitung (WinINet 12002)."
-  fix: "Netzwerkpfad, Proxy und Bandbreite prüfen; bei grossen Paketen Delivery Optimization und Download-Zeitfenster kontrollieren."
+  cause: "The connection to the download server timed out (WinINet 12002)."
+  fix: "Check network path, proxy and bandwidth; for large packages review Delivery Optimization and download time windows."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
   tests:
@@ -240,12 +240,12 @@
 
 - id: INSTALL-TIMEOUT
   severity: blocker
-  title: "Installer überschritt die Zeitgrenze"
+  title: "Installer exceeded the time limit"
   match:
     regex: '(?i)(install(er|ation)?[^\n]{0,60}(timed out|time-?out (reached|expired|occurred))|process (has )?timed out)'
     not: '(?i)timeout milliseconds'
-  cause: "Der Installer lief länger als die erlaubte Installationszeit (Standard 60 Minuten) und wurde beendet."
-  fix: "Prüfen, ob der Installer auf eine Eingabe wartet (fehlende Silent-Parameter, Dialog im SYSTEM-Kontext); maximale Installationszeit der App anpassen."
+  cause: "The installer ran longer than the allowed installation time (default 60 minutes) and was terminated."
+  fix: "Check whether the installer is waiting for input (missing silent parameters, dialog in SYSTEM context); adjust the app's 'Installation time required (mins)'."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
   tests:
@@ -254,13 +254,13 @@
 
 - id: SCRIPT-TIMEOUT
   severity: blocker
-  title: "Skript überschritt die Zeitgrenze"
+  title: "Script exceeded the time limit"
   match:
     regex: '(?i)(script|powershell|agent ?executor)[^\n]{0,80}(timed out|time-?out (reached|expired|occurred)|timeout exceeded)'
     not: '(?i)(timeout milliseconds|\.timeout\b|TimeoutFilePath)'
     source: '(?i)(agentexecutor|healthscripts|intunemanagementextension|appworkload|sensor)'
-  cause: "Ein PowerShell-Skript (Plattform-Skript, Remediation oder Erkennungsskript) lief zu lange und wurde abgebrochen."
-  fix: "Skript auf Wartezustände prüfen (Eingabeaufforderungen, Netzwerkzugriffe ohne Timeout); lokal im selben Kontext mit Zeitmessung ausführen."
+  cause: "A PowerShell script (platform script, remediation or detection script) ran too long and was aborted."
+  fix: "Check the script for blocking waits (prompts, network calls without a timeout); run it locally in the same context and time it."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
   tests:
@@ -269,12 +269,12 @@
 
 - id: SCRIPT-32BIT
   severity: context
-  reason: "Kein Fehler, aber häufige Ursache für «Registry-Wert nicht gefunden» oder falsche Pfade."
-  title: "Skript läuft als 32-Bit-Prozess auf 64-Bit-Windows"
+  reason: "Not an error, but a common cause of 'registry value not found' or wrong paths."
+  title: "Script runs as a 32-bit process on 64-bit Windows"
   match:
     regex: '(?i)(runAs32BitOn64\s*=\s*True|RunAs32Bit:\s*1\b)'
-  cause: "Das Skript läuft im 32-Bit-PowerShell: Zugriffe auf HKLM\\SOFTWARE werden nach WOW6432Node und auf System32 nach SysWOW64 umgeleitet."
-  fix: "In der Skript- bzw. Erkennungseinstellung «Skript als 32-Bit-Prozess auf 64-Bit-Clients ausführen» auf «Nein» setzen oder Pfade mit Sysnative/Registry-Views ansprechen."
+  cause: "The script runs in 32-bit PowerShell: access to HKLM\\SOFTWARE is redirected to WOW6432Node and access to System32 to SysWOW64."
+  fix: "Set 'Run script as 32-bit process on 64-bit clients' to 'No' in the script or detection settings, or address paths via Sysnative/registry views."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
   tests:
@@ -283,14 +283,14 @@
 
 - id: SCRIPT-SIGNATURE-POLICY
   severity: blocker
-  title: "Skript durch Signatur- oder Ausführungsrichtlinie blockiert"
+  title: "Script blocked by signature or execution policy"
   match:
     regex: '(?i)(is not digitally signed|running scripts is disabled|execution of scripts is disabled|PSSecurityException|UnauthorizedAccess.*about_Execution_Policies)'
-    # MSI logs print «SOFTWARE RESTRICTION POLICY: … is not digitally signed» as info for every unsigned package.
+    # MSI logs print "SOFTWARE RESTRICTION POLICY: … is not digitally signed" as info for every unsigned package.
     not: '(?i)SOFTWARE RESTRICTION POLICY'
     source: '(?i)^(agentexecutor|healthscripts|intunemanagementextension|appworkload|psadt)$'
-  cause: "PowerShell verweigert die Ausführung wegen Signaturprüfung oder Ausführungsrichtlinie."
-  fix: "Option «Skriptsignaturprüfung erzwingen» prüfen bzw. Skript signieren; GPO-Ausführungsrichtlinie (AllSigned) gegen IME-Skripte abgleichen."
+  cause: "PowerShell refuses to run the script because of signature checking or execution policy."
+  fix: "Check the 'Enforce script signature check' option or sign the script; reconcile the GPO execution policy (AllSigned) with IME scripts."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
   tests:
@@ -299,12 +299,12 @@
 
 - id: SCRIPT-STDERR
   severity: warning
-  title: "Skript schrieb in den Fehlerkanal"
+  title: "Script wrote to the error stream"
   match:
     regex: '(?i)error from script =\s*\S'
     source: '(?i)agentexecutor'
-  cause: "Das PowerShell-Skript hat Fehlerausgaben erzeugt (stderr). Das muss kein Abbruch sein, zeigt aber Ausnahmen im Skript."
-  fix: "Fehlertext in der Belegzeile lesen; Skript lokal im gleichen Kontext (SYSTEM/Benutzer, 32/64 Bit) testen."
+  cause: "The PowerShell script produced error output (stderr). This is not necessarily an abort, but it reveals exceptions in the script."
+  fix: "Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit)."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
   tests:
@@ -313,12 +313,12 @@
 
 - id: REMEDIATION-FAILED
   severity: warning
-  title: "Remediation hat das Problem nicht behoben"
+  title: "Remediation did not fix the issue"
   match:
     regex: '(?i)(the post detection script result for [0-9a-f-]{36} is False|remediation script exit code is [1-9]\d*)'
     source: '(?i)(healthscripts|intunemanagementextension)'
-  cause: "Nach dem Korrekturskript meldet das Erkennungsskript weiterhin «nicht konform» bzw. das Korrekturskript endete mit Fehler."
-  fix: "Korrektur- und Erkennungsskript gemeinsam lokal testen; prüfen, ob die Korrektur im richtigen Kontext (System/Benutzer) wirkt."
+  cause: "After the remediation script ran, the detection script still reports 'not compliant', or the remediation script exited with an error."
+  fix: "Test the remediation and detection scripts together locally; check that the remediation takes effect in the right context (System/User)."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
   tests:
@@ -327,12 +327,12 @@
 
 - id: REQUIREMENT-NOT-MET
   severity: context
-  reason: "Gewolltes Verhalten, wenn die Anforderung bewusst gesetzt ist; erklärt den Status «Nicht anwendbar»."
-  title: "Anforderungsregel nicht erfüllt: App wird nicht installiert"
+  reason: "Intended behavior when the requirement is set deliberately; explains the 'Not applicable' status."
+  title: "Requirement rule not met: app will not be installed"
   match:
     regex: '(?i)(result of requirementMet: False|applicability state: NotApplicable|applicability: NotApplicable)'
-  cause: "Eine Anforderungsregel (Skript, Registry, Datei, OS, Architektur) ist auf diesem Gerät nicht erfüllt."
-  fix: "Anforderungsregeln der App gegen das Gerät prüfen, falls die App hier erwartet wird."
+  cause: "A requirement rule (script, registry, file, OS, architecture) is not met on this device."
+  fix: "If the app is expected on this device, check its requirement rules against the device."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
   tests:
@@ -341,11 +341,11 @@
 
 - id: DETECTION-ERROR
   severity: warning
-  title: "Erkennung fehlgeschlagen (Status nicht ermittelbar)"
+  title: "Detection failed (state could not be determined)"
   match:
     regex: '(?i)Detection for policy with id: [0-9a-f-]{36} resulted in action status: Failed'
-  cause: "Die Erkennung (Detection) der App lief nicht durch; der Zustand bleibt «NotComputed». Bei WinGet-Apps oft Store-/WinGet-Quelle nicht erreichbar."
-  fix: "Zugehörige WinGet- bzw. Erkennungsskript-Zeilen in der Zeitachse prüfen; bei WinGet die Erreichbarkeit der Store-Quelle kontrollieren."
+  cause: "The app's detection did not complete; the state remains 'NotComputed'. For WinGet apps the Store/WinGet source is often unreachable."
+  fix: "Check the related WinGet or detection script lines in the timeline; for WinGet, verify that the Store source is reachable."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
   tests:
@@ -354,11 +354,11 @@
 
 - id: WINGET-ERROR
   severity: warning
-  title: "WinGet meldet einen Fehlercode"
+  title: "WinGet reports an error code"
   match:
     regex: '(?i)(APPINSTALLER_CLI_ERROR_[A-Z_]+|0x8A15[0-9A-F]{4})'
-  cause: "WinGet (App Installer) hat einen eigenen Fehlercode zurückgegeben; Bedeutung siehe Code-Erklärung."
-  fix: "Code in der Erklärung lesen; WinGet-Logs (%TEMP%\\winget, DiagOutputDir) prüfen."
+  cause: "WinGet (App Installer) returned its own error code; see the code explanation for its meaning."
+  fix: "Read the code explanation; check the WinGet logs (%TEMP%\\winget, DiagOutputDir)."
   refs:
     - https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
   tests:
@@ -367,11 +367,11 @@
 
 - id: ENROLL-DEVICE-NOT-SUPPORTED
   severity: blocker
-  title: "Registrierung abgelehnt: Plattform/Version nicht unterstützt (0x80180014)"
+  title: "Enrollment rejected: platform/version not supported (0x80180014)"
   match:
     regex: '(?i)(0x80180014|-2145910764|80180014)'
-  cause: "MENROLL_E_DEVICENOTSUPPORTED. Laut Intune-Troubleshooting ist dann meist die Windows-(MDM-)Registrierung in den Registrierungsbeschränkungen des Mandanten nicht erlaubt."
-  fix: "Intune Admin Center: Geräte > Registrierungsbeschränkungen > Gerätetyp-Einschränkung > Plattformeinstellungen: Windows (MDM) erlauben."
+  cause: "MENROLL_E_DEVICENOTSUPPORTED. According to Intune troubleshooting, this usually means Windows (MDM) enrollment is not allowed in the tenant's enrollment restrictions."
+  fix: "Intune admin center: Devices > Enrollment restrictions > Device platform restriction > Platform settings: allow Windows (MDM)."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
     - https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants
@@ -381,11 +381,11 @@
 
 - id: ENROLL-AUTO-MDM-FAILED
   severity: blocker
-  title: "Automatische MDM-Registrierung fehlgeschlagen (0x8018002B)"
+  title: "Automatic MDM enrollment failed (0x8018002B)"
   match:
     regex: '(?i)(0x8018002B|-2145910741|Auto MDM Enroll: Failed)'
-  cause: "Laut Microsoft: Der UPN enthält eine nicht verifizierte oder nicht routbare Domäne (z. B. .local) oder der MDM-Benutzerbereich steht auf «Keine»."
-  fix: "UPN-Suffix der Benutzer auf eine verifizierte Domäne setzen; MDM-Benutzerbereich in Entra ID (Mobilität) prüfen."
+  cause: "According to Microsoft: the UPN contains an unverified or non-routable domain (e.g. .local), or the MDM user scope is set to 'None'."
+  fix: "Set the users' UPN suffix to a verified domain; check the MDM user scope in Entra ID (Mobility (MDM and WIP))."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
   tests:
@@ -394,11 +394,11 @@
 
 - id: ENROLL-ALREADY-ENROLLED
   severity: warning
-  title: "Gerät ist bereits registriert (0x8018000A / 0x8007064C)"
+  title: "Device is already enrolled (0x8018000A / 0x8007064C)"
   match:
     regex: '(?i)(0x8018000A|-2145910774|0x8007064C|-2147023284)'
-  cause: "Ein anderer Benutzer hat das Gerät bereits registriert bzw. mit Entra ID verbunden, oder eine alte Registrierung ist noch vorhanden."
-  fix: "Unter Einstellungen > Konten > Auf Arbeits- oder Schulkonto zugreifen das vorhandene Konto entfernen; danach neu registrieren."
+  cause: "Another user has already enrolled the device or joined it to Entra ID, or an old enrollment is still present."
+  fix: "Remove the existing account under Settings > Accounts > Access work or school, then enroll again."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
   tests:
@@ -407,11 +407,11 @@
 
 - id: ENROLL-USER-LICENSE
   severity: blocker
-  title: "Lizenz des Benutzers blockiert die Registrierung (0x80180018)"
+  title: "User license blocks enrollment (0x80180018)"
   match:
     regex: '(?i)(0x80180018|-2145910760)'
-  cause: "MENROLL_E_USERLICENSE: «The license of user is in bad state blocking enrollment.»"
-  fix: "Intune-Lizenz des Benutzers in Entra ID prüfen und zuweisen."
+  cause: "MENROLL_E_USERLICENSE: 'The license of user is in bad state blocking enrollment.'"
+  fix: "Check the user's Intune license in Entra ID and assign one if missing."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants
   tests:
@@ -420,11 +420,11 @@
 
 - id: ENROLL-MDM-BLOCKED
   severity: blocker
-  title: "MDM ist auf dem Gerät blockiert (0x80180026)"
+  title: "MDM is blocked on the device (0x80180026)"
   match:
     regex: '(?i)(0x80180026|-2145910746)'
-  cause: "MENROLL_E_DEVICE_MANAGEMENT_BLOCKED: MDM wurde blockiert, möglicherweise durch Gruppenrichtlinie."
-  fix: "GPO «Disable MDM Enrollment» bzw. vergleichbare Einstellungen prüfen."
+  cause: "MENROLL_E_DEVICE_MANAGEMENT_BLOCKED: MDM was blocked, possibly by Group Policy."
+  fix: "Check the GPO 'Disable MDM Enrollment' or comparable settings."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants
   tests:
@@ -433,11 +433,11 @@
 
 - id: AUTOPILOT-TPM
   severity: blocker
-  title: "Autopilot: Hardware-Absicherung fehlgeschlagen (0x800705B4)"
+  title: "Autopilot: securing hardware failed (0x800705B4)"
   match:
     regex: '(?i)(Securing your hardware \(Failed: 0x800705b4\)|0x800705B4[^\n]{0,80}(TPM|attestation|self-?deploy)|(TPM|attestation)[^\n]{0,80}0x800705B4)'
-  cause: "Laut Microsoft erfüllt das Gerät die Voraussetzungen für den Self-Deploying-Modus nicht (physisches TPM 2.0, unterstützte Windows-Version)."
-  fix: "TPM-Version und -Zustand prüfen (tpm.msc); virtuelle TPMs und TPM 1.2 funktionieren mit Self-Deploying nicht."
+  cause: "According to Microsoft, the device does not meet the requirements for self-deploying mode (physical TPM 2.0, supported Windows version)."
+  fix: "Check TPM version and state (tpm.msc); virtual TPMs and TPM 1.2 do not work with self-deploying mode."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
   tests:
@@ -446,11 +446,11 @@
 
 - id: ESP-TIMEOUT
   severity: blocker
-  title: "Enrollment Status Page: Zeitüberschreitung"
+  title: "Enrollment Status Page: timeout"
   match:
     regex: '(?i)((enrollment status page|\bESP\b)[^\n]{0,80}(timed? ?out|time-?out (reached|expired|occurred)|exceeded)|EspTimeout)'
-  cause: "Die ESP hat ihr Zeitlimit erreicht, bevor alle verfolgten Apps/Richtlinien fertig waren."
-  fix: "In der Zeitachse die App bzw. Richtlinie suchen, die zuletzt lief; ESP-Zeitlimit und die Liste der blockierenden Apps prüfen."
+  cause: "The ESP reached its time limit before all tracked apps/policies had finished."
+  fix: "In the timeline, find the app or policy that ran last; check the ESP timeout and the list of blocking apps."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
   tests:
@@ -459,12 +459,12 @@
 
 - id: WU-ERROR
   severity: context
-  reason: "Windows-Update-Fehler beeinflussen App-Installationen nur indirekt (z. B. 1618 durch parallele Installationen)."
-  title: "Windows Update meldet Fehlercode"
+  reason: "Windows Update errors affect app installations only indirectly (e.g. 1618 due to concurrent installations)."
+  title: "Windows Update reports an error code"
   match:
     regex: '(?i)\b0x8024[0-9A-F]{4}\b'
-  cause: "Windows-Update-Agent-Fehler; Bedeutung siehe Code-Erklärung."
-  fix: "Code nachschlagen; bei Häufung Windows-Update-Logs (Get-WindowsUpdateLog) prüfen."
+  cause: "Windows Update Agent error; see the code explanation for its meaning."
+  fix: "Look up the code; if it recurs, check the Windows Update logs (Get-WindowsUpdateLog)."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
   tests:
@@ -473,12 +473,12 @@
 
 - id: IME-WEB-ERROR
   severity: context
-  reason: "Einzelne Webfehler der IME sind häufig und werden wiederholt; erst Häufungen sind auffällig."
-  title: "IME: Webanfrage an den Intune-Dienst fehlgeschlagen"
+  reason: "Individual IME web errors are common and are retried; only clusters are noteworthy."
+  title: "IME: web request to the Intune service failed"
   match:
     regex: '(?i)(Web Exception occurs when sending network request|Non-retriable web exception)'
-  cause: "Die Intune Management Extension erhielt einen Fehler vom Dienst oder erreichte ihn nicht."
-  fix: "Bei Häufung Netzwerk/Proxy und Erreichbarkeit der Intune-Endpunkte prüfen."
+  cause: "The Intune Management Extension received an error from the service or could not reach it."
+  fix: "If it recurs, check network/proxy and reachability of the Intune endpoints."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -491,13 +491,13 @@
 
 - id: ETL-WU-INSTALL-FAILED
   severity: blocker
-  title: "Windows Update (ETL): Installation eines Updates fehlgeschlagen"
+  title: "Windows Update (ETL): update installation failed"
   match:
     source: '^etl:'
     regex: '(?i)((install(ation)?|commit)[^\n]{0,160}\bfail(ed|ure|s)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· (InstallResult|DriverInstallResult|Commit|Install)\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult|extendedErrorResult|installResult)=0x[8C][0-9A-F]{7})'
     not: '\*FAILED\* \[0x'
-  cause: "Der Windows-Update-Agent bzw. Update Orchestrator meldet einen Fehler beim Installieren oder Übernehmen (Commit) eines Updates. Die Code-Erklärung nennt die Ursache (z. B. 0x80070643 Installationsfehler, 0x800F0922 Systemreservierte Partition/Netz, 0x80240034 Download fehlgeschlagen)."
-  fix: "Code in der Erklärung nachschlagen; betroffenes Update in der Zeitachse (ETL Windows Update / USO) suchen. Bei Servicing-Fehlern (0x800F....) DISM /Online /Cleanup-Image /RestoreHealth und CBS.log prüfen; Update-Ring und Neustartfristen in Intune prüfen."
+  cause: "The Windows Update Agent or Update Orchestrator reports an error while installing or committing an update. The code explanation names the cause (e.g. 0x80070643 installation error, 0x800F0922 system reserved partition/network, 0x80240034 download failed)."
+  fix: "Look up the code in the explanation; find the affected update in the timeline (ETL Windows Update / USO). For servicing errors (0x800F....) run DISM /Online /Cleanup-Image /RestoreHealth and check CBS.log; review update rings and restart deadlines in Intune."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
     - https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors
@@ -512,13 +512,13 @@
 
 - id: ETL-WU-SCAN-FAILED
   severity: warning
-  title: "Windows Update (ETL): Suche nach Updates fehlgeschlagen"
+  title: "Windows Update (ETL): update scan failed"
   match:
     source: '^etl:'
     regex: '(?i)(\b(scan|search(ing)?|sync(hroniz\w+)?)\b[^\n]{0,120}\bfail(ed|ure)?\b[^\n]{0,120}0x[8C][0-9A-F]{7}|Exit code = 0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Scan\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})'
     not: '\*FAILED\* \[0x'
-  cause: "Die Update-Suche (WSUS/Windows Update for Business/Store) wurde mit Fehler beendet. Häufig: Proxy/Firewall (0x8024402C, 0x80072EE2), Dienst-Endpunkt nicht erreichbar, beschädigte Datenbank (0x8024A000)."
-  fix: "Netzwerk- und Proxy-Erreichbarkeit der Update-Endpunkte prüfen (netsh winhttp show proxy im Paket), Richtlinien für Update-Quelle (WSUS vs. WUfB) vergleichen, Code in der Erklärung nachschlagen."
+  cause: "The update scan (WSUS/Windows Update for Business/Store) ended with an error. Common causes: proxy/firewall (0x8024402C, 0x80072EE2), service endpoint unreachable, corrupted database (0x8024A000)."
+  fix: "Check network and proxy reachability of the update endpoints (netsh winhttp show proxy in the bundle), compare update source policies (WSUS vs. WUfB), look up the code in the explanation."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-troubleshooting
@@ -533,13 +533,13 @@
 
 - id: ETL-WU-DOWNLOAD-FAILED
   severity: warning
-  title: "Windows Update (ETL): Download fehlgeschlagen"
+  title: "Windows Update (ETL): download failed"
   match:
     source: '^etl:'
     regex: '(?i)(download\w*[^\n]{0,160}\bfail(ed|ure)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Download\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})'
     not: '\*FAILED\* \[0x'
-  cause: "Ein Update-Download wurde mit Fehler beendet (BITS/Delivery Optimization, Netz, Speicherplatz, Proxy)."
-  fix: "Code nachschlagen; Delivery-Optimization- und BITS-Erreichbarkeit, freien Speicher und Proxy-Einstellungen prüfen."
+  cause: "An update download ended with an error (BITS/Delivery Optimization, network, disk space, proxy)."
+  fix: "Look up the code; check Delivery Optimization and BITS reachability, free disk space and proxy settings."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
     - https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq
@@ -553,13 +553,13 @@
 
 - id: ETL-WU-FAILED-CALL
   severity: context
-  reason: "Der Windows-Update-Agent protokolliert viele interne *FAILED*-Aufrufe, die er selbst abfängt (z. B. 0x80070032 bei nicht anwendbaren Regeln); erst Häufung oder Zusammenhang mit einem Installations-/Suchfehler ist relevant."
-  title: "Windows Update (ETL): interner Aufruf fehlgeschlagen"
+  reason: "The Windows Update Agent logs many internal *FAILED* calls that it handles itself (e.g. 0x80070032 for non-applicable rules); only clusters or a link to a scan/install failure are relevant."
+  title: "Windows Update (ETL): internal call failed"
   match:
     source: '^etl:'
     regex: '\*FAILED\* \[0x[8C][0-9A-F]{7}\]'
-  cause: "Interner Fehlerpfad des Windows-Update-Agents (WindowsUpdate.log-Zeile «*FAILED* [Code]»); Bedeutung siehe Code-Erklärung."
-  fix: "Nur weiterverfolgen, wenn derselbe Code bei einer fehlgeschlagenen Suche, einem Download oder einer Installation auftaucht."
+  cause: "Internal error path of the Windows Update Agent (WindowsUpdate.log line '*FAILED* [code]'); see the code explanation for its meaning."
+  fix: "Only follow up if the same code appears with a failed scan, download or installation."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs
   tests:
@@ -569,13 +569,13 @@
 
 - id: ETL-USO-ERROR
   severity: warning
-  title: "Update Orchestrator (USO) meldet Fehler"
+  title: "Update Orchestrator (USO) reports an error"
   match:
     source: '^etl:'
     component: '(?i)Update\.Orchestrator|Update\.Ux'
     regex: '(?i)(FallbackError|Error\w*|Fail\w*)\b[^\n]{0,400}\b(wilResult\.hresult|hr|hresult|LastResult)=0x[8C][0-9A-F]{7}'
-  cause: "Der Update Session Orchestrator (UsoSvc) bzw. die Update-Oberfläche meldet einen Fehler; er steuert Suche, Download, Installation und Neustart für Windows Update for Business."
-  fix: "Code nachschlagen; Zeitpunkt in der Zeitachse mit Windows-Update-ETL und Neustarts vergleichen; Update-Ring-Richtlinien (Aktiv-Stunden, Fristen) prüfen."
+  cause: "The Update Session Orchestrator (UsoSvc) or the update UI reports an error; it drives scan, download, installation and restart for Windows Update for Business."
+  fix: "Look up the code; compare the timestamp in the timeline with Windows Update ETL and restarts; review update ring policies (active hours, deadlines)."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
@@ -587,14 +587,14 @@
 
 - id: ETL-AUTOPILOT-ERROR
   severity: blocker
-  title: "Autopilot (ETL): Fehler im ModernDeployment-Ablauf"
+  title: "Autopilot (ETL): error in the ModernDeployment flow"
   match:
     source: '^etl:'
     component: '(?i)ModernDeployment|Autopilot|CloudExperienceHost'
     level: error
     regex: '(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}'
-  cause: "Der Autopilot-/ModernDeployment-Provider meldet einen Fehler (z. B. Profil-Download, ZTD-Registrierung, Self-Deploying/TPM-Attestierung)."
-  fix: "Code nachschlagen; Autopilot-Profilzuweisung und Geräte-Hash in Intune, TPM-Status und Netzwerk-Erreichbarkeit (ztd.dds.microsoft.com, login.microsoftonline.com) prüfen."
+  cause: "The Autopilot/ModernDeployment provider reports an error (e.g. profile download, ZTD registration, self-deploying/TPM attestation)."
+  fix: "Look up the code; check Autopilot profile assignment and hardware hash in Intune, TPM state and network reachability (ztd.dds.microsoft.com, login.microsoftonline.com)."
   refs:
     - https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
@@ -606,14 +606,14 @@
 
 - id: ETL-MDM-ERROR
   severity: warning
-  title: "MDM (ETL): DeviceManagement-Provider meldet Fehler"
+  title: "MDM (ETL): DeviceManagement provider reports an error"
   match:
     source: '^etl:'
     component: '(?i)DeviceManagement-Enterprise-Diagnostics-Provider|EnterpriseDesktopAppManagement'
     level: warning
     regex: '(?i)\b(hresult|hr|result|error\w*|status)=0x[8C][0-9A-F]{7}'
-  cause: "Der MDM-Client (OMA-DM, CSP-Verarbeitung, Win32/MSI-Verteilung über EnterpriseDesktopAppManagement) meldet einen Fehler mit Code."
-  fix: "Code nachschlagen; betroffene Richtlinie/CSP in der Meldung suchen und in Intune den Konfigurationsstatus des Geräts vergleichen."
+  cause: "The MDM client (OMA-DM, CSP processing, Win32/MSI deployment via EnterpriseDesktopAppManagement) reports an error with a code."
+  fix: "Look up the code; find the affected policy/CSP in the message and compare it with the device's configuration status in Intune."
   refs:
     - https://learn.microsoft.com/en-us/windows/client-management/mdm-diagnose-faq
     - https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants
@@ -625,14 +625,14 @@
 
 - id: ETL-CSP-COMMAND-FAILED
   severity: warning
-  title: "MDM (ETL): CSP-Befehl fehlgeschlagen (ConfigManager2)"
+  title: "MDM (ETL): CSP command failed (ConfigManager2)"
   match:
     source: '^etl:'
     component: '(?i)ConfigManager2'
     level: warning
     regex: '(?i)\bResult=0x[8C][0-9A-F]{7}'
-  cause: "ConfigManager2 verarbeitet die OMA-URI-/CSP-Befehle aus Intune; ein Befehl wurde mit Fehler beendet (z. B. 0x86000011 Knoten nicht gefunden, 0x80070005 Zugriff verweigert, 0x82B00006 nicht unterstützt)."
-  fix: "URI im Ereignis mit dem Profil in Intune abgleichen (Tippfehler, Windows-Edition/Version unterstützt den CSP?); Code nachschlagen."
+  cause: "ConfigManager2 processes the OMA-URI/CSP commands from Intune; a command ended with an error (e.g. 0x86000011 node not found, 0x80070005 access denied, 0x82B00006 not supported)."
+  fix: "Compare the URI in the event with the profile in Intune (typo? does the Windows edition/version support the CSP?); look up the code."
   refs:
     - https://learn.microsoft.com/en-us/windows/client-management/mdm/configuration-service-provider-reference
     - https://learn.microsoft.com/en-us/windows/client-management/oma-dm-protocol-support
@@ -644,28 +644,28 @@
 
 - id: ETL-EVENTS-LOST
   severity: context
-  reason: "Verlorene ETW-Ereignisse machen die Zeitachse lückenhaft, sind aber selbst kein Gerätefehler."
-  title: "ETL: Ereignisse beim Aufzeichnen verloren"
+  reason: "Lost ETW events leave gaps in the timeline but are not a device error themselves."
+  title: "ETL: events lost during recording"
   match:
     source: '^etl:'
-    regex: 'beim Aufzeichnen verloren: [1-9]'
-  cause: "Die ETW-Sitzung konnte nicht alle Ereignisse in ihre Puffer schreiben (Puffer voll, Datei-Grenze erreicht)."
-  fix: "Abläufe mit Vorsicht lesen; fehlende Schritte können verloren gegangen sein."
+    regex: 'lost during recording: [1-9]'
+  cause: "The ETW session could not write all events to its buffers (buffers full, file size limit reached)."
+  fix: "Read sequences with caution; missing steps may have been lost."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/etw/logging-mode-constants
   tests:
     source: 'etl:windowsupdate'
-    match: ['[ETL] Sitzung: beim Aufzeichnen verloren: 12 Ereignisse, 0 Puffer']
-    no_match: ['[ETL] Sitzung: beim Aufzeichnen verloren: 0 Ereignisse, 0 Puffer']
+    match: ['[ETL] Session: lost during recording: 12 events, 0 buffers']
+    no_match: ['[ETL] Session: lost during recording: 0 events, 0 buffers']
 
 - id: NOISE-STATE-TRANSITION
   severity: noise
-  reason: "Die IME baut beim Start ihre Zustandsmaschine auf und protokolliert dabei alle möglichen Fehlerübergänge; das ist kein aufgetretener Fehler."
-  title: "IME-Zustandsmaschine: Übergangsdefinition"
+  reason: "On startup the IME builds its state machine and logs every possible error transition; this is not an error that occurred."
+  title: "IME state machine: transition definition"
   match:
     regex: '^Adding new state transition - From:'
-  cause: "Protokollierung beim Aufbau der Zustandsmaschine."
-  fix: "Keine Aktion nötig."
+  cause: "Logged while the state machine is being built."
+  fix: "No action needed."
   refs: []
   tests:
     match: ['Adding new state transition - From:Install In Progress To: Install Error With Event: Install Error.']
@@ -673,12 +673,12 @@
 
 - id: NOISE-PROCESS-HANDLE
   severity: noise
-  reason: "Die IME schreibt selbst, dass dies den Ablauf nicht beeinflusst."
-  title: "IME: Prozess-Handle ungültig (ohne Auswirkung)"
+  reason: "The IME itself states that this does not affect the flow."
+  title: "IME: process handle invalid (no impact)"
   match:
     regex: 'The process Handle is not valid and it does not impact the scenario'
-  cause: "Hinweis der IME beim Beenden des Agent-Executor-Prozesses."
-  fix: "Keine Aktion nötig."
+  cause: "IME notice when the Agent Executor process exits."
+  fix: "No action needed."
   refs: []
   tests:
     match: ['The process Handle is not valid and it does not impact the scenario, retuning ProcessExitSuccess']
@@ -686,12 +686,12 @@
 
 - id: NOISE-COMGMT
   severity: noise
-  reason: "Ohne ConfigMgr-Client (reines Intune-Gerät) ist Co-Management erwartungsgemäss nicht verfügbar."
-  title: "Co-Management nicht verfügbar"
+  reason: "Without a ConfigMgr client (Intune-only device), co-management is not available, as expected."
+  title: "Co-management not available"
   match:
     regex: 'co-mgt features is not available'
-  cause: "Die IME prüft, ob ein ConfigMgr-Client (Co-Management) vorhanden ist."
-  fix: "Keine Aktion nötig, sofern das Gerät nicht co-managed sein soll."
+  cause: "The IME checks whether a ConfigMgr client (co-management) is present."
+  fix: "No action needed unless the device is supposed to be co-managed."
   refs: []
   tests:
     match: ['co-mgt features is not available, ex = System.Management.ManagementException, not fatal']
@@ -699,12 +699,12 @@
 
 - id: NOISE-TIME-PARSE
   severity: noise
-  reason: "Parser-Hinweis der IME zu einem leeren Zeitstempelfeld; tritt auch in Läufen mit erfolgreicher Installation auf."
-  title: "IME: leerer Zeitstempel nicht lesbar"
+  reason: "IME parser notice about an empty timestamp field; also occurs in runs with a successful installation."
+  title: "IME: empty timestamp could not be parsed"
   match:
     regex: '\[Win32App\] Failed to parse (downloadStartTimeUTC|appResultCreatedTimeUTC) with'
-  cause: "Ein optionales Zeitfeld der App-Meldung ist leer."
-  fix: "Keine Aktion nötig."
+  cause: "An optional time field in the app report is empty."
+  fix: "No action needed."
   refs: []
   tests:
     match: ['[Win32App] Failed to parse downloadStartTimeUTC with']
@@ -715,62 +715,62 @@
 - id: REBOOT-PENDING-3010
   severity: warning
   detector: soft_reboot_without_reboot
-  title: "Neustart nach 3010 steht aus"
-  cause: "Eine Installation endete mit 3010 (Neustart erforderlich), danach ist in den vorhandenen Quellen kein Neustart zu sehen. Abhängige Apps und die Erkennung können bis zum Neustart scheitern."
-  fix: "Gerät neu starten bzw. Neustart-Karenzzeit in Intune prüfen; System-Ereignisprotokoll (6005/6006/1074) mitsammeln, falls es fehlt."
+  title: "Restart pending after 3010"
+  cause: "An installation ended with 3010 (restart required), but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts."
+  fix: "Restart the device or check the restart grace period in Intune; also collect the System event log (6005/6006/1074) if it is missing."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
 
 - id: REBOOT-DURING-INSTALL
   severity: blocker
   detector: reboot_during_install
-  title: "Neustart oder Dienst-Neustart mitten in einer Installation"
-  cause: "Zwischen dem Start eines Installers und seinem Ergebnis liegt ein Systemstart bzw. ein Neustart der IME. Das Ergebnis der Installation ging verloren; die IME versucht es später erneut."
-  fix: "Prüfen, wer den Neustart ausgelöst hat (Ereignis 1074), und ob ein Installer selbst neu startet (Exit 1641); Wartungsfenster/Neustart-Richtlinien abgleichen."
+  title: "Restart or service restart in the middle of an installation"
+  cause: "A system boot or IME restart occurred between the start of an installer and its result. The installation result was lost; the IME will retry later."
+  fix: "Check what triggered the restart (event 1074) and whether an installer restarts the device itself (exit 1641); reconcile maintenance windows/restart policies."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
 
 - id: DETECTION-AFTER-SUCCESS
   severity: blocker
   detector: detection_after_success
-  title: "Installer meldet Erfolg, Erkennung findet die App nicht"
-  cause: "Der Exit-Code wurde als Erfolg gewertet, die anschliessende Erkennung meldet «NotDetected». Intune zeigt dann 0x87D1041C."
-  fix: "Erkennungsregel gegen das reale Installationsergebnis prüfen (Version, Pfad, 32/64-Bit, Benutzerkontext)."
+  title: "Installer reports success, but detection does not find the app"
+  cause: "The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C."
+  fix: "Check the detection rule against the actual installation result (version, path, 32/64-bit, user context)."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes
 
 - id: TIME-JUMP
   severity: warning
   detector: time_jump
-  title: "Zeitsprung in einer Logquelle"
-  cause: "Aufeinanderfolgende Einträge einer Quelle springen um mehr als 90 Minuten in der Zeit zurück (Uhrkorrektur, falsche Zeitzone, BIOS-Uhr), oder Einträge liegen in der Zukunft. Abfolgen um diesen Punkt sind unsicher. Rücksprünge bis 90 Minuten (z. B. Ende der Sommerzeit) werden nicht gemeldet."
-  fix: "Zeitsynchronisation (w32time) und Zeitzone des Geräts prüfen."
+  title: "Time jump in a log source"
+  cause: "Consecutive entries of a source jump back in time by more than 90 minutes (clock correction, wrong time zone, BIOS clock), or entries lie in the future. Sequences around this point are unreliable. Backward jumps of up to 90 minutes (e.g. end of daylight saving time) are not reported."
+  fix: "Check the device's time synchronization (w32time) and time zone."
   refs:
     - https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-top
 
 - id: DSREG-NOT-JOINED
   severity: warning
   detector: dsreg_not_joined
-  title: "Gerät ist weder Entra-joined noch Entra-hybrid-joined"
-  cause: "dsregcmd /status meldet AzureAdJoined : NO. Ohne Entra-Join funktionieren gerätebasierter bedingter Zugriff und automatische MDM-Registrierung nicht."
-  fix: "Join-Status und Ereignisse unter Microsoft-Windows-User Device Registration prüfen."
+  title: "Device is neither Entra joined nor Entra hybrid joined"
+  cause: "dsregcmd /status reports AzureAdJoined : NO. Without an Entra join, device-based Conditional Access and automatic MDM enrollment do not work."
+  fix: "Check the join status and the events under Microsoft-Windows-User Device Registration."
   refs:
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
 
 - id: DSREG-NO-PRT
   severity: warning
   detector: dsreg_no_prt
-  title: "Kein Primary Refresh Token (PRT) für den Benutzer"
-  cause: "dsregcmd /status meldet AzureAdPrt : NO. Single Sign-on und benutzerbezogene Intune-Zuweisungen können scheitern."
-  fix: "Benutzer ab- und anmelden lassen; dsregcmd /status als Benutzer erneut ausführen und Diagnosedaten im SSO-Abschnitt lesen."
+  title: "No Primary Refresh Token (PRT) for the user"
+  cause: "dsregcmd /status reports AzureAdPrt : NO. Single sign-on and user-targeted Intune assignments may fail."
+  fix: "Have the user sign out and back in; run dsregcmd /status again as the user and read the diagnostic data in the SSO section."
   refs:
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
 
 - id: DSREG-NO-MDM
   severity: warning
   detector: dsreg_no_mdm
-  title: "Keine MDM-URL in dsregcmd"
-  cause: "dsregcmd /status zeigt keine MdmUrl: Der Mandant liefert keine MDM-Registrierungs-URL für diesen Benutzer/dieses Gerät (MDM-Benutzerbereich, Lizenz)."
-  fix: "Entra ID > Mobilität (MDM und WIP) > Microsoft Intune: MDM-Benutzerbereich prüfen."
+  title: "No MDM URL in dsregcmd"
+  cause: "dsregcmd /status shows no MdmUrl: the tenant does not provide an MDM enrollment URL for this user/device (MDM user scope, license)."
+  fix: "Entra ID > Mobility (MDM and WIP) > Microsoft Intune: check the MDM user scope."
   refs:
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd

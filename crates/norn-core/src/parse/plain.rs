@@ -231,7 +231,7 @@ fn re_msi_key() -> &'static Regex {
     })
 }
 
-/// Lines of context kept before each «Return value 3».
+/// Lines of context kept before each "Return value 3".
 pub const MSI_CONTEXT: usize = 25;
 
 /// Reduce an MSI verbose log to its key lines: header/result lines,

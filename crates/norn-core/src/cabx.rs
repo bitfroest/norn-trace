@@ -35,21 +35,21 @@ pub struct Cab<'a> {
 fn u16_at(d: &[u8], o: usize) -> Result<u16, String> {
     d.get(o..o + 2)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .ok_or_else(|| "CAB abgeschnitten".to_string())
+        .ok_or_else(|| "CAB truncated".to_string())
 }
 
 fn u32_at(d: &[u8], o: usize) -> Result<u32, String> {
     d.get(o..o + 4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or_else(|| "CAB abgeschnitten".to_string())
+        .ok_or_else(|| "CAB truncated".to_string())
 }
 
 fn cstr(d: &[u8], o: usize) -> Result<(&[u8], usize), String> {
-    let rest = d.get(o..).ok_or("CAB abgeschnitten")?;
+    let rest = d.get(o..).ok_or("CAB truncated")?;
     let n = rest
         .iter()
         .position(|&b| b == 0)
-        .ok_or("CAB: Name ohne Ende")?;
+        .ok_or("CAB: unterminated name")?;
     Ok((&rest[..n], o + n + 1))
 }
 
@@ -59,14 +59,14 @@ pub fn ctype_name(ctype: u16) -> &'static str {
         1 => "MSZIP",
         2 => "Quantum",
         3 => "LZX",
-        _ => "unbekannt",
+        _ => "unknown",
     }
 }
 
 impl<'a> Cab<'a> {
     pub fn open(data: &'a [u8]) -> Result<Self, String> {
         if data.get(0..4) != Some(b"MSCF") {
-            return Err("keine CAB-Signatur".into());
+            return Err("no CAB signature".into());
         }
         let coff_files = u32_at(data, 16)? as usize;
         let n_folders = u16_at(data, 26)? as usize;
@@ -76,12 +76,12 @@ impl<'a> Cab<'a> {
         let (mut folder_reserve, mut data_reserve) = (0usize, 0usize);
         if flags & 4 != 0 {
             let header_reserve = u16_at(data, pos)? as usize;
-            folder_reserve = *data.get(pos + 2).ok_or("CAB abgeschnitten")? as usize;
-            data_reserve = *data.get(pos + 3).ok_or("CAB abgeschnitten")? as usize;
+            folder_reserve = *data.get(pos + 2).ok_or("CAB truncated")? as usize;
+            data_reserve = *data.get(pos + 3).ok_or("CAB truncated")? as usize;
             pos += 4 + header_reserve;
         }
         if flags & 3 != 0 {
-            return Err("mehrteiliges CAB-Set".into());
+            return Err("multi-part CAB set".into());
         }
         let mut folders = Vec::with_capacity(n_folders);
         for _ in 0..n_folders {
@@ -102,7 +102,7 @@ impl<'a> Cab<'a> {
             let (raw, next) = cstr(data, pos + 16)?;
             pos = next;
             if folder >= folders.len() {
-                return Err("CAB-Eintrag verweist auf Folge-Cabinet".into());
+                return Err("CAB entry refers to a continuation cabinet".into());
             }
             let name = if attribs & 0x80 != 0 {
                 String::from_utf8_lossy(raw).into_owned()
@@ -159,7 +159,7 @@ impl<'a> Cab<'a> {
             let chunk = self
                 .data
                 .get(start..start + cb_data)
-                .ok_or("CAB-Datenblock abgeschnitten")?;
+                .ok_or("CAB data block truncated")?;
             pos = start + cb_data;
             dec.block(chunk, cb_uncomp, &mut buf)?;
             let end = base + buf.len() as u64;
@@ -189,7 +189,7 @@ impl<'a> Cab<'a> {
             }
         }
         Err(format!(
-            "CAB-Folder endet vor {} Einträgen",
+            "CAB folder ends before {} entries",
             pending.len() - next
         ))
     }
@@ -227,14 +227,11 @@ impl Decoder {
                     23 => lzxd::WindowSize::MB8,
                     24 => lzxd::WindowSize::MB16,
                     25 => lzxd::WindowSize::MB32,
-                    x => return Err(format!("ungültiges LZX-Fenster {x}")),
+                    x => return Err(format!("invalid LZX window {x}")),
                 };
                 Ok(Decoder::Lzx(Box::new(lzxd::Lzxd::new(w))))
             }
-            _ => Err(format!(
-                "Kompression {} nicht unterstützt",
-                ctype_name(ctype)
-            )),
+            _ => Err(format!("compression {} not supported", ctype_name(ctype))),
         }
     }
 
@@ -253,7 +250,7 @@ impl Decoder {
             }
             Decoder::MsZip { inflate, dict } => {
                 if chunk.len() < 2 || &chunk[..2] != b"CK" {
-                    return Err("MSZIP: Blocksignatur fehlt".into());
+                    return Err("MSZIP: block signature missing".into());
                 }
                 inflate.reset(false);
                 if !dict.is_empty() {
@@ -275,7 +272,7 @@ impl Decoder {
                     .map_err(|e| format!("MSZIP: {e}"))?;
                 if block.len() != cb_uncomp {
                     return Err(format!(
-                        "MSZIP: Blockgrösse {} statt {cb_uncomp}",
+                        "MSZIP: block size {} instead of {cb_uncomp}",
                         block.len()
                     ));
                 }

@@ -69,35 +69,35 @@ fn get(url: &str, accept: &str) -> Result<ureq::Response, String> {
         Err(ureq::Error::Status(code, r)) if (300..400).contains(&code) => r,
         Err(ureq::Error::Status(404, _)) => {
             return Err(format!(
-                "kein öffentliches Release erreichbar ({REPO}: 404). Das Repository ist privat oder hat noch kein Release; für private Repositories ein Token in {TOKEN_ENV} setzen."
+                "no public release reachable ({REPO}: 404). The repository is private or has no release yet; for private repositories set a token in {TOKEN_ENV}."
             ))
         }
-        Err(ureq::Error::Status(code, _)) => return Err(format!("GitHub antwortete mit HTTP {code}")),
-        Err(e) => return Err(format!("GitHub nicht erreichbar: {e}")),
+        Err(ureq::Error::Status(code, _)) => return Err(format!("GitHub answered with HTTP {code}")),
+        Err(e) => return Err(format!("GitHub not reachable: {e}")),
     };
     if (300..400).contains(&resp.status()) {
         // follow the redirect to the storage host WITHOUT the GitHub token
         let loc = resp
             .header("Location")
-            .ok_or("Weiterleitung ohne Ziel")?
+            .ok_or("redirect without target")?
             .to_string();
         return a
             .get(&loc)
             .call()
-            .map_err(|e| format!("Download fehlgeschlagen: {e}"));
+            .map_err(|e| format!("download failed: {e}"));
     }
     Ok(resp)
 }
 
 pub fn check(role: Role) -> Result<Available, String> {
-    let asset = asset_name(role).ok_or("für diese Plattform gibt es kein Release-Artefakt")?;
+    let asset = asset_name(role).ok_or("there is no release artifact for this platform")?;
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let v: serde_json::Value = get(&url, "application/vnd.github+json")?
         .into_json()
-        .map_err(|e| format!("Antwort nicht lesbar: {e}"))?;
+        .map_err(|e| format!("response unreadable: {e}"))?;
     let tag = v["tag_name"]
         .as_str()
-        .ok_or("Release ohne tag_name")?
+        .ok_or("release without tag_name")?
         .to_string();
     let version = semver::Version::parse(tag.trim_start_matches('v'))
         .map_err(|e| format!("Tag {tag}: {e}"))?;
@@ -112,9 +112,9 @@ pub fn check(role: Role) -> Result<Available, String> {
             .map(|s| s.to_string())
     };
     let asset_api =
-        find(asset).ok_or_else(|| format!("Release {tag} enthält kein Artefakt {asset}"))?;
+        find(asset).ok_or_else(|| format!("release {tag} contains no artifact {asset}"))?;
     let sums_api =
-        find("SHA256SUMS").ok_or_else(|| format!("Release {tag} enthält keine SHA256SUMS"))?;
+        find("SHA256SUMS").ok_or_else(|| format!("release {tag} contains no SHA256SUMS"))?;
     Ok(Available {
         newer: version > current,
         tag,
@@ -131,7 +131,7 @@ fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     r.into_reader()
         .take(limit)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("Download abgebrochen: {e}"))?;
+        .map_err(|e| format!("download aborted: {e}"))?;
     Ok(buf)
 }
 
@@ -154,16 +154,16 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn apply(av: &Available) -> Result<String, String> {
     let sums = String::from_utf8_lossy(&download(&av.sums_api, 1 << 20)?).into_owned();
     let want = expected_sha(&sums, &av.asset)
-        .ok_or_else(|| format!("SHA256SUMS enthält {} nicht", av.asset))?;
+        .ok_or_else(|| format!("SHA256SUMS does not contain {}", av.asset))?;
     let data = download(&av.asset_api, 512 << 20)?;
     let got = sha256_hex(&data);
     if got != want {
         return Err(format!(
-            "Prüfsumme stimmt nicht (erwartet {want}, erhalten {got}); Update verworfen"
+            "checksum mismatch (expected {want}, got {got}); update discarded"
         ));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("Programmordner unbekannt")?;
+    let dir = exe.parent().ok_or("program folder unknown")?;
     let tmp = dir.join(format!(".norn-trace-update-{}.tmp", std::process::id()));
     std::fs::write(&tmp, &data).map_err(|e| format!("{}: {e}", tmp.display()))?;
     #[cfg(unix)]
@@ -171,7 +171,7 @@ pub fn apply(av: &Available) -> Result<String, String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
     }
-    let res = self_replace::self_replace(&tmp).map_err(|e| format!("Ersetzen fehlgeschlagen: {e}"));
+    let res = self_replace::self_replace(&tmp).map_err(|e| format!("replacing failed: {e}"));
     let _ = std::fs::remove_file(&tmp);
     res.map(|_| av.tag.clone())
 }

@@ -32,15 +32,15 @@ function status(msg, isError) {
   s.classList.toggle("error", !!isError);
 }
 function failedOutcome(o) {
-  return /^(Fehler|Download fehl|Nicht erkannt nach|Nicht behoben|Exit )/.test(o || "");
+  return /^(Failed|Download failed|Not detected after|Not remediated|Exit )/.test(o || "");
 }
 function sevLabel(s) {
-  return { blocker: "Blocker", warning: "Warnung", context: "Kontext", noise: "Rauschen" }[s] || s;
+  return { blocker: "Blocker", warning: "Warning", context: "Context", noise: "Noise" }[s] || s;
 }
 
 function statusBadge(st) {
   if (!st) return "";
-  const cls = /^dekodiert/.test(st) ? "ok" : /teilweise/.test(st) ? "part" : "gap";
+  const cls = /^decoded/.test(st) ? "ok" : /partial/.test(st) ? "part" : "gap";
   return `<span class="st ${cls}">${esc(st)}</span>`;
 }
 
@@ -52,27 +52,45 @@ function show(view) {
   for (const b of document.querySelectorAll("#nav button")) b.classList.toggle("active", b.dataset.view === view);
   if (view === "logs") { renderLogs(); $("log-scroll").focus(); }
   if (view === "explorer") renderReader();
+  if (view === "evlog") evEnter();
 }
 for (const b of document.querySelectorAll("#nav button")) b.addEventListener("click", () => show(b.dataset.view));
+
+// ---------- progress bar (events from the analysis while a package loads)
+function progressShow(pct, text) {
+  $("progress").hidden = false;
+  $("progress-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
+  $("progress-text").textContent = text;
+}
+function progressHide() { $("progress").hidden = true; }
+T.event.listen("load-progress", (e) => {
+  const p = e.payload;
+  if ($("progress").hidden) return;
+  const count = p.total ? ` ${p.done}/${p.total}` : p.done ? ` (${p.done} files)` : "";
+  progressShow(p.percent, `${p.label}${count} · ${p.percent}%`);
+});
 
 // ---------- open
 async function openPaths(paths) {
   if (!paths || !paths.length) return;
-  status("Analysiere " + paths.join(", ") + " …");
+  status("");
+  progressShow(0, "Opening " + paths.join(", ") + " …");
   document.body.style.cursor = "progress";
   try {
     report = await invoke("open_paths", { args: { paths, full: $("full").checked } });
     lastPaths = paths;
     resetLog();
+    evReset();
     await loadSources();
     await loadTree();
     renderAll();
-    status(`${report.summary.events} Einträge aus ${report.summary.files} Dateien in ${(report.summary.duration_ms / 1000).toFixed(1)} s`);
+    status(`${report.summary.events} entries from ${report.summary.files} files in ${(report.summary.duration_ms / 1000).toFixed(1)} s`);
     $("export-btn").disabled = false;
     show("findings");
   } catch (e) {
-    status("Fehler: " + e, true);
+    status("Error: " + e, true);
   } finally {
+    progressHide();
     document.body.style.cursor = "";
   }
 }
@@ -97,6 +115,8 @@ $("mask").addEventListener("change", async (e) => {
   if (!report) return;
   report = await invoke("set_mask", { masked: e.target.checked });
   log.pages.clear();
+  ev.pages.clear(); ev.gen++;
+  if (current === "evlog") renderEv();
   renderAll();
   if (current === "logs") renderLogs();
   const keep = ex.id;
@@ -112,21 +132,21 @@ for (const b of document.querySelectorAll("#export-menu button")) {
   b.onclick = async () => {
     try {
       const p = await invoke("export", { format: b.dataset.fmt });
-      if (p) status("Exportiert: " + p);
-    } catch (e) { status("Export fehlgeschlagen: " + e, true); }
+      if (p) status("Exported: " + p);
+    } catch (e) { status("Export failed: " + e, true); }
   };
 }
 
 // ---------- update
 $("update-btn").onclick = async () => {
-  status("Suche nach Updates …");
+  status("Checking for updates …");
   try {
     const u = await invoke("check_update");
-    if (!u.newer) { status(`Aktuell (${u.current}; neueste Version ${u.latest}).`); return; }
-    if (!confirm(`Version ${u.latest} ist verfügbar (installiert: ${u.current}). Jetzt aktualisieren?`)) { status(""); return; }
-    status("Lade Update …");
+    if (!u.newer) { status(`Up to date (${u.current}; latest version ${u.latest}).`); return; }
+    if (!confirm(`Version ${u.latest} is available (installed: ${u.current}). Update now?`)) { status(""); return; }
+    status("Downloading update …");
     const msg = await invoke("apply_update");
-    status(msg + " Bitte norn-trace neu starten.");
+    status(msg + " Please restart norn-trace.");
   } catch (e) { status("Update: " + e, true); }
 };
 
@@ -152,12 +172,12 @@ function renderSummary() {
   const s = report.summary;
   $("summary").innerHTML = `<div class="verdict">${esc(s.verdict)}</div>
     <div class="chips">
-      <span class="chip sev blocker">${s.blockers} Blocker</span>
-      <span class="chip sev warning">${s.warnings} Warnungen</span>
-      <span class="chip sev context">${s.context} Kontext</span>
-      <span class="chip sev noise">${s.noise} Rauschen</span>
-      <span class="chip">${s.flows} Abläufe (${s.flows_failed} fehlerhaft)</span>
-      <span class="chip">${report.gaps.length} Lücken</span>
+      <span class="chip sev blocker">${s.blockers} blockers</span>
+      <span class="chip sev warning">${s.warnings} warnings</span>
+      <span class="chip sev context">${s.context} context</span>
+      <span class="chip sev noise">${s.noise} noise</span>
+      <span class="chip">${s.flows} flows (${s.flows_failed} failed)</span>
+      <span class="chip">${report.gaps.length} gaps</span>
       <span class="chip">${esc(s.first || "?")} – ${esc(s.last || "?")}</span>
     </div>
     <div class="muted">${esc(s.time_note)}</div>`;
@@ -179,16 +199,16 @@ function renderFindings() {
     <div class="card ${f.severity}">
       <h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}${f.subject ? " – " + esc(f.subject) : ""} <span class="muted">(${f.count}×, ${esc(f.rule_id)})</span></h3>
       <dl>
-        <dt>Ursache</dt><dd>${esc(f.cause)}</dd>
-        <dt>Abhilfe</dt><dd>${esc(f.fix)}</dd>
-        ${f.severity_reason ? `<dt>Einstufung</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
-        <dt>Zeitraum</dt><dd>${esc(f.first || "?")} – ${esc(f.last || "?")}</dd>
+        <dt>Cause</dt><dd>${esc(f.cause)}</dd>
+        <dt>Fix</dt><dd>${esc(f.fix)}</dd>
+        ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
+        <dt>Period</dt><dd>${esc(f.first || "?")} – ${esc(f.last || "?")}</dd>
         ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
-        ${f.refs.length ? `<dt>Quellen</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
+        ${f.refs.length ? `<dt>Sources</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
       </dl>
       ${evidenceHtml(f.evidence)}
     </div>`).join("");
-  $("finding-list").innerHTML = html || '<p class="muted">Keine Befunde in den gewählten Stufen.</p>';
+  $("finding-list").innerHTML = html || '<p class="muted">No findings at the selected severities.</p>';
 }
 for (const i of document.querySelectorAll("#sev-filter input")) i.addEventListener("change", renderFindings);
 
@@ -196,35 +216,35 @@ function renderClusters() {
   $("cluster-list").innerHTML = report.clusters.map((c) => `
     <div class="card"><h3>${c.count}× <span class="muted">${esc(c.source)}</span> ${withCodes(c.pattern)}</h3>
     <div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>
-    ${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}</div>`).join("") || '<p class="muted">Keine.</p>';
+    ${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}</div>`).join("") || '<p class="muted">None.</p>';
 }
 
 function renderFlows() {
   const onlyFailed = $("flows-failed").checked;
   $("flow-list").innerHTML = report.flows.filter((f) => !onlyFailed || failedOutcome(f.outcome)).map((f) => `
     <details class="flow ${failedOutcome(f.outcome) ? "failed" : ""}">
-      <summary><span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)} · ${f.steps.length} Schritte${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></summary>
+      <summary><span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></summary>
       <div class="steps"><table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
       </tbody></table></div>
-    </details>`).join("") || '<p class="muted">Keine Abläufe erkannt.</p>';
+    </details>`).join("") || '<p class="muted">No flows detected.</p>';
 }
 $("flows-failed").addEventListener("change", renderFlows);
 
 function renderTimeline() {
   const q = $("tl-search").value.toLowerCase();
   const rows = report.timeline.filter((r) => !q || (r.text + " " + r.source + " " + (r.subject || "")).toLowerCase().includes(q));
-  $("tl-note").textContent = report.timeline_truncated ? "Zeitachse gekürzt; vollständig in der Log-Ansicht." : "";
+  $("tl-note").textContent = report.timeline_truncated ? "Timeline shortened; complete in the Logs view." : "";
   $("tl-body").innerHTML = rows.slice(0, 3000).map((r) => `<tr class="click" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span></td><td>${esc(r.source)}</td><td>${esc(r.subject || "")}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
 }
 $("tl-search").addEventListener("input", renderTimeline);
 
 function renderSources() {
-  $("gap-list").innerHTML = report.gaps.map((g) => `<div class="card warning"><h3>Lücke: ${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">Keine Lücken erkannt.</p>';
+  $("gap-list").innerHTML = report.gaps.map((g) => `<div class="card warning"><h3>Gap: ${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>';
   $("time-note").textContent = report.summary.time_note;
-  $("device-list").innerHTML = report.device.map(([k, v]) => `<div><span class="muted">${esc(k)}:</span> ${esc(v)}</div>`).join("") || '<p class="muted">Keine Gerätedaten.</p>';
+  $("device-list").innerHTML = report.device.map(([k, v]) => `<div><span class="muted">${esc(k)}:</span> ${esc(v)}</div>`).join("") || '<p class="muted">No device data.</p>';
   $("src-body").innerHTML = report.sources.map((s) => `<tr><td class="mono">${esc(s.file)}</td><td>${esc(s.kind)}</td><td>${statusBadge(s.status)}</td><td>${s.events}</td><td>${esc(s.note)}</td></tr>`).join("");
-  $("arch-list").innerHTML = report.archives.map(([n, k, c]) => `<div class="mono">${esc(n)} <span class="muted">(${esc(k)}, ${c} Einträge)</span></div>`).join("");
+  $("arch-list").innerHTML = report.archives.map(([n, k, c]) => `<div class="mono">${esc(n)} <span class="muted">(${esc(k)}, ${c} entries)</span></div>`).join("");
 }
 
 // ---------- jump from finding/flow/timeline to the log line
@@ -279,7 +299,7 @@ async function jumpTo(idx) {
     await renderLogs();
     pos = await invoke("log_locate", { idx });
   }
-  if (pos == null) { status("Zeile ist nicht in der Log-Ansicht.", true); return; }
+  if (pos == null) { status("Row is not in the Logs view.", true); return; }
   log.sel = idx;
   scrollToPos(pos, "third");
   await renderLogs();
@@ -296,7 +316,7 @@ function resetLog() {
 }
 async function loadSources() {
   const list = await invoke("log_sources");
-  $("log-source").innerHTML = '<option value="">alle Quellen</option>' + list.map((s) => `<option value="${esc(s.source)}">${esc(s.source)} (${s.events})</option>`).join("");
+  $("log-source").innerHTML = '<option value="">all sources</option>' + list.map((s) => `<option value="${esc(s.source)}">${esc(s.source)} (${s.events})</option>`).join("");
 }
 async function fetchPage(p) {
   if (log.pages.has(p) || log.pending.has(p)) return;
@@ -320,7 +340,7 @@ async function renderLogs() {
   await fetchPage(p0);
   if (p1 !== p0) await fetchPage(p1);
   $("log-spacer").style.height = Math.min(log.total * ROW_H, MAX_PX) + "px";
-  $("log-count").textContent = `${log.total} Zeilen`;
+  $("log-count").textContent = `${log.total} rows`;
   const rows = [];
   for (let i = first; i < Math.min(first + count, log.total); i++) {
     const r = (log.pages.get(Math.floor(i / PAGE)) || [])[i % PAGE];
@@ -382,9 +402,9 @@ let ex = { items: [], id: null, meta: null, pages: new Map(), pending: new Set()
 async function loadTree() {
   ex.items = report ? await invoke("explorer_tree") : [];
   ex.id = null; ex.meta = null; ex.pages.clear(); ex.sel = null; ex.hits = [];
-  $("ex-path").textContent = "Datei links auswählen";
+  $("ex-path").textContent = "Select a file on the left";
   $("ex-note").textContent = ""; $("ex-hits").textContent = "";
-  $("ex-detail").innerHTML = '<p class="muted">Zeile wählen: Befund, Code-Erklärung und Regel erscheinen hier.</p>';
+  $("ex-detail").innerHTML = '<p class="muted">Select a row: finding, code explanation and rule appear here.</p>';
   // open folders on the way to files with findings
   ex.open = new Set([""]);
   for (const it of ex.items) if (it.blocker || it.warning) {
@@ -411,9 +431,9 @@ function buildTree(items) {
 }
 
 function badges(b, w, gap) {
-  return (b ? `<span class="bd b" title="${b} Blocker-Treffer">${b}</span>` : "") +
-    (w ? `<span class="bd w" title="${w} Warnungs-Treffer">${w}</span>` : "") +
-    (gap ? `<span class="bd gap" title="nicht (vollständig) dekodiert">∅</span>` : "");
+  return (b ? `<span class="bd b" title="${b} blocker hits">${b}</span>` : "") +
+    (w ? `<span class="bd w" title="${w} warning hits">${w}</span>` : "") +
+    (gap ? `<span class="bd gap" title="not (fully) decoded">∅</span>` : "");
 }
 
 function renderTree() {
@@ -432,11 +452,11 @@ function renderTree() {
     }
     for (const f of files) {
       const name = f.path.split("/").pop();
-      h += `<li><div class="tn ${f.kind === "other" ? "other" : ""} ${f.id === ex.id ? "sel" : ""}" data-id="${f.id}" title="${esc(f.path)} · ${f.size} Bytes${f.status ? " · " + esc(f.status) : ""}${f.events ? " · " + f.events + " Einträge übernommen" : ""}"><span class="tw"></span><span class="nm">${esc(name)}</span>${f.status && f.kind === "etl" ? statusBadge(f.status) : ""}${badges(f.blocker, f.warning, f.gap)}</div></li>`;
+      h += `<li><div class="tn ${f.kind === "other" ? "other" : ""} ${f.id === ex.id ? "sel" : ""}" data-id="${f.id}" title="${esc(f.path)} · ${f.size} bytes${f.status ? " · " + esc(f.status) : ""}${f.events ? " · " + f.events + " entries taken over" : ""}"><span class="tw"></span><span class="nm">${esc(name)}</span>${f.status && f.kind === "etl" ? statusBadge(f.status) : ""}${badges(f.blocker, f.warning, f.gap)}</div></li>`;
     }
     return h + "</ul>";
   };
-  $("ex-tree").innerHTML = items.length ? node(root) : '<p class="muted" style="padding:6px">Keine Dateien.</p>';
+  $("ex-tree").innerHTML = items.length ? node(root) : '<p class="muted" style="padding:6px">No files.</p>';
 }
 $("ex-filter").addEventListener("input", renderTree);
 $("ex-only").addEventListener("change", renderTree);
@@ -456,7 +476,7 @@ async function openFile(id, line) {
   ex.gen++;
   ex.id = id; ex.pages.clear(); ex.pending.clear(); ex.sel = null; ex.hits = []; ex.hitPos = -1;
   renderTree();
-  $("ex-note").textContent = "lädt …";
+  $("ex-note").textContent = "loading …";
   try {
     ex.meta = await invoke("explorer_open", { id });
   } catch (e) {
@@ -468,7 +488,7 @@ async function openFile(id, line) {
   }
   $("ex-path").textContent = ex.meta.path;
   $("ex-path").title = ex.meta.path;
-  $("ex-note").textContent = `${ex.meta.note || ""}${ex.meta.note ? " · " : ""}${ex.meta.total} Zeilen${ex.meta.truncated ? " (gekürzt)" : ""} · ${ex.meta.marks.length} mit Befunden`;
+  $("ex-note").textContent = `${ex.meta.note || ""}${ex.meta.note ? " · " : ""}${ex.meta.total} rows${ex.meta.truncated ? " (truncated)" : ""} · ${ex.meta.marks.length} with findings`;
   $("ex-scroll").scrollTop = 0;
   if ($("ex-search").value) await runSearch();
   if (line != null) {
@@ -600,12 +620,12 @@ $("ex-scroll").addEventListener("keydown", (e) => {
 function renderRowDetail(d) {
   ex.selLine = d.line;
   const fs = d.findings.map((f) => `<div class="card ${f.severity}"><h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}</h3>
-    <dl><dt>Regel</dt><dd>${esc(f.rule_id)}${f.finding != null ? ` · <a class="ref-finding ref" data-finding="${f.finding}">zum Befund</a>` : ""}</dd>
-    <dt>Ursache</dt><dd>${esc(f.cause)}</dd><dt>Abhilfe</dt><dd>${esc(f.fix)}</dd>
-    ${f.refs.length ? `<dt>Quellen</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
-  $("ex-detail").innerHTML = `<div class="muted">Zeile ${d.line}${d.event != null ? ` · <a class="ref" data-log="${d.event}">in der Log-Ansicht</a>` : ""}</div>
+    <dl><dt>Rule</dt><dd>${esc(f.rule_id)}${f.finding != null ? ` · <a class="ref-finding ref" data-finding="${f.finding}">go to finding</a>` : ""}</dd>
+    <dt>Cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd>
+    ${f.refs.length ? `<dt>Sources</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
+  $("ex-detail").innerHTML = `<div class="muted">Row ${d.line}${d.event != null ? ` · <a class="ref" data-log="${d.event}">in the Logs view</a>` : ""}</div>
     <pre>${withCodes(d.text)}</pre>
-    ${fs || '<p class="muted">Kein Befund auf dieser Zeile.</p>'}
+    ${fs || '<p class="muted">No finding on this row.</p>'}
     ${d.codes.length ? `<h2>Codes</h2>${codesHtml(d.codes)}` : ""}`;
 }
 $("ex-detail").addEventListener("click", (e) => {
@@ -625,7 +645,7 @@ async function runSearch() {
   const q = $("ex-search").value;
   ex.hits = q && ex.meta ? await invoke("explorer_search", { text: q }) : [];
   ex.hitPos = -1;
-  $("ex-hits").textContent = q ? `${ex.hits.length} Treffer` : "";
+  $("ex-hits").textContent = q ? `${ex.hits.length} hits` : "";
   renderMap();
   renderReader();
 }
@@ -635,7 +655,7 @@ $("ex-search").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || !ex.hits.length) return;
   ex.hitPos = (ex.hitPos + (e.shiftKey ? -1 + ex.hits.length : 1)) % ex.hits.length;
   const pos = ex.hits[ex.hitPos];
-  $("ex-hits").textContent = `${ex.hitPos + 1}/${ex.hits.length} Treffer`;
+  $("ex-hits").textContent = `${ex.hitPos + 1}/${ex.hits.length} hits`;
   selectRow(pos); exScrollTo(pos); renderReader();
 });
 function stepMark(dir) {
@@ -663,6 +683,213 @@ async function explorerJump(idx) {
   return true;
 }
 
+// ---------- explorer column splitters (widths are remembered)
+const EX_COLS_KEY = "norn-ex-cols";
+function applyExCols(c) {
+  const el = $("explorer");
+  el.style.setProperty("--ex-left", c.left + "px");
+  el.style.setProperty("--ex-right", c.right + "px");
+}
+let exCols = (() => {
+  try {
+    const c = JSON.parse(localStorage.getItem(EX_COLS_KEY) || "null");
+    if (c && c.left > 0 && c.right > 0) return c;
+  } catch (_) { /* default below */ }
+  return { left: 280, right: 340 };
+})();
+applyExCols(exCols);
+for (const sp of document.querySelectorAll("#explorer .splitter")) {
+  sp.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    sp.setPointerCapture(e.pointerId);
+    sp.classList.add("drag");
+    const right = sp.dataset.split === "1";
+    const startX = e.clientX, start = right ? exCols.right : exCols.left;
+    const total = $("explorer").clientWidth;
+    const move = (m) => {
+      const dx = m.clientX - startX;
+      const other = right ? exCols.left : exCols.right;
+      // keep at least 300 px for the reader in the middle
+      const max = Math.max(160, total - other - 300);
+      const v = Math.round(Math.max(160, Math.min(max, right ? start - dx : start + dx)));
+      exCols = right ? { ...exCols, right: v } : { ...exCols, left: v };
+      applyExCols(exCols);
+    };
+    const up = () => {
+      sp.classList.remove("drag");
+      sp.removeEventListener("pointermove", move);
+      sp.removeEventListener("pointerup", up);
+      localStorage.setItem(EX_COLS_KEY, JSON.stringify(exCols));
+      renderReader(); renderMap();
+    };
+    sp.addEventListener("pointermove", move);
+    sp.addEventListener("pointerup", up);
+  });
+  // double click: back to the default widths
+  sp.addEventListener("dblclick", () => {
+    exCols = { left: 280, right: 340 };
+    applyExCols(exCols);
+    localStorage.setItem(EX_COLS_KEY, JSON.stringify(exCols));
+    renderReader(); renderMap();
+  });
+}
+
+// ---------- Event Logs view (every evtx record, filterable and sortable)
+let ev = { loaded: false, loading: null, total: 0, pages: new Map(), pending: new Set(), gen: 0, sel: null, sort: "time", desc: false, summary: null };
+function evReset() {
+  ev = { ...ev, loaded: false, loading: null, total: 0, pages: new Map(), pending: new Set(), gen: ev.gen + 1, sel: null, summary: null };
+  $("ev-rows").innerHTML = ""; $("ev-detail").textContent = ""; $("ev-count").textContent = "";
+}
+async function evEnter() {
+  if (!report) return;
+  if (!ev.loaded) {
+    if (!ev.loading) {
+      $("ev-count").textContent = "reading event logs …";
+      ev.loading = invoke("evlog_load").then((sum) => {
+        ev.summary = sum; ev.loaded = true;
+        for (const el of document.querySelectorAll("#ev-levels [data-count]")) el.textContent = `(${sum.levels[Number(el.dataset.count)]})`;
+        $("ev-providers").innerHTML = sum.providers.map(([p, n]) => `<option value="${esc(p)}">${n} records</option>`).join("");
+      }).catch((e) => { $("ev-count").textContent = String(e); }).finally(() => { ev.loading = null; });
+    }
+    await ev.loading;
+    if (!ev.loaded) return;
+  }
+  renderEv();
+  $("ev-scroll").focus();
+}
+function evQuery() {
+  return {
+    levels: [...document.querySelectorAll("#ev-levels input:checked")].map((i) => Number(i.value)),
+    provider: $("ev-provider").value,
+    event_ids: $("ev-ids").value,
+    from: $("ev-from").value,
+    to: $("ev-to").value,
+    text: $("ev-text").value,
+    sort: ev.sort,
+    desc: ev.desc,
+  };
+}
+async function evFetch(p) {
+  if (ev.pages.has(p) || ev.pending.has(p)) return true;
+  ev.pending.add(p);
+  const gen = ev.gen;
+  try {
+    const page = await invoke("evlog_query", { q: evQuery(), offset: p * PAGE, limit: PAGE });
+    if (gen !== ev.gen) return true;
+    ev.total = page.total;
+    ev.pages.set(p, page.rows);
+    $("ev-count").classList.remove("error");
+    return true;
+  } catch (e) {
+    $("ev-count").textContent = String(e);
+    $("ev-count").classList.add("error");
+    return false;
+  } finally { ev.pending.delete(p); }
+}
+function evScaled() { return ev.total * ROW_H > MAX_PX; }
+function evVisible() { return Math.ceil($("ev-scroll").clientHeight / ROW_H) + 2; }
+function evTopToFirst(top) {
+  if (!evScaled()) return Math.floor(top / ROW_H);
+  const range = Math.max(1, MAX_PX - $("ev-scroll").clientHeight);
+  return Math.max(0, Math.min(ev.total - 1, Math.round((top / range) * Math.max(0, ev.total - evVisible() + 2))));
+}
+let evQueued = false;
+async function renderEv() {
+  if (!ev.loaded) return;
+  const sc = $("ev-scroll");
+  if (!ev.pages.size && !(await evFetch(0))) { $("ev-rows").innerHTML = ""; return; }
+  const first = evTopToFirst(sc.scrollTop);
+  const count = evVisible();
+  const p0 = Math.floor(first / PAGE), p1 = Math.floor((first + count) / PAGE);
+  await evFetch(p0);
+  if (p1 !== p0) await evFetch(p1);
+  $("ev-spacer").style.height = Math.min(ev.total * ROW_H, MAX_PX) + "px";
+  const sum = ev.summary;
+  if (!$("ev-count").classList.contains("error"))
+    $("ev-count").textContent = `${ev.total} of ${sum.records} records · ${sum.files} files${sum.errors ? ` · ${sum.errors} unreadable` : ""}${sum.truncated ? " · capped" : ""}`;
+  for (const h of document.querySelectorAll("#ev-head [data-sort]")) {
+    h.classList.toggle("sorted", h.dataset.sort === ev.sort);
+    h.dataset.dir = h.dataset.sort === ev.sort ? (ev.desc ? "▼" : "▲") : "";
+  }
+  const lv = { 1: "critical", 2: "error", 3: "warning", 4: "info", 5: "verbose" };
+  const out = [];
+  for (let i = first; i < Math.min(first + count, ev.total); i++) {
+    const r = (ev.pages.get(Math.floor(i / PAGE)) || [])[i % PAGE];
+    if (!r) continue;
+    out.push(`<div class="evr ${lv[r.level] || "info"} ${i === ev.sel ? "sel" : ""}" data-pos="${i}" title="${esc(r.file.split("/").pop())} #${r.record}"><span>${esc(r.time || "")}</span><span class="lvl">${esc(r.level_name)}</span><span>${r.event_id}</span><span>${esc(r.provider)}</span><span>${esc(r.channel)}</span><span>${withCodes(r.text)}</span></div>`);
+  }
+  const box = $("ev-rows");
+  box.style.transform = `translateY(${evScaled() ? sc.scrollTop : first * ROW_H}px)`;
+  box.innerHTML = out.join("");
+}
+$("ev-scroll").addEventListener("scroll", () => {
+  if (evQueued) return;
+  evQueued = true;
+  requestAnimationFrame(() => { evQueued = false; renderEv(); });
+});
+window.addEventListener("resize", () => { if (current === "evlog") renderEv(); });
+let evTimer = null;
+function evChanged() {
+  clearTimeout(evTimer);
+  evTimer = setTimeout(() => {
+    ev.pages.clear(); ev.pending.clear(); ev.gen++; ev.sel = null; ev.total = 0;
+    $("ev-scroll").scrollTop = 0;
+    $("ev-count").classList.remove("error");
+    renderEv();
+  }, 250);
+}
+for (const id of ["ev-provider", "ev-ids", "ev-from", "ev-to", "ev-text"]) $(id).addEventListener("input", evChanged);
+for (const i of document.querySelectorAll("#ev-levels input")) i.addEventListener("change", evChanged);
+$("ev-reset").onclick = () => {
+  for (const id of ["ev-provider", "ev-ids", "ev-from", "ev-to", "ev-text"]) $(id).value = "";
+  for (const i of document.querySelectorAll("#ev-levels input")) i.checked = true;
+  ev.sort = "time"; ev.desc = false;
+  evChanged();
+};
+$("ev-head").addEventListener("click", (e) => {
+  const h = e.target.closest("[data-sort]");
+  if (!h) return;
+  if (ev.sort === h.dataset.sort) ev.desc = !ev.desc; else { ev.sort = h.dataset.sort; ev.desc = false; }
+  evChanged();
+});
+async function evSelect(pos) {
+  ev.sel = pos;
+  for (const r of document.querySelectorAll("#ev-rows .evr")) r.classList.toggle("sel", Number(r.dataset.pos) === pos);
+  try {
+    const text = await invoke("evlog_detail", { pos });
+    const r = (ev.pages.get(Math.floor(pos / PAGE)) || [])[pos % PAGE];
+    $("ev-detail").innerHTML = withCodes(text) + (r ? `\n<a class="ref" data-ev-file="${r.file_id}" data-ev-rec="${r.record}">open in Explorer</a>` : "");
+  } catch (e) { $("ev-detail").textContent = String(e); }
+}
+$("ev-rows").addEventListener("click", (e) => {
+  const r = e.target.closest(".evr");
+  if (r) evSelect(Number(r.dataset.pos));
+});
+$("ev-detail").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-ev-file]");
+  if (!a) return;
+  e.stopPropagation();
+  const id = Number(a.dataset.evFile), rec = Number(a.dataset.evRec);
+  show("explorer");
+  const it = ex.items[id];
+  if (it) {
+    const parts = it.path.split("/");
+    for (let i = 1; i < parts.length; i++) ex.open.add(parts.slice(0, i).join("/"));
+  }
+  await openFile(id, rec);
+});
+$("ev-scroll").addEventListener("keydown", async (e) => {
+  if (!["ArrowDown", "ArrowUp"].includes(e.key) || ev.sel == null) return;
+  e.preventDefault();
+  const np = Math.max(0, Math.min(ev.total - 1, ev.sel + (e.key === "ArrowDown" ? 1 : -1)));
+  await evFetch(Math.floor(np / PAGE));
+  const sc = $("ev-scroll");
+  const first = evTopToFirst(sc.scrollTop);
+  if (!evScaled() && (np < first + 1 || np > first + evVisible() - 3)) sc.scrollTop = Math.max(0, np * ROW_H - sc.clientHeight / 3);
+  await renderEv();
+  evSelect(np);
+});
+
 // ---------- code tooltips (from the embedded error-code database)
 document.addEventListener("mouseover", async (e) => {
   const el = e.target.closest(".code");
@@ -671,7 +898,7 @@ document.addEventListener("mouseover", async (e) => {
   const code = el.dataset.code;
   if (!codeCache.has(code)) codeCache.set(code, await invoke("lookup_code", { code }));
   const info = codeCache.get(code);
-  tip.innerHTML = info.length ? info.slice(0, 3).map((c) => `<div><b>${esc(c.hex)}</b> ${esc(c.name)}<br>${esc(c.text)}</div>`).join("<hr>") : `<b>${esc(code)}</b> nicht in der Datenbank`;
+  tip.innerHTML = info.length ? info.slice(0, 3).map((c) => `<div><b>${esc(c.hex)}</b> ${esc(c.name)}<br>${esc(c.text)}</div>`).join("<hr>") : `<b>${esc(code)}</b> not in the database`;
   const r = el.getBoundingClientRect();
   tip.style.left = Math.min(r.left, innerWidth - 500) + "px";
   tip.style.top = r.bottom + 4 + "px";
@@ -682,7 +909,7 @@ document.addEventListener("mouseover", async (e) => {
 (async () => {
   const h = await invoke("hello");
   $("version").textContent = "v" + h.version;
-  $("codes-count").textContent = `Fehlercode-Datenbank: ${h.codes} Codes`;
+  $("codes-count").textContent = `Error code database: ${h.codes} codes`;
   show("empty");
   if (h.startup) openPaths([h.startup]);
 })();

@@ -162,11 +162,11 @@ fn size_at_4(ht: u8) -> bool {
 /// Frame all buffers and records of an ETL image.
 pub fn frame(d: &[u8]) -> Result<Framing<'_>, String> {
     if d.len() < BUFFER_HEADER + 0x20 {
-        return Err("Datei zu kurz für einen ETW-Puffer".into());
+        return Err("file too short for an ETW buffer".into());
     }
     let first_size = u32_at(d, 0).unwrap_or(0) as usize;
     if !(BUFFER_HEADER + 0x20..=0x0400_0000).contains(&first_size) {
-        return Err("kein gültiger ETW-Pufferkopf (BufferSize)".into());
+        return Err("no valid ETW buffer header (BufferSize)".into());
     }
     let mut out = Framing::default();
     let mut off = 0usize;
@@ -228,7 +228,7 @@ pub fn frame(d: &[u8]) -> Result<Framing<'_>, String> {
         .records
         .iter()
         .find(|r| r.class() == RecordClass::System && u16_at(r.bytes, 6) == Some(0))
-        .ok_or("TRACE_LOGFILE_HEADER fehlt")?;
+        .ok_or("TRACE_LOGFILE_HEADER missing")?;
     out.header = parse_log_header(hdr)?;
     Ok(out)
 }
@@ -244,7 +244,7 @@ fn parse_log_header(r: &RawRecord) -> Result<LogHeader, String> {
     };
     let start_raw = i64_at(b, 0x10).unwrap_or(0);
     let h = &b[hlen.min(b.len())..];
-    let err = || "TRACE_LOGFILE_HEADER zu kurz".to_string();
+    let err = || "TRACE_LOGFILE_HEADER too short".to_string();
     let version = u32_at(h, 4).ok_or_else(err)?;
     let pointer_size = u32_at(h, 0x2C).ok_or_else(err)?;
     let ptr = if pointer_size == 4 { 4 } else { 8 };

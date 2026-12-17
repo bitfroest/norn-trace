@@ -1,5 +1,5 @@
-//! Synthetic ETL images for tests. Every value here is invented; nothing comes
-//! from a real device.
+//! Synthetic ETL images for tests and the sample generator. Every value here is
+//! invented; nothing comes from a real device.
 
 use super::Guid;
 
@@ -431,7 +431,7 @@ mod tests {
         let mut evs = Vec::new();
         let st = decode_file(&data, None, |e| evs.push(e)).unwrap();
         assert_eq!(st.count(Kind::TraceLogging), 1);
-        assert_eq!(st.status(), "dekodiert");
+        assert_eq!(st.status(), "decoded");
         let e = &evs[0];
         assert_eq!(e.provider_name, "Contoso.Update.Agent");
         assert_eq!(e.event_name, "ScanFailed");
@@ -490,7 +490,7 @@ mod tests {
         let st = decode_file(&data, Some(&pool), |e| evs.push(e)).unwrap();
         assert_eq!(st.count(Kind::ManifestEmbedded), 1);
         assert_eq!(st.count(Kind::Wpp), 1);
-        assert_eq!(st.status(), "teilweise");
+        assert_eq!(st.status(), "partial");
         let e = evs.iter().find(|e| e.id == 404).unwrap();
         assert_eq!(e.provider_name, "Contoso-Enrollment");
         assert_eq!(e.event_name, "Enroll");

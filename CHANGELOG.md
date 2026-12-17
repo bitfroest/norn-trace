@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.4.0] - 2026-12-17
+
+### Added
+- **Event Logs** tab in the window: every record of every `.evtx` file of the
+  package in one table (not only the records the analysis keeps). Filters:
+  level (critical/error/warning/information/verbose, with counts), provider
+  (substring, suggestions with record counts), event IDs (`4624, 1000-1010,
+  !7036`), time range (UTC) and full text; click a column header to sort,
+  click again to reverse. Critical/error rows are red, warnings amber. A row
+  opens its full record; "open in Explorer" jumps to it in the file reader.
+- `norn-trace events <input>`: the same list on the command line
+  (`--level`, `--provider`, `--id`, `--from`, `--to`, `--grep`, `--sort`,
+  `--desc`, `--limit`, `--json`).
+- Progress bar below the toolbar while a package loads (unpacking, parsing,
+  timeline, rules), fed by a new progress callback of the analysis
+  (`norn_core::progress`).
+- Explorer columns are resizable: drag the splitters between tree, reader
+  and detail pane; the widths are remembered, double-click resets them.
+- `norn-trace gen-sample [--size-mb 600] [--out FILE]`: writes a synthetic
+  diagnostics package (CMTrace logs with known findings, an ETL trace with
+  value-map and bit-map fields, large binary members) for load tests. It
+  contains no real data.
+- End-to-end test: enum and flag fields render as `Name (raw)` and
+  `A|B (0x..)` in the Explorer (TPM event 1026, AAD event 1014).
+
+### Changed
+- Window, CLI, reports and the built-in rule texts are now English
+  (`README.de.md` keeps a German README).
+
 ## [0.3.2] - 2026-12-17
 
 ### Changed

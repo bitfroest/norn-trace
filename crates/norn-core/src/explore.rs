@@ -19,7 +19,7 @@ pub struct TreeItem {
     pub path: String,
     pub size: u64,
     pub kind: &'static str,
-    /// Decoding status from the sources list (ETL: dekodiert/teilweise/WPP-Lücke).
+    /// Decoding status from the sources list (ETL: decoded/partial/WPP gap).
     pub status: Option<String>,
     pub blocker: usize,
     pub warning: usize,
@@ -63,7 +63,7 @@ pub fn tree(a: &Analysis, masked: bool) -> Vec<TreeItem> {
             let status = src.and_then(|s| s.status.clone());
             let undecodable = matches!(
                 status.as_deref(),
-                Some("WPP-Lücke") | Some("nicht lesbar") | Some("nicht dekodiert")
+                Some("WPP gap") | Some("unreadable") | Some("not decoded")
             );
             TreeItem {
                 id,
@@ -170,7 +170,7 @@ fn looks_binary(d: &[u8]) -> bool {
 
 /// Read and render one file of the package.
 pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
-    let t: &TreeEntry = a.tree.get(id).ok_or("unbekannte Datei")?;
+    let t: &TreeEntry = a.tree.get(id).ok_or("unknown file")?;
     // memory, spill folder, --keep-extracted folder or the original input file
     let data = t.content.bytes()?;
     let data: &[u8] = &data;
@@ -190,9 +190,9 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
         "evtx" => {
             mode = "decoded";
             let r = crate::parse::evtx::parse_ext(data, &source, &t.path, true)?;
-            note = format!("{} Datensätze dekodiert", r.total);
+            note = format!("{} records decoded", r.total);
             if r.errors > 0 {
-                note.push_str(&format!(", {} beschädigt", r.errors));
+                note.push_str(&format!(", {} corrupt", r.errors));
             }
             for e in r.events.iter().take(MAX_ROWS) {
                 rows.push(event_row(a, e, &mask));
@@ -202,7 +202,7 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
             mode = "decoded";
             let (evs, st) =
                 crate::parse::etl::decode_all(data, Some(&a.etl_pool), &source, &t.path)?;
-            note = format!("{} Ereignisse, Status: {}", st.events(), st.status());
+            note = format!("{} events, status: {}", st.events(), st.status());
             let mut evs = evs;
             evs.sort_by_key(|e| e.line);
             for e in evs.iter().take(MAX_ROWS) {
@@ -211,7 +211,7 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
         }
         _ if looks_binary(data) => {
             mode = "binary";
-            note = format!("Binärdatei ({} Bytes), keine Textansicht", data.len());
+            note = format!("binary file ({} bytes), no text view", data.len());
         }
         _ => {
             mode = "text";

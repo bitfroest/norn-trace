@@ -37,6 +37,8 @@ pub struct Options {
     /// Memory budget for the Explorer contents in MB (one file at most a
     /// quarter of it). Default 512, environment `NORN_TRACE_MEM_LIMIT_MB`.
     pub mem_limit_mb: u64,
+    /// Progress callback (window progress bar).
+    pub progress: Option<crate::progress::Progress>,
 }
 
 /// Default memory budget (MB), overridable with `NORN_TRACE_MEM_LIMIT_MB`.
@@ -59,6 +61,7 @@ impl Default for Options {
             keep_extracted: None,
             extract: true,
             mem_limit_mb: default_mem_limit_mb(),
+            progress: None,
         }
     }
 }
@@ -165,24 +168,26 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         workdir,
         opts.extract,
         input::MemLimits::from_total_mb(opts.mem_limit_mb),
+        opts.progress.clone(),
     )?;
     let workdir = bundle.workdir.take();
     let spill = bundle.spill.take();
     let tree = std::mem::take(&mut bundle.tree);
     phase("collect", &mut t);
+    crate::progress::report(&opts.progress, "schemas", 0, 1);
     let mut gaps = bundle.gaps.clone();
     for (w, label) in [
-        (&workdir, "den Ordner --keep-extracted"),
-        (&spill, "den Auslagerungsordner"),
+        (&workdir, "the --keep-extracted folder"),
+        (&spill, "the spill folder"),
     ] {
         if let Some(e) = w
             .as_ref()
             .and_then(|w| w.first_error.as_ref().map(|e| (w.errors, e)))
         {
             gaps.push(Gap {
-                what: format!("{} Dateien beim Schreiben in {label}", e.0),
-                why: format!("nicht schreibbar (z. B. {})", e.1),
-                impact: "diese Dateien fehlen in der Explorer-Ansicht; die Auswertung selbst ist nicht betroffen".into(),
+                what: format!("{} files while writing to {label}", e.0),
+                why: format!("not writable (e.g. {})", e.1),
+                impact: "these files are missing from the Explorer view; the analysis itself is not affected".into(),
             });
         }
     }
@@ -219,7 +224,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         full: opts.full_text,
         pool: &pool,
     };
-    let parsed = parse_all(&bundle.files, &ctx);
+    crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
+    let parsed = parse_all(&bundle.files, &ctx, &opts.progress);
     for (f, p) in bundle.files.iter().zip(parsed) {
         if f.kind == FileKind::Etl {
             etl_count += 1;
@@ -233,8 +239,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                         file: f.path.clone(),
                         kind: "etl".into(),
                         events: 0,
-                        note: format!("{} KB, nicht dekodiert", f.size / 1024),
-                        status: Some("nicht dekodiert".into()),
+                        note: format!("{} KB, not decoded", f.size / 1024),
+                        status: Some("not decoded".into()),
                     });
                     continue;
                 }
@@ -244,7 +250,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             gaps.push(Gap {
                 what: f.path.clone(),
                 why: err.clone(),
-                impact: "Inhalt fehlt in der Auswertung".into(),
+                impact: "content is missing from the analysis".into(),
             });
         }
         if let Some(ds) = p.dsreg.clone() {
@@ -276,11 +282,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
 
     phase("parse", &mut t);
+    crate::progress::report(&opts.progress, "time", 0, 1);
     if etl_count > 0 && !etl_note.is_empty() {
         gaps.push(Gap {
-            what: format!("{etl_count} ETL-Dateien (z. B. Windows Update, DiagnosticLogCSP)"),
+            what: format!("{etl_count} ETL files (e.g. Windows Update, DiagnosticLogCSP)"),
             why: etl_note,
-            impact: "Windows-Update-/ETW-Ablauf fehlt in der Zeitachse".into(),
+            impact: "Windows Update/ETW activity is missing from the timeline".into(),
         });
     }
     gaps.extend(etl_agg.gaps());
@@ -288,15 +295,15 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         let expl = codes::db().explain(*code);
         let why = match expl.first() {
             Some(c) if !c.name.is_empty() => {
-                format!("Sammlung meldete 0x{code:08X} ({}: {})", c.name, c.text)
+                format!("collection reported 0x{code:08X} ({}: {})", c.name, c.text)
             }
-            Some(c) => format!("Sammlung meldete 0x{code:08X} ({})", c.text),
-            None => format!("Sammlung meldete 0x{code:08X}"),
+            Some(c) => format!("collection reported 0x{code:08X} ({})", c.text),
+            None => format!("collection reported 0x{code:08X}"),
         };
         gaps.push(Gap {
             what: what.clone(),
             why,
-            impact: "Diese Quelle fehlt im Diagnosepaket (auf dem Gerät nicht vorhanden oder nicht lesbar).".into(),
+            impact: "This source is missing from the diagnostics package (not present on the device or not readable).".into(),
         });
     }
 
@@ -304,13 +311,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let tz = timeline::resolve_utc(&mut all, opts.tz);
     if tz.unknown_events > 0 {
         gaps.push(Gap {
-            what: "Zeitzone der Textlogs".into(),
-            why: format!("{} Einträge ohne Zeitzonenangabe und ohne Bezugspunkt im Paket; als UTC behandelt", tz.unknown_events),
-            impact: "Abstand zu Ereignisprotokollen (UTC) kann um Stunden falsch sein; mit --tz +01:00 o. ä. korrigieren".into(),
+            what: "Time zone of the text logs".into(),
+            why: format!("{} entries without time zone and without a reference point in the package; treated as UTC", tz.unknown_events),
+            impact: "offset to the event logs (UTC) may be off by hours; correct with --tz +01:00 or similar".into(),
         });
     }
     let (mut events, dropped_dupes) = timeline::merge(all);
     phase("time+merge", &mut t);
+    crate::progress::report(&opts.progress, "rules", 0, 1);
 
     // future timestamps (relative to the newest evtx event or now)
     let collected = events
@@ -373,6 +381,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // rules
     let mut hits = apply_rules(&rules, &events, &fr.subject);
     phase("rules", &mut t);
+    crate::progress::report(&opts.progress, "rules", 2, 3);
     detectors(
         &rules,
         &events,
@@ -402,39 +411,41 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     if !src_has("intunemanagementextension") && !src_has("appworkload") {
         gaps.push(Gap {
             what: "IME-Logs (IntuneManagementExtension.log, AppWorkload.log)".into(),
-            why: "nicht im Paket gefunden".into(),
-            impact: "Win32-/WinGet-App-Abläufe und Skripte können nicht rekonstruiert werden"
-                .into(),
+            why: "not found in the package".into(),
+            impact: "Win32/WinGet app flows and scripts cannot be reconstructed".into(),
         });
     } else if !src_has("appworkload") {
         gaps.push(Gap {
             what: "AppWorkload.log".into(),
-            why: "nicht im Paket gefunden (ältere IME-Versionen schreiben App-Abläufe ins IntuneManagementExtension.log)".into(),
-            impact: "App-Abläufe nur aus IntuneManagementExtension.log".into(),
+            why: "not found in the package (older IME versions write app flows to IntuneManagementExtension.log)".into(),
+            impact: "app flows only from IntuneManagementExtension.log".into(),
         });
     }
     if !src_has("devicemanagement-enterprise-diagnostics-provider") {
         gaps.push(Gap {
-            what: "Ereignisprotokoll DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)".into(),
-            why: "nicht im Paket gefunden (liegt bei Intune-Diagnosen meist im mdmlogs-*.cab)".into(),
-            impact: "MDM-/Enrollment- und Richtlinienfehler fehlen".into(),
+            what: "Event log DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)"
+                .into(),
+            why: "not found in the package (in Intune diagnostics usually inside mdmlogs-*.cab)"
+                .into(),
+            impact: "MDM/enrollment and policy errors are missing".into(),
         });
     }
     if !has(&|s: &SourceInfo| s.kind == "evtx" && s.file.to_ascii_lowercase().contains("system")) {
         gaps.push(Gap {
-            what: "System-Ereignisprotokoll".into(),
-            why: "nicht im Paket gefunden".into(),
-            impact: "Neustarts sind nicht erkennbar (Regeln REBOOT-PENDING-3010 und REBOOT-DURING-INSTALL nur eingeschränkt)".into(),
+            what: "System event log".into(),
+            why: "not found in the package".into(),
+            impact: "restarts cannot be detected (rules REBOOT-PENDING-3010 and REBOOT-DURING-INSTALL only partially)".into(),
         });
     }
     if dsreg_state.is_none() {
         gaps.push(Gap {
             what: "dsregcmd /status".into(),
-            why: "nicht im Paket gefunden".into(),
-            impact: "Entra-Join- und PRT-Status unbekannt".into(),
+            why: "not found in the package".into(),
+            impact: "Entra join and PRT state unknown".into(),
         });
     }
 
+    crate::progress::report(&opts.progress, "done", 1, 1);
     Ok(Analysis {
         inputs: opts
             .inputs
@@ -550,41 +561,41 @@ impl EtlAggregate {
                 .iter()
                 .take(NAMED)
                 .map(|(p, (n, f, a, b))| {
-                    format!("{p}: {n} in {f} Datei(en), {} bis {}", fmt(*a), fmt(*b))
+                    format!("{p}: {n} in {f} file(s), {} to {}", fmt(*a), fmt(*b))
                 })
                 .collect();
             if provs.len() > NAMED {
-                list.push(format!("und {} weitere Provider", provs.len() - NAMED));
+                list.push(format!("and {} more providers", provs.len() - NAMED));
             }
             out.push(Gap {
                 what: format!(
-                    "{total} {kind}-Ereignisse von {} Provider(n) in {files} ETL-Datei(en), {} bis {} — {}",
+                    "{total} {kind} events from {} provider(s) in {files} ETL file(s), {} to {} — {}",
                     provs.len(),
                     fmt(first),
                     fmt(last),
                     list.join("; ")
                 ),
                 why: if kind == "WPP" {
-                    "WPP-Ereignisse brauchen die TMF-/PDB-Formatdateien des Herstellers; ohne sie ist nur Provider, Zeit und Anzahl bekannt".into()
+                    "WPP events need the vendor's TMF/PDB format files; without them only provider, time and count are known".into()
                 } else {
-                    "klassische MOF-Ereignisse ohne Klassenbeschreibung; Inhalt nicht dekodierbar".into()
+                    "classic MOF events without class description; content not decodable".into()
                 },
-                impact: "Inhalt dieser Ereignisse fehlt in Zeitachse und Regeln".into(),
+                impact: "content of these events is missing from timeline and rules".into(),
             });
         }
         if !self.raw.is_empty() {
             let total: usize = self.raw.values().sum();
             out.push(Gap {
-                what: format!("{total} Manifest-Ereignisse ohne Schema in {} ETL-Datei(en)", self.raw_files),
-                why: "für diese Provider/Event-IDs ist weder im Paket noch in den eingebauten Vorlagen ein Schema vorhanden".into(),
-                impact: "nur Provider, Event-ID, Level und Rohfelder (Zeichenketten/Zahlen geschätzt) verfügbar".into(),
+                what: format!("{total} manifest events without schema in {} ETL file(s)", self.raw_files),
+                why: "no schema for these providers/event IDs, neither in the package nor in the built-in templates".into(),
+                impact: "only provider, event ID, level and raw fields (strings/numbers guessed) available".into(),
             });
         }
         for f in &self.compressed {
             out.push(Gap {
                 what: f.clone(),
-                why: "ETL mit komprimierten Puffern (Compressed Mode) wird nicht dekodiert".into(),
-                impact: "Ereignisse dieser Puffer fehlen".into(),
+                why: "ETL with compressed buffers (compressed mode) is not decoded".into(),
+                impact: "events in these buffers are missing".into(),
             });
         }
         out
@@ -658,7 +669,11 @@ fn registry_facts(
 }
 
 /// Parse all files on a small worker pool; results keep input order.
-fn parse_all(files: &[crate::input::BundleFile], ctx: &parse::Ctx) -> Vec<parse::Parsed> {
+fn parse_all(
+    files: &[crate::input::BundleFile],
+    ctx: &parse::Ctx,
+    progress: &Option<crate::progress::Progress>,
+) -> Vec<parse::Parsed> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     let workers = std::thread::available_parallelism()
@@ -667,6 +682,7 @@ fn parse_all(files: &[crate::input::BundleFile], ctx: &parse::Ctx) -> Vec<parse:
         .clamp(1, 4)
         .min(files.len().max(1));
     let next = AtomicUsize::new(0);
+    let finished = AtomicUsize::new(0);
     let out: Mutex<Vec<Option<parse::Parsed>>> =
         Mutex::new((0..files.len()).map(|_| None).collect());
     std::thread::scope(|sc| {
@@ -678,6 +694,8 @@ fn parse_all(files: &[crate::input::BundleFile], ctx: &parse::Ctx) -> Vec<parse:
                 }
                 let p = parse::parse_file(&files[i], ctx);
                 out.lock().expect("parse results")[i] = Some(p);
+                let n = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                crate::progress::report(progress, "parse", n, files.len());
             });
         }
     });

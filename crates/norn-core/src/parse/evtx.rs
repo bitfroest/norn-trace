@@ -112,7 +112,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
     })
 }
 
-fn flatten(v: &Value, prefix: &str, out: &mut Vec<String>) {
+pub(crate) fn flatten(v: &Value, prefix: &str, out: &mut Vec<String>) {
     if out.len() > 40 {
         return;
     }

@@ -193,7 +193,7 @@ pub fn build(events: &[Event]) -> FlowResult {
                     "remediation",
                     e,
                     "pre-detect",
-                    if ok { "konform" } else { "nicht konform" },
+                    if ok { "compliant" } else { "not compliant" },
                     "",
                 );
             } else if let Some(c) = r.hs_rem_exit.captures(m) {
@@ -214,7 +214,7 @@ pub fn build(events: &[Event]) -> FlowResult {
                     "remediation",
                     e,
                     "post-detect",
-                    if ok { "konform" } else { "nicht konform" },
+                    if ok { "compliant" } else { "not compliant" },
                     "",
                 );
             }
@@ -286,7 +286,7 @@ pub fn build(events: &[Event]) -> FlowResult {
                 "win32",
                 e,
                 "exit-mapping",
-                "ohne Zuordnung",
+                "no mapping",
                 &format!("{} (Exit {})", &c[1], &c[2]),
             );
         } else if let Some(c) = r.detection.captures(m) {
@@ -296,7 +296,7 @@ pub fn build(events: &[Event]) -> FlowResult {
         } else if r.download_start.is_match(m) {
             step(&mut flows, &id, "win32", e, "download-start", "", "");
         } else if r.hash_fail.is_match(m) {
-            step(&mut flows, &id, "win32", e, "hash", "fehlgeschlagen", "");
+            step(&mut flows, &id, "win32", e, "hash", "failed", "");
         } else if r.hash_ok.is_match(m) {
             step(&mut flows, &id, "win32", e, "hash", "ok", "");
         } else if r.download_ok.is_match(m) {
@@ -398,83 +398,85 @@ fn dedupe_steps(f: &mut Flow) {
     f.steps = out;
 }
 
-/// Outcome of the last attempt, in German for the report.
+/// Outcome of the last attempt, as shown in the report.
 pub fn outcome(f: &Flow) -> String {
     match f.kind.as_str() {
         "remediation" => {
             let last = |k: &str| f.steps.iter().rev().find(|s| s.kind == k);
             if let Some(p) = last("post-detect") {
-                if p.status == "konform" {
-                    "Behoben".into()
+                if p.status == "compliant" {
+                    "Remediated".into()
                 } else {
-                    "Nicht behoben".into()
+                    "Not remediated".into()
                 }
             } else if let Some(p) = last("pre-detect") {
-                if p.status == "konform" {
-                    "Konform".into()
+                if p.status == "compliant" {
+                    "Compliant".into()
                 } else {
-                    "Nicht konform".into()
+                    "Not compliant".into()
                 }
             } else {
-                "Ausgeführt".into()
+                "Ran".into()
             }
         }
         "script" => match f.steps.iter().rev().find(|s| s.kind == "exit") {
-            Some(s) if s.status == "0" => "Erfolg".into(),
+            Some(s) if s.status == "0" => "Success".into(),
             Some(s) => format!("Exit {}", s.status),
-            None => "Gestartet".into(),
+            None => "Started".into(),
         },
         _ => {
-            let mut out = String::from("Nur geprüft");
+            let mut out = String::from("Checked only");
             let mut after_success = false;
             for s in &f.steps {
                 match s.kind.as_str() {
                     "execute-start" | "download-start" => {
-                        out = "Gestartet".into();
+                        out = "Started".into();
                         after_success = false;
                     }
-                    "hash" if s.status != "ok" => out = "Download fehlgeschlagen".into(),
+                    "hash" if s.status != "ok" => out = "Download failed".into(),
                     "exit-mapping" => {
                         if s.status == "Success"
                             || s.status == "SoftReboot"
                             || s.status == "HardReboot"
                         {
-                            out = "Installiert".into();
+                            out = "Installed".into();
                             after_success = true;
                         } else {
-                            out = format!("Fehler ({})", s.status);
+                            out = format!("Failed ({})", s.status);
                         }
                     }
                     // PSADT result; an IME exit-code mapping later in time overrides it.
                     "psadt-exit" => {
                         if matches!(s.status.as_str(), "0" | "3010" | "1641") {
-                            out = "Installiert".into();
+                            out = "Installed".into();
                             after_success = true;
                         } else {
-                            out = format!("Fehler (PSADT {})", s.status);
+                            out = format!("Failed (PSADT {})", s.status);
                             after_success = false;
                         }
                     }
                     "execute-result" if s.status == "Failed" => {
-                        if !out.starts_with("Fehler") && !out.starts_with("Nicht erkannt") {
-                            out = "Fehler".into();
+                        if !out.starts_with("Failed") && !out.starts_with("Not detected") {
+                            out = "Failed".into();
                         }
                     }
                     "state" if s.status == "ErrorDownloadingContent" => {
-                        out = "Download fehlgeschlagen".into()
+                        out = "Download failed".into()
                     }
                     "detection" => {
                         if after_success && s.status == "NotDetected" {
-                            out = "Nicht erkannt nach Installation".into();
-                        } else if out == "Nur geprüft" || out == "Erkannt" || out == "Nicht erkannt"
+                            out = "Not detected after install".into();
+                        } else if out == "Checked only"
+                            || out == "Detected"
+                            || out == "Not detected"
                         {
                             out = match s.status.as_str() {
-                                "Detected" => "Erkannt".into(),
-                                "NotDetected" => "Nicht erkannt".into(),
+                                "Detected" => "Detected".into(),
+                                "NotDetected" => "Not detected".into(),
                                 other => other.to_string(),
                             };
                         } else if after_success && s.status == "Detected" {
-                            out = "Installiert".into();
+                            out = "Installed".into();
                         }
                         after_success = false;
                     }
@@ -487,14 +489,14 @@ pub fn outcome(f: &Flow) -> String {
 }
 
 fn outcome_rank(o: &str) -> u8 {
-    if o.starts_with("Fehler")
-        || o.starts_with("Download fehl")
-        || o.starts_with("Nicht erkannt nach")
-        || o == "Nicht behoben"
+    if o.starts_with("Failed")
+        || o.starts_with("Download failed")
+        || o.starts_with("Not detected after")
+        || o == "Not remediated"
         || o.starts_with("Exit ")
     {
         0
-    } else if o == "Installiert" || o == "Gestartet" || o == "Behoben" {
+    } else if o == "Installed" || o == "Started" || o == "Remediated" {
         1
     } else {
         2
@@ -528,9 +530,9 @@ mod tests {
             last_exit_code: None,
             steps: vec![st("1603")],
         };
-        assert_eq!(outcome(&f), "Fehler (PSADT 1603)");
+        assert_eq!(outcome(&f), "Failed (PSADT 1603)");
         f.steps.push(st("0"));
-        assert_eq!(outcome(&f), "Installiert");
+        assert_eq!(outcome(&f), "Installed");
     }
 
     const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -595,7 +597,7 @@ mod tests {
         let f = &r.flows[0];
         assert_eq!(f.name.as_deref(), Some("Contoso Widget"));
         assert_eq!(f.last_exit_code, Some(1603));
-        assert!(f.outcome.starts_with("Fehler"), "{}", f.outcome);
+        assert!(f.outcome.starts_with("Failed"), "{}", f.outcome);
         // the bare "lpExitCode" line is attributed via thread context
         assert_eq!(r.subject[5].as_deref(), Some(APP));
     }
@@ -616,7 +618,7 @@ mod tests {
             e.idx = i;
         }
         let r = build(&ev);
-        assert_eq!(r.flows[0].outcome, "Nicht erkannt nach Installation");
+        assert_eq!(r.flows[0].outcome, "Not detected after install");
     }
 
     #[test]
@@ -647,6 +649,6 @@ mod tests {
         let r = build(&ev);
         assert_eq!(r.flows.len(), 1);
         assert_eq!(r.flows[0].kind, "remediation");
-        assert_eq!(r.flows[0].outcome, "Nicht behoben");
+        assert_eq!(r.flows[0].outcome, "Not remediated");
     }
 }

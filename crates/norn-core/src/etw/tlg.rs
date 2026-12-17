@@ -180,7 +180,7 @@ fn decode_field(
         if *cur > d.len() {
             return None;
         }
-        out.push((name, format!("<{n} Bytes, eigenes Schema>")));
+        out.push((name, format!("<{n} bytes, own schema>")));
         *i += width;
         return Some(());
     }

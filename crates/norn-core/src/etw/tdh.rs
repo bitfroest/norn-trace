@@ -888,7 +888,7 @@ pub fn raw_fields(d: &[u8]) -> Vec<(String, String)> {
         }
     }
     if i < d.len() {
-        out.push(("raw_rest".into(), format!("{} Bytes", d.len() - i)));
+        out.push(("raw_rest".into(), format!("{} bytes", d.len() - i)));
     }
     out
 }

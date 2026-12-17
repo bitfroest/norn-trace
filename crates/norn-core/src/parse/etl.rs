@@ -13,7 +13,7 @@ pub struct EtlResult {
     pub stats: FileStats,
     /// Events not taken over by the keep filter.
     pub filtered: usize,
-    /// "nativ" or "tracerpt"
+    /// "native" or "tracerpt"
     pub method: &'static str,
 }
 
@@ -74,10 +74,10 @@ fn to_event_with(e: &EtwEvent, source: &str, file: &str, fields: &[(String, Stri
         msg.push_str(&parts.join(" | "));
     }
     match e.kind {
-        Kind::ManifestRaw => msg.push_str(" (ohne Schema, Rohfelder)"),
-        Kind::Wpp => msg.push_str(" (WPP, ohne TMF nicht dekodierbar)"),
-        Kind::Classic => msg.push_str(" (klassisches MOF-Ereignis, nicht dekodierbar)"),
-        _ if !e.complete => msg.push_str(" (Nutzdaten nur teilweise dekodiert)"),
+        Kind::ManifestRaw => msg.push_str(" (no schema, raw fields)"),
+        Kind::Wpp => msg.push_str(" (WPP, not decodable without TMF)"),
+        Kind::Classic => msg.push_str(" (classic MOF event, not decodable)"),
+        _ if !e.complete => msg.push_str(" (payload only partially decoded)"),
         _ => {}
     }
     let mut ev = Event::new(source, file, e.ordinal, msg);
@@ -183,7 +183,7 @@ pub fn decode(
             events,
             stats,
             filtered,
-            method: "nativ",
+            method: "native",
         }),
         Err(native) => match imp::decode(data, source, file) {
             Ok(events) => Ok(EtlResult {
@@ -192,7 +192,7 @@ pub fn decode(
                 filtered: 0,
                 method: "tracerpt",
             }),
-            Err(fallback) => Err(format!("ETL nicht lesbar: {native} ({fallback})")),
+            Err(fallback) => Err(format!("ETL unreadable: {native} ({fallback})")),
         },
     }
 }
@@ -319,18 +319,18 @@ mod imp {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|e| format!("tracerpt.exe nicht startbar: {e}"))?;
+            .map_err(|e| format!("tracerpt.exe could not be started: {e}"))?;
         let start = Instant::now();
         loop {
             if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
                 if !st.success() {
-                    return Err(format!("tracerpt.exe endete mit {st}"));
+                    return Err(format!("tracerpt.exe exited with {st}"));
                 }
                 break;
             }
             if start.elapsed() > Duration::from_secs(120) {
                 let _ = child.kill();
-                return Err("tracerpt.exe nach 120 s abgebrochen".into());
+                return Err("tracerpt.exe aborted after 120 s".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -351,7 +351,7 @@ mod imp {
 mod imp {
     use super::*;
     pub fn decode(_data: &[u8], _source: &str, _file: &str) -> Result<Vec<Event>, String> {
-        Err("kein tracerpt-Fallback ausserhalb von Windows".into())
+        Err("no tracerpt fallback outside Windows".into())
     }
 }
 

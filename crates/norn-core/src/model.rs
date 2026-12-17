@@ -24,12 +24,12 @@ impl Severity {
             Severity::Noise => "noise",
         }
     }
-    pub fn label_de(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Severity::Blocker => "Blocker",
-            Severity::Warning => "Warnung",
-            Severity::Context => "Kontext",
-            Severity::Noise => "Rauschen",
+            Severity::Warning => "Warning",
+            Severity::Context => "Context",
+            Severity::Noise => "Noise",
         }
     }
 }
@@ -176,7 +176,7 @@ pub struct SourceInfo {
     pub kind: String,
     pub events: usize,
     pub note: String,
-    /// Decoding status of binary formats (ETL: dekodiert / teilweise / WPP-Lücke).
+    /// Decoding status of binary formats (ETL: decoded / partial / WPP gap).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
 }

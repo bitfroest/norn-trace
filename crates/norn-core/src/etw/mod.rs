@@ -15,7 +15,7 @@ pub mod tdh;
 pub mod tlg;
 pub mod value;
 
-#[cfg(test)]
+/// Synthetic ETL images (tests and `gen-sample`).
 pub mod synth;
 
 use reader::{ClassicRecord, EventRecord, MessageRecord, RecordClass};
@@ -323,19 +323,19 @@ impl FileStats {
     pub fn count(&self, k: Kind) -> usize {
         self.kinds.get(&k).copied().unwrap_or(0)
     }
-    /// "dekodiert" | "teilweise" | "WPP-Lücke" | "leer"
+    /// "decoded" | "partial" | "WPP gap" | "empty"
     pub fn status(&self) -> &'static str {
         let total = self.events();
         let gap = self.count(Kind::Wpp) + self.count(Kind::Classic);
         let raw = self.count(Kind::ManifestRaw) + self.incomplete;
         if total == 0 {
-            "leer"
+            "empty"
         } else if gap == total {
-            "WPP-Lücke"
+            "WPP gap"
         } else if gap > 0 || raw > 0 {
-            "teilweise"
+            "partial"
         } else {
-            "dekodiert"
+            "decoded"
         }
     }
 }

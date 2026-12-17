@@ -36,7 +36,7 @@ pub struct Parsed {
     pub error: Option<String>,
     /// Events dropped by the keep filter.
     pub filtered: usize,
-    /// Decoding status for binary formats (ETL): dekodiert / teilweise / WPP-Lücke.
+    /// Decoding status for binary formats (ETL): decoded / partial / WPP gap.
     pub status: Option<String>,
     /// ETL statistics.
     pub etl: Option<crate::etw::FileStats>,
@@ -45,17 +45,17 @@ pub struct Parsed {
 fn etl_note(r: &etl::EtlResult) -> String {
     use crate::etw::Kind;
     if r.method == "tracerpt" {
-        return format!("über tracerpt.exe dekodiert, {} Einträge", r.events.len());
+        return format!("decoded via tracerpt.exe, {} entries", r.events.len());
     }
     let s = &r.stats;
     let mut parts = Vec::new();
     for (k, label) in [
         (Kind::TraceLogging, "TraceLogging"),
-        (Kind::ManifestEmbedded, "Manifest (Schema im Paket)"),
-        (Kind::ManifestTemplate, "Manifest (eingebaute Vorlage)"),
-        (Kind::ManifestRaw, "Manifest ohne Schema (Rohfelder)"),
-        (Kind::Wpp, "WPP (nicht dekodierbar)"),
-        (Kind::Classic, "MOF (nicht dekodierbar)"),
+        (Kind::ManifestEmbedded, "manifest (schema in package)"),
+        (Kind::ManifestTemplate, "manifest (built-in template)"),
+        (Kind::ManifestRaw, "manifest without schema (raw fields)"),
+        (Kind::Wpp, "WPP (not decodable)"),
+        (Kind::Classic, "MOF (not decodable)"),
     ] {
         let n = s.count(k);
         if n > 0 {
@@ -63,27 +63,27 @@ fn etl_note(r: &etl::EtlResult) -> String {
         }
     }
     let mut note = format!(
-        "nativ: {} Ereignisse ({}), {} übernommen",
+        "native: {} events ({}), {} kept",
         s.events(),
         if parts.is_empty() {
-            "keine".to_string()
+            "none".to_string()
         } else {
             parts.join(", ")
         },
         r.events.len()
     );
     if s.incomplete > 0 {
-        note.push_str(&format!(", {} nur teilweise dekodiert", s.incomplete));
+        note.push_str(&format!(", {} only partially decoded", s.incomplete));
     }
     if s.compressed_buffers > 0 {
         note.push_str(&format!(
-            ", {} komprimierte Puffer nicht lesbar",
+            ", {} compressed buffers unreadable",
             s.compressed_buffers
         ));
     }
     if s.header.events_lost > 0 || s.header.buffers_lost > 0 {
         note.push_str(&format!(
-            ", beim Aufzeichnen verloren: {} Ereignisse, {} Puffer",
+            ", lost during recording: {} events, {} buffers",
             s.header.events_lost, s.header.buffers_lost
         ));
     }
@@ -193,42 +193,38 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
             p.kind = "evtx".into();
             match evtx::parse(&f.data, &source, &f.path) {
                 Ok(r) => {
-                    p.note = format!(
-                        "{} Einträge gelesen, {} übernommen",
-                        r.total,
-                        r.events.len()
-                    );
+                    p.note = format!("{} entries read, {} kept", r.total, r.events.len());
                     if r.errors > 0 {
-                        p.note.push_str(&format!(", {} beschädigt", r.errors));
+                        p.note.push_str(&format!(", {} corrupt", r.errors));
                     }
                     p.events = r.events;
                 }
-                Err(e) => p.error = Some(format!("evtx nicht lesbar: {e}")),
+                Err(e) => p.error = Some(format!("evtx unreadable: {e}")),
             }
         }
         FileKind::Reg => {
             p.kind = "reg".into();
             let text = crate::text::decode(&f.data);
             p.reg = reg::parse(&text);
-            p.note = format!("{} Werte", p.reg.len());
+            p.note = format!("{} values", p.reg.len());
         }
         FileKind::ResultsXml => {
             p.kind = "results.xml".into();
             let text = crate::text::decode(&f.data);
             p.inventory = parse_results_xml(&text);
-            p.note = format!("{} Sammelpunkte", p.inventory.len());
+            p.note = format!("{} collection items", p.inventory.len());
         }
         FileKind::Etl => {
             p.kind = "etl".into();
             if !ctx.etl {
-                p.error = Some("ETL nicht dekodiert (Option --no-etl gesetzt)".into());
+                p.error = Some("ETL not decoded (option --no-etl set)".into());
             } else {
                 match etl::decode(&f.data, ctx.pool, &source, &f.path, full, FULL_CAP) {
                     Ok(r) => {
                         p.filtered = r.filtered;
                         p.note = etl_note(&r);
                         p.status = Some(if r.method == "tracerpt" {
-                            "dekodiert (tracerpt)".into()
+                            "decoded (tracerpt)".into()
                         } else {
                             r.stats.status().into()
                         });
@@ -242,7 +238,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                                 &f.path,
                                 0,
                                 format!(
-                                    "[ETL] Sitzung: beim Aufzeichnen verloren: {} Ereignisse, {} Puffer",
+                                    "[ETL] Session: lost during recording: {} events, {} buffers",
                                     lost.0, lost.1
                                 ),
                             );
@@ -258,7 +254,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                         }
                     }
                     Err(e) => {
-                        p.status = Some("nicht lesbar".into());
+                        p.status = Some("unreadable".into());
                         p.error = Some(e);
                     }
                 }
@@ -302,19 +298,19 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                 p.events.retain(|e| e.level >= Level::Warning);
                 p.filtered = before - p.events.len();
             }
-            p.note = format!("{} Einträge", p.events.len());
+            p.note = format!("{} entries", p.events.len());
             if p.filtered > 0 && full {
                 p.note.push_str(&format!(
-                    " (auf {FULL_CAP} Zeilen begrenzt, {} ausgelassen)",
+                    " (capped at {FULL_CAP} lines, {} omitted)",
                     p.filtered
                 ));
             } else if p.filtered > 0 {
                 p.note.push_str(&format!(
-                    " (nur {} übernommen, {} Info-Zeilen ausgelassen)",
+                    " (only {} kept, {} info lines omitted)",
                     if src == "msi" {
-                        "Kernzeilen, Warnungen/Fehler und Kontext vor «Return value 3»"
+                        "key lines, warnings/errors and context before \"Return value 3\""
                     } else {
-                        "Warnungen/Fehler"
+                        "warnings/errors"
                     },
                     p.filtered
                 ));

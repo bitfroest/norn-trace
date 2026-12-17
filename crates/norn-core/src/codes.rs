@@ -198,9 +198,9 @@ impl CodeDb {
                     dec: code as i32 as i64,
                     name: h.facility_name.clone().unwrap_or_default(),
                     text: format!(
-                        "Nicht in der Datenbank. HRESULT-Zerlegung: Facility {} ({}), Code 0x{:04X} ({}).",
+                        "Not in the database. HRESULT breakdown: facility {} ({}), code 0x{:04X} ({}).",
                         h.facility,
-                        h.facility_name.as_deref().unwrap_or("unbekannt"),
+                        h.facility_name.as_deref().unwrap_or("unknown"),
                         h.code,
                         h.code
                     ),

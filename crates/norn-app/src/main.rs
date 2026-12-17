@@ -7,11 +7,11 @@
 
 use norn_core::analyze::{self, Analysis};
 use norn_core::model::Level;
-use norn_core::{codes, explore, render, report, update};
+use norn_core::{codes, eventlog, explore, render, report, update};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 /// Longest text sent for one log row; the full record comes with `event_detail`.
@@ -29,6 +29,11 @@ struct Session {
     update: Option<update::Available>,
     /// File currently shown in the explorer.
     view: Option<explore::FileView>,
+    /// Event Logs view: all evtx records (read on first use) and the
+    /// current filter result.
+    evlog: Option<eventlog::EventLogs>,
+    ev_key: Option<eventlog::Query>,
+    ev_filtered: Vec<usize>,
 }
 
 struct AppState {
@@ -68,7 +73,7 @@ fn pick_input(app: tauri::AppHandle, folder: bool) -> Option<String> {
         d.blocking_pick_folder()
     } else {
         d.add_filter(
-            "Intune-Diagnose / Logs",
+            "Intune diagnostics / logs",
             &["zip", "cab", "log", "txt", "evtx", "reg", "xml"],
         )
         .blocking_pick_file()
@@ -91,15 +96,27 @@ struct OpenArgs {
 /// Analyse the given paths and return the report (masked per current setting).
 #[tauri::command]
 async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json::Value, String> {
+    let emitter = app.clone();
+    let last = Mutex::new((u8::MAX, std::time::Instant::now()));
+    let progress = norn_core::progress::Progress::new(move |step| {
+        // at most ~10 updates per second, but every change of phase or percent
+        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        if step.percent == l.0 && l.1.elapsed().as_millis() < 100 {
+            return;
+        }
+        *l = (step.percent, std::time::Instant::now());
+        let _ = emitter.emit("load-progress", step);
+    });
     let opts = analyze::Options {
         inputs: args.paths.iter().map(PathBuf::from).collect(),
         last_run: args.last_run,
         full_text: args.full,
+        progress: Some(progress),
         ..Default::default()
     };
     let a = tauri::async_runtime::spawn_blocking(move || analyze::run(&opts))
         .await
-        .map_err(|e| format!("Analyse abgebrochen: {e}"))??;
+        .map_err(|e| format!("Analysis aborted: {e}"))??;
     let state = app.state::<AppState>();
     let mut s = lock(&state);
     if s.analysis.is_none() {
@@ -110,13 +127,16 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
     s.filter_key.clear();
     s.filtered.clear();
     s.view = None;
+    s.evlog = None;
+    s.ev_key = None;
+    s.ev_filtered.clear();
     report_json(&s)
 }
 
 #[tauri::command]
 fn explorer_tree(state: State<'_, AppState>) -> Result<Vec<explore::TreeItem>, String> {
     let s = lock(&state);
-    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
     Ok(explore::tree(a, s.masked))
 }
 
@@ -127,7 +147,7 @@ async fn explorer_open(app: tauri::AppHandle, id: usize) -> Result<explore::File
     let view = tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
         let s = lock(&state);
-        let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+        let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
         explore::open(a, id, s.masked)
     })
     .await
@@ -149,7 +169,7 @@ fn explorer_rows(
     limit: usize,
 ) -> Result<Vec<explore::Row>, String> {
     let s = lock(&state);
-    let v = s.view.as_ref().ok_or("keine Datei geöffnet")?;
+    let v = s.view.as_ref().ok_or("No file opened")?;
     Ok(v.rows
         .iter()
         .skip(offset)
@@ -170,9 +190,9 @@ fn explorer_search(state: State<'_, AppState>, text: String) -> Vec<usize> {
 #[tauri::command]
 fn explorer_detail(state: State<'_, AppState>, pos: usize) -> Result<explore::RowDetail, String> {
     let s = lock(&state);
-    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
-    let v = s.view.as_ref().ok_or("keine Datei geöffnet")?;
-    explore::row_detail(a, v, pos, s.masked).ok_or_else(|| "Zeile nicht gefunden".into())
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    let v = s.view.as_ref().ok_or("No file opened")?;
+    explore::row_detail(a, v, pos, s.masked).ok_or_else(|| "Row not found".into())
 }
 
 #[derive(Serialize)]
@@ -197,8 +217,145 @@ fn explorer_pos(state: State<'_, AppState>, line: usize) -> Option<usize> {
     v.rows.iter().position(|r| r.line >= line)
 }
 
+#[derive(Serialize)]
+struct EvSummary {
+    records: usize,
+    files: usize,
+    errors: usize,
+    truncated: bool,
+    /// Records per level 1..=5 (index 0 unused).
+    levels: [usize; 6],
+    providers: Vec<(String, usize)>,
+}
+
+/// Read every evtx record of the package (once) and describe the result.
+#[tauri::command]
+async fn evlog_load(app: tauri::AppHandle) -> Result<EvSummary, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        let mut s = lock(&state);
+        if s.evlog.is_none() {
+            let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+            let l = eventlog::collect(a);
+            s.evlog = Some(l);
+            s.ev_key = None;
+        }
+        let l = s.evlog.as_ref().expect("event logs");
+        Ok(EvSummary {
+            records: l.records.len(),
+            files: l.files,
+            errors: l.errors,
+            truncated: l.truncated,
+            levels: eventlog::level_counts(&l.records),
+            providers: eventlog::providers(&l.records),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct EvRow {
+    pos: usize,
+    time: Option<String>,
+    level: u8,
+    level_name: &'static str,
+    provider: String,
+    channel: String,
+    event_id: u64,
+    file_id: usize,
+    file: String,
+    record: usize,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct EvPage {
+    total: usize,
+    offset: usize,
+    rows: Vec<EvRow>,
+}
+
+#[tauri::command]
+fn evlog_query(
+    state: State<'_, AppState>,
+    q: eventlog::Query,
+    offset: usize,
+    limit: usize,
+) -> Result<EvPage, String> {
+    let mut s = lock(&state);
+    let s = &mut *s;
+    let l = s.evlog.as_ref().ok_or("Event logs not loaded")?;
+    if s.ev_key.as_ref() != Some(&q) {
+        s.ev_filtered = eventlog::query(&l.records, &q)?;
+        s.ev_key = Some(q);
+    }
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    let mask = |t: &str| {
+        if s.masked {
+            a.masker.mask(t)
+        } else {
+            t.to_string()
+        }
+    };
+    let rows = s
+        .ev_filtered
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(limit.min(MAX_PAGE))
+        .map(|(pos, &i)| {
+            let r = &l.records[i];
+            EvRow {
+                pos,
+                time: r
+                    .time
+                    .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string()),
+                level: r.level,
+                level_name: eventlog::level_name(r.level),
+                provider: r.provider.clone(),
+                channel: r.channel.clone(),
+                event_id: r.event_id,
+                file_id: r.file_id,
+                file: mask(&r.file),
+                record: r.record,
+                text: mask(&cut(&r.message, ROW_TEXT)),
+            }
+        })
+        .collect();
+    Ok(EvPage {
+        total: s.ev_filtered.len(),
+        offset,
+        rows,
+    })
+}
+
+/// Full message of one row of the current Event Logs result.
+#[tauri::command]
+fn evlog_detail(state: State<'_, AppState>, pos: usize) -> Result<String, String> {
+    let s = lock(&state);
+    let l = s.evlog.as_ref().ok_or("Event logs not loaded")?;
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    let i = *s.ev_filtered.get(pos).ok_or("Row not found")?;
+    let r = &l.records[i];
+    let text = format!(
+        "{} · {} · Event ID {} · {} · {} #{}\n{}",
+        r.time
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string())
+            .unwrap_or_default(),
+        eventlog::level_name(r.level),
+        r.event_id,
+        r.provider,
+        r.file,
+        r.record,
+        r.message.replace("; ", "\n")
+    );
+    Ok(if s.masked { a.masker.mask(&text) } else { text })
+}
+
 fn report_json(s: &Session) -> Result<serde_json::Value, String> {
-    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
     let r = report::build(a, s.masked);
     serde_json::to_value(&r).map_err(|e| e.to_string())
 }
@@ -300,7 +457,7 @@ fn refilter(s: &mut Session, q: &Query) {
 fn log_query(state: State<'_, AppState>, q: Query) -> Result<Page, String> {
     let mut s = lock(&state);
     refilter(&mut s, &q);
-    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
     let total = s.filtered.len();
     let limit = q.limit.min(MAX_PAGE);
     let mask = |t: &str| {
@@ -389,8 +546,8 @@ struct Detail {
 #[tauri::command]
 fn event_detail(state: State<'_, AppState>, idx: usize) -> Result<Detail, String> {
     let s = lock(&state);
-    let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
-    let e = a.events.get(idx).ok_or("Eintrag nicht gefunden")?;
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    let e = a.events.get(idx).ok_or("Entry not found")?;
     let mask = |t: &str| {
         if s.masked {
             a.masker.mask(t)
@@ -434,13 +591,13 @@ fn export(app: tauri::AppHandle, format: String) -> Result<Option<String>, Strin
     let (body, ext) = {
         let state = app.state::<AppState>();
         let s = lock(&state);
-        let a = s.analysis.as_ref().ok_or("Noch nichts geöffnet")?;
+        let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
         let r = report::build(a, s.masked);
         match format.as_str() {
             "html" => (render::html(&r), "html"),
             "md" => (render::markdown(&r), "md"),
             "json" => (report::to_json(&r), "json"),
-            other => return Err(format!("unbekanntes Format {other}")),
+            other => return Err(format!("unknown format {other}")),
         }
     };
     let Some(path) = app
@@ -484,10 +641,10 @@ async fn apply_update(app: tauri::AppHandle) -> Result<String, String> {
     let av = {
         let state = app.state::<AppState>();
         let s = lock(&state);
-        s.update.clone().ok_or("Erst nach Updates suchen")?
+        s.update.clone().ok_or("Check for updates first")?
     };
     if !av.newer {
-        return Err("Bereits aktuell".into());
+        return Err("Already up to date".into());
     }
     tauri::async_runtime::spawn_blocking(move || update::apply(&av))
         .await
@@ -498,7 +655,7 @@ async fn apply_update(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"') {
-        return Err("nur https-Links".into());
+        return Err("https links only".into());
     }
     #[cfg(windows)]
     let r = std::process::Command::new("rundll32")
@@ -545,7 +702,10 @@ fn main() {
             explorer_search,
             explorer_detail,
             explorer_locate,
-            explorer_pos
+            explorer_pos,
+            evlog_load,
+            evlog_query,
+            evlog_detail
         ])
         .build(tauri::generate_context!())
         .expect("norn-trace window failed to start");
@@ -555,6 +715,7 @@ fn main() {
             let state = handle.state::<AppState>();
             let mut s = lock(&state);
             s.view = None;
+            s.evlog = None;
             s.analysis = None;
         }
     });

@@ -43,7 +43,7 @@ pub fn detect_jumps(events: &[Event]) -> Vec<TimeJump> {
     out
 }
 
-/// More backward jumps than this in one file means «not chronological».
+/// More backward jumps than this in one file means "not chronological".
 pub const MAX_JUMPS_PER_FILE: usize = 3;
 
 fn detect_jumps_raw(events: &[Event]) -> Vec<TimeJump> {

@@ -1,0 +1,177 @@
+# norn-trace
+
+English version: [README.md](README.md)
+
+Offline-Log-Analyse für Microsoft Intune und Windows-Endpoint-Management.
+Ein Intune-**«Collect diagnostics»**-ZIP (oder einen MDMDiagReport-Ordner oder
+einzelne Logs) darauf ziehen und eine Befundseite erhalten: zuerst Blocker, dann
+App- und Skript-Abläufe, eine zusammengeführte Zeitachse und eine ehrliche Liste
+dessen, was gefehlt hat (Lücken).
+
+Ab 0.4.0 sind Fenster und CLI auf Englisch.
+
+- **Fenster** (Windows): ein ZIP auf das Fenster oder die exe ziehen, dann
+  Befunde, Abläufe, Zeitachse, Quellen & Lücken und einen Log-Viewer im
+  CMTrace-Stil durchsehen (virtuelles Scrollen für Millionen Zeilen,
+  Fehlercode-Tooltips, Volltextsuche, Sprung vom Befund zur Belegzeile), dazu
+  ein **Explorer**: der echte Ordnerbaum des Pakets (Archive aufgelöst,
+  Befund-Badges, Lücken-Markierungen), ein Reader für jede Datei (ETL/EVTX als
+  dekodierte Zeilen, Befunde hervorgehoben, Sprungleiste, Suche) und ein
+  Detailbereich mit Regel- und Code-Erklärung.
+  Export nach HTML / Markdown / JSON.
+- **Neu in 0.4.0:**
+  - Englische Oberfläche und CLI.
+  - Explorer-Spalten in der Breite verstellbar: Trenner ziehen, die Breiten
+    werden gemerkt.
+  - Fortschrittsbalken, während ein Paket geladen wird.
+  - Neuer Reiter **Event Logs**: alle EVTX-Einträge in einer Tabelle, filterbar
+    nach Level, Provider, Event-ID, Zeitraum und Volltext, nach Spalte
+    sortierbar, Fehler und Warnungen hervorgehoben.
+- **CLI** (Windows, Linux): `norn-trace analyze …` schreibt eigenständiges HTML
+  (kein CDN, hell/dunkel, Schweregrad-Filter), Markdown (Tickettext) und JSON.
+- **Nichts verlässt den Rechner.** Der einzige Netzzugriff ist das ausdrücklich
+  gestartete Self-Update gegen die GitHub-Releases.
+- **Maskierung standardmässig an:** UPNs, SIDs, Benutzerpfade, DOMAIN\user,
+  Seriennummern, Host-/Tenant-Namen (inkl. Werten aus `dsregcmd /status`) und
+  kontextabhängige GUIDs werden durch stabile Platzhalter ersetzt (`<upn-1>` ist
+  immer derselbe Benutzer).
+
+## Download
+
+Releases: <https://github.com/bitfroest/norn-trace/releases>
+
+| Datei | Was |
+|---|---|
+| `norn-trace-x86_64-pc-windows-msvc.exe` | Windows-Fenster (portabel, braucht WebView2, auf Windows 10/11 vorinstalliert) |
+| `norn-trace-cli-x86_64-pc-windows-msvc.exe` | Windows-Konsolenwerkzeug (Drag & Drop auf die exe geht auch) |
+| `norn-trace-x86_64-unknown-linux-gnu` | Linux-Konsolenwerkzeug |
+| `SHA256SUMS` | Prüfsummen, geprüft von `self-update` |
+
+Zwei Windows-Programme mit Absicht: Eine exe im GUI-Subsystem kann nicht in die
+Konsole schreiben, aus der sie gestartet wurde, und eine Konsolen-exe blendet
+beim Doppelklick kurz ein Konsolenfenster ein. Das Fenster ist für Menschen, die
+CLI für Skripte und Tickets.
+
+## CLI
+
+```text
+norn-trace <zip|folder|file>                 # drag & drop mode: report next to the input
+norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json]
+                   [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
+                   [--keep-extracted DIR]
+norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id 1000-1010,!7036]
+                  [--from 2026-12-01] [--to "2026-12-02 18:00"] [--grep TEXT]
+                  [--sort time|level|provider|event_id|channel|file] [--desc] [--limit N] [--json]
+                                             # alle evtx-Einträge, gefiltert/sortiert
+norn-trace gen-sample [--size-mb 600] [--out FILE]   # synthetisches Testpaket (keine echten Daten)
+norn-trace codes <0x87D1041C | -2016345060 | 1603>
+norn-trace rules [--rules DIR]               # self-test built-in (and extra) rules
+norn-trace self-update [--check]
+norn-trace version
+```
+
+- Der Drag-&-Drop-Modus schreibt `<name>.norn-trace.html/.md/.json` neben die
+  Eingabe und lässt die Konsole offen, wenn per Doppelklick oder Drop gestartet.
+  Ohne Argument gibt er eine kurze Anleitung aus.
+- Exit-Code `1`, wenn Blocker gefunden wurden, `2` bei Bedienfehlern.
+- `--last-run`: nur Ereignisse seit dem letzten Start des IME-Agents (sonst die
+  letzten 24 h).
+- `--full`: jede Zeile jedes Textlogs behalten (Standard: alle IME/PSADT-Zeilen,
+  MSI-Schlüsselzeilen plus die Zeilen vor jedem `Return value 3`,
+  Warnungen/Fehler aller anderen).
+- ETL-Dateien werden auf jeder Plattform nativ dekodiert (Standard). `--no-etl`
+  überspringt sie (sie stehen dann als Lücke in der Liste). Unter Windows wird
+  `tracerpt.exe` nur als Rückfall genutzt, wenn eine Datei nicht nativ lesbar ist.
+- Archive (verschachtelte ZIP/CAB) werden im Speicher entpackt; die Parser lesen
+  die Bytes direkt, nichts wird auf die Platte geschrieben. `--keep-extracted DIR`
+  schreibt den entpackten Baum nach `DIR` (muss leer oder neu sein) und behält ihn.
+- Das Fenster behält jedes Element des Pakets für den Explorer: im Speicher bis
+  insgesamt 512 MB (eine Datei höchstens 128 MB); was darüber hinausgeht, kommt in
+  einen privaten Auslagerungsordner im Temp-Verzeichnis, der beim Schliessen der
+  Analyse entfernt wird. `NORN_TRACE_MEM_LIMIT_MB` ändert das Budget.
+  Auslagerungsordner, die ein Absturz zurückgelassen hat, entfernt der nächste
+  Lauf nach einem Tag.
+
+## Was es liest
+
+| Eingabe | Hinweise |
+|---|---|
+| Intune-Diagnose-ZIP | `(NN) FoldersFiles/Events/RegistryKey/Command …`, `results.xml` als Inventar, Einträge `(NN) No Results - Error [0x…]` werden zu Lücken mit dekodiertem Code. Verträgt ZIPs, deren lokale und zentrale Header beim UTF-8-Flag nicht übereinstimmen. |
+| Verschachtelte Archive | ZIP und CAB (MSZIP, LZX; z. B. `mdmlogs-*.cab`, `MpSupportFiles.cab`), bis 4 Ebenen. Quantum-CABs und alles Unlesbare werden zu einer Lücke mit Begründung. |
+| CMTrace-Logs | IME (`IntuneManagementExtension`, `AppWorkload`, `AgentExecutor`, `AppActionProcessor`, `HealthScripts`), ConfigMgr-Stil, PSADT v3/v4 (jeweils mit eigener Zeitzonen-Konvention). Rotierte Dateien werden zusammengeführt. |
+| Einfache Logs | ISO-, US- und deutsche Zeitstempel, MSI-Verbose-Logs (Mitternachtsübergang), Windows-Update-`ReportingEvents.log`. |
+| `.evtx` | über das Crate `evtx`; DeviceManagement-Enterprise-Diagnostics-Provider, ModernDeployment, AAD, MsiInstaller, User Device Registration, Provisioning, Shell-Core vollständig; System/Application Boot-Marker und Level 1–3. |
+| `.etl` | eigener Reader (keine Windows-API): Puffer, Logfile-Header, QPC-/Systemzeit-/CPU-Zyklen-Uhren nach UTC. TraceLogging-Ereignisse werden vollständig aus ihren selbstbeschreibenden Metadaten dekodiert; Manifest-Ereignisse mit dem im Trace eingebetteten Schema (Merged Traces, geteilt über alle Dateien eines Pakets), unter Windows mit dem Manifest des auf dem Rechner installierten Providers (TDH), sonst mit einer Vorlage aus öffentlichen Manifest-Daten; übrige Manifest-Ereignisse zeigen Provider, ID, Level und Rohfelder. Wertetabellen (`valueMap`/`bitMap`) werden aus den im Trace eingebetteten Tabellen aufgelöst, unter Windows aus dem installierten Manifest, sonst aus einer eingebauten, unter Windows mit TDH erzeugten Tabelle (`data/etw-maps.tsv`, auch unter Linux/macOS): `Name (raw)` und `A\|B (0x..)`; Regeln treffen weiterhin auf den Rohwert. WPP-Ereignisse (brauchen private PDB/TMF) sind eine gemeldete Lücke mit Provider, Zeitraum und Anzahl. «Quellen & Lücken» zeigt pro ETL: dekodiert / teilweise / WPP-Lücke. Standardmässig bleiben Warnungen/Fehler, Fehlercodes und wichtige WU-/USO-/Autopilot-Schritte erhalten; `--full` behält alle Ereignisse. |
+| `.reg`, `dsregcmd /status`, Befehlsausgaben | Registry-Exporte (IME-`Win32Apps`-Durchsetzungsstatus mit Fehlercodes), Join-/PRT-/MDM-Status. |
+
+## Zeitachse und Abläufe
+
+Alle Quellen kommen auf eine gemeinsame UTC-Zeitachse. Den Geräte-Offset nimmt
+es aus Logs, die ihn angeben (PSADT, ConfigMgr-Bias, Suffixe wie `+0100`); sonst
+werden Zeiten als «ohne Zeitzonenbezug» markiert und eine Lücke gemeldet.
+Rücksprünge von mehr als 90 Minuten innerhalb eines Logs werden als Zeitsprünge
+gemeldet (Dateien, die gar nicht chronologisch sind, werden übersprungen).
+Zeitstempel in der Zukunft werden markiert.
+
+Abläufe werden pro Win32-/WinGet-App gruppiert (Policy → Download → Hash →
+Installation → Exit-Code → Zuordnung → Erkennung) und pro Skript/Remediation
+(Erkennung → Behebung → Nach-Erkennung), wobei GUIDs anhand der IME-Policy-Payloads
+auf Namen abgebildet werden. PSADT-Logs werden über den IMECache-Pfad ihrer App
+zugeordnet.
+
+## Regeln
+
+55 YAML-Regeln (23 Blocker, 19 Warnungen, 9 Kontext, 4 Rauschen) sind eingebaut;
+`--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
+Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen.
+Zeilenregeln bringen ihre eigenen Testzeilen mit; Detektorregeln (Neustart
+ausstehend nach 3010, Neustart während der Installation, nach Erfolg nicht
+erkannt, Zeitsprung, dsregcmd nicht gejoint / kein PRT / kein MDM) sind durch
+Unit-Tests abgedeckt. ETL-Regeln (`ETL-*`, Quelle `etl:*`) erkennen
+Installations-, Such- und Download-Fehler von Windows Update mit ihrem
+Ergebniscode, USO-Fehler, Autopilot- und MDM-Fehler, fehlgeschlagene
+CSP-Befehle und beim Tracing verlorene Ereignisse. Siehe [docs/RULES.md](docs/RULES.md).
+
+## Fehlercodes
+
+`crates/norn-core/data/error-codes.yaml`: 3017 Einträge / 2941 verschiedene Codes
+aus 14 Dokumentationsseiten von Microsoft und PSADT (jeder Eintrag nennt seine
+Quelle; siehe THIRD_PARTY_NOTICES). Unbekannte HRESULTs werden zerlegt
+(Severity, Facility, Code; Win32 ⇄ `0x8007xxxx`). Neu erzeugen mit
+`tools/gen_codes.py`.
+
+## Self-Update
+
+`norn-trace self-update` (und der Update-Knopf im Fenster) fragt
+`api.github.com/repos/bitfroest/norn-trace/releases/latest` ab, lädt das Asset
+für das laufende Programm und `SHA256SUMS` herunter, prüft die Prüfsumme und
+ersetzt die laufende Programmdatei. Solange das Repository privat ist, meldet es
+«kein öffentliches Release erreichbar»; ein Token kann über
+`NORN_TRACE_GITHUB_TOKEN` mitgegeben werden. Eine Code-Signatur gibt es noch
+nicht, nur die Prüfsumme.
+
+## Bauen
+
+```sh
+cargo test --workspace                 # core + CLI
+cargo build --release -p norn-cli      # target/release/norn-trace
+# window (own workspace; needs WebView2 on Windows or webkit2gtk-4.1 on Linux)
+cargo build --release --manifest-path crates/norn-app/Cargo.toml
+```
+
+`scripts/check.sh` führt fmt, clippy (`-D warnings`), die Tests, den Linux-Build
+und einen Windows-Cross-Build (`cargo xwin`) aus. Das Frontend des Fensters ist
+reines HTML/CSS/JS in `crates/norn-app/ui/` (kein npm, kein Build-Schritt).
+
+Aufbau: `crates/norn-core` (Engine, ohne GUI), `crates/norn-cli` (Konsole),
+`crates/norn-app` (Tauri-2-Fenster).
+
+## Datenschutz
+
+Die Test-Fixtures sind synthetisch. Die Maskierung ist in jeder Ausgabe und im
+Fenster standardmässig an; `--no-mask` bzw. der Schalter schalten sie nur für den
+aktuellen Bericht aus.
+
+## Lizenz
+
+MIT © Bitfröst. Hinweise zu Drittkomponenten: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).

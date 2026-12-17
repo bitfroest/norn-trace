@@ -98,12 +98,12 @@ fn etl_in_zip_is_decoded_ruled_and_explorable() {
 
     // ETL decoded natively, status partial (one WPP record)
     let src = a.sources.iter().find(|s| s.kind == "etl").unwrap();
-    assert_eq!(src.status.as_deref(), Some("teilweise"), "{}", src.note);
+    assert_eq!(src.status.as_deref(), Some("partial"), "{}", src.note);
     assert!(src.note.contains("TraceLogging 3"), "{}", src.note);
     assert!(src.note.contains("WPP"), "{}", src.note);
     assert!(a.gaps.iter().any(|g| g
         .what
-        .contains(" WPP-Ereignisse von 1 Provider(n) in 1 ETL-Datei(en)")));
+        .contains(" WPP events from 1 provider(s) in 1 ETL file(s)")));
     let ids: Vec<&str> = a
         .hits
         .iter()
@@ -316,7 +316,7 @@ fn keep_extracted_refuses_non_empty_folder() {
     })
     .err()
     .unwrap();
-    assert!(err.contains("nicht leer"), "{err}");
+    assert!(err.contains("not empty"), "{err}");
     assert!(dir.join("x.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -335,4 +335,65 @@ fn no_etl_leaves_a_gap() {
     assert!(a.gaps.iter().any(|g| g.why.contains("--no-etl")));
     drop(a);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Enum and flag fields of the synthetic sample render as `Name (raw)` and
+/// `A|B (0x..)` in the Explorer (acceptance item of TSK-351, no Windows needed).
+#[test]
+fn sample_enum_and_flag_fields_are_named() {
+    let dir = tmp("sample");
+    let p = dir.join("sample.zip");
+    crate::sample::generate(&p, 2).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let id = a
+        .tree
+        .iter()
+        .position(|t| t.path.ends_with("SampleTrace.etl"))
+        .expect("etl member");
+    let v = explore::open(&a, id, true).unwrap();
+    let text: Vec<&str> = v.rows.iter().map(|r| r.text.as_str()).collect();
+    assert!(
+        text.iter()
+            .any(|t| t.contains("ShutdownRequired|RebootRequired (0x6)")),
+        "bit map not named: {:?}",
+        &text[..text.len().min(3)]
+    );
+    assert!(
+        text.iter().any(|t| t.contains("DeviceAuth (2)")),
+        "value map not named: {:?}",
+        &text[..text.len().min(3)]
+    );
+    // the findings of the synthetic logs fire
+    assert!(a
+        .hits
+        .iter()
+        .any(|h| a.rules[h.rule].def.id == "WIN32-EXIT-1603"));
+    drop(a);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The Event Logs view reads every record of an evtx file, not only the ones
+/// the analysis keeps. Without a synthetic evtx writer this checks the empty
+/// case and the error path.
+#[test]
+fn eventlog_collect_without_evtx_is_empty() {
+    let dir = tmp("evl");
+    let p = dir.join("sample.zip");
+    crate::sample::generate(&p, 1).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let l = crate::eventlog::collect(&a);
+    assert_eq!((l.records.len(), l.files, l.errors), (0, 0, 0));
+    let mut out = crate::eventlog::EventLogs::default();
+    crate::eventlog::read_file(b"not an evtx file", 0, "x.evtx", &mut out);
+    assert_eq!(out.errors, 1);
+    drop(a);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

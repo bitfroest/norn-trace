@@ -27,36 +27,32 @@ fn md_inline(s: &str) -> String {
 pub fn markdown(r: &Report) -> String {
     let mut o = String::new();
     let s = &r.summary;
-    let _ = writeln!(o, "# norn-trace Befund\n");
-    let _ = writeln!(o, "**Ergebnis:** {}\n", s.verdict);
+    let _ = writeln!(o, "# norn-trace report\n");
+    let _ = writeln!(o, "**Result:** {}\n", s.verdict);
     let _ = writeln!(
         o,
-        "- Blocker: {} · Warnungen: {} · Kontext: {} · Rauschen: {}",
+        "- Blockers: {} · Warnings: {} · Context: {} · Noise: {}",
         s.blockers, s.warnings, s.context, s.noise
     );
+    let _ = writeln!(o, "- Flows: {} (failed: {})", s.flows, s.flows_failed);
     let _ = writeln!(
         o,
-        "- Abläufe: {} (davon fehlerhaft: {})",
-        s.flows, s.flows_failed
-    );
-    let _ = writeln!(
-        o,
-        "- Zeitraum: {} bis {}",
+        "- Period: {} to {}",
         s.first.as_deref().unwrap_or("?"),
         s.last.as_deref().unwrap_or("?")
     );
     if !s.time_note.is_empty() {
-        let _ = writeln!(o, "- Zeit: {}", s.time_note);
+        let _ = writeln!(o, "- Time: {}", s.time_note);
     }
     let _ = writeln!(
         o,
-        "- Erstellt: {} mit norn-trace {}{}\n",
+        "- Generated: {} with norn-trace {}{}\n",
         r.generated_utc,
         r.version,
         if r.masked {
-            ", personenbezogene Daten maskiert"
+            ", personal data masked"
         } else {
-            ", UNMASKIERT"
+            ", UNMASKED"
         }
     );
     for sev in [Severity::Blocker, Severity::Warning] {
@@ -68,9 +64,9 @@ pub fn markdown(r: &Report) -> String {
             o,
             "## {}\n",
             if sev == Severity::Blocker {
-                "Blocker"
+                "Blockers"
             } else {
-                "Warnungen"
+                "Warnings"
             }
         );
         for f in list {
@@ -83,7 +79,7 @@ pub fn markdown(r: &Report) -> String {
         .filter(|f| f.severity == Severity::Context)
         .collect();
     if !ctx.is_empty() {
-        let _ = writeln!(o, "## Kontext\n");
+        let _ = writeln!(o, "## Context\n");
         for f in ctx {
             let _ = writeln!(
                 o,
@@ -101,10 +97,10 @@ pub fn markdown(r: &Report) -> String {
     }
     let failed: Vec<_> = r.flows.iter().filter(|f| flow_failed(&f.outcome)).collect();
     if !failed.is_empty() {
-        let _ = writeln!(o, "## Fehlerhafte Abläufe\n");
+        let _ = writeln!(o, "## Failed flows\n");
         let _ = writeln!(
             o,
-            "| Art | App/Skript | Ergebnis | Letzter Exit-Code |\n|---|---|---|---|"
+            "| Kind | App/script | Outcome | Last exit code |\n|---|---|---|---|"
         );
         for f in failed {
             let _ = writeln!(
@@ -119,7 +115,7 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o);
     }
     if !r.clusters.is_empty() {
-        let _ = writeln!(o, "## Häufungen von Fehlerzeilen\n");
+        let _ = writeln!(o, "## Repeated error lines\n");
         for c in r.clusters.iter().take(10) {
             let _ = writeln!(
                 o,
@@ -132,7 +128,7 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o);
     }
     if !r.gaps.is_empty() {
-        let _ = writeln!(o, "## Lücken\n");
+        let _ = writeln!(o, "## Gaps\n");
         for g in &r.gaps {
             let _ = writeln!(
                 o,
@@ -145,7 +141,7 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o);
     }
     if !r.device.is_empty() {
-        let _ = writeln!(o, "## Gerätestatus\n");
+        let _ = writeln!(o, "## Device state\n");
         for (k, v) in &r.device {
             let _ = writeln!(o, "- {}: {}", k, md_inline(v));
         }
@@ -165,7 +161,7 @@ fn md_finding(o: &mut String, f: &Finding) {
     );
     let _ = writeln!(
         o,
-        "- Regel `{}` · {}× · {} bis {}",
+        "- Rule `{}` · {}× · {} to {}",
         f.rule_id,
         f.count,
         f.first.as_deref().unwrap_or("?"),
@@ -174,7 +170,7 @@ fn md_finding(o: &mut String, f: &Finding) {
     for c in &f.codes {
         let _ = writeln!(
             o,
-            "- Code {} ({}) {}: {} – Quelle: {}",
+            "- Code {} ({}) {}: {} – Source: {}",
             c.hex,
             c.dec,
             c.name,
@@ -182,10 +178,10 @@ fn md_finding(o: &mut String, f: &Finding) {
             c.source_url
         );
     }
-    let _ = writeln!(o, "- **Ursache:** {}", f.cause);
-    let _ = writeln!(o, "- **Lösung:** {}", f.fix);
+    let _ = writeln!(o, "- **Cause:** {}", f.cause);
+    let _ = writeln!(o, "- **Fix:** {}", f.fix);
     if !f.evidence.is_empty() {
-        let _ = writeln!(o, "\nBelege:\n```");
+        let _ = writeln!(o, "\nEvidence:\n```");
         for e in &f.evidence {
             let first: String = e
                 .text
@@ -207,7 +203,7 @@ fn md_finding(o: &mut String, f: &Finding) {
         let _ = writeln!(o, "```");
     }
     if !f.refs.is_empty() {
-        let _ = writeln!(o, "\nReferenzen: {}", f.refs.join(", "));
+        let _ = writeln!(o, "\nReferences: {}", f.refs.join(", "));
     }
     let _ = writeln!(o);
 }
@@ -217,10 +213,10 @@ fn short_path(p: &str) -> String {
 }
 
 pub fn flow_failed(o: &str) -> bool {
-    o.starts_with("Fehler")
-        || o.starts_with("Download fehl")
-        || o.starts_with("Nicht erkannt nach")
-        || o == "Nicht behoben"
+    o.starts_with("Failed")
+        || o.starts_with("Download failed")
+        || o.starts_with("Not detected after")
+        || o == "Not remediated"
         || o.starts_with("Exit ")
 }
 
@@ -280,14 +276,14 @@ pub fn html(r: &Report) -> String {
     };
     let _ = write!(
         o,
-        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>norn-trace Befund</title><style>{CSS}</style></head><body>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>norn-trace report</title><style>{CSS}</style></head><body>"
     );
     let _ = write!(
         o,
-        "<header><h1>norn-trace Befund</h1><span class=\"meta\">Version {} · erstellt {} · {} · {} Einträge aus {} Dateien in {} ms</span><button id=\"theme\" title=\"Hell/Dunkel\">◐</button></header><main>",
+        "<header><h1>norn-trace report</h1><span class=\"meta\">Version {} · generated {} · {} · {} entries from {} files in {} ms</span><button id=\"theme\" title=\"Light/dark\">◐</button></header><main>",
         esc(&r.version),
         esc(&r.generated_utc),
-        if r.masked { "maskiert" } else { "<b class=\"bad\">UNMASKIERT</b>" },
+        if r.masked { "masked" } else { "<b class=\"bad\">UNMASKED</b>" },
         s.events,
         s.files,
         s.duration_ms
@@ -295,12 +291,12 @@ pub fn html(r: &Report) -> String {
     let _ = write!(o, "<div class=\"verdict {cls}\">{}</div>", esc(&s.verdict));
     let _ = write!(
         o,
-        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Blocker</span></div><div class=\"kpi\"><b>{}</b><span>Warnungen</span></div><div class=\"kpi\"><b>{}</b><span>Kontext</span></div><div class=\"kpi\"><b>{}</b><span>Rauschen</span></div><div class=\"kpi\"><b>{} / {}</b><span>Abläufe fehlerhaft / gesamt</span></div><div class=\"kpi\"><b>{}</b><span>Lücken</span></div></div>",
+        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Blockers</span></div><div class=\"kpi\"><b>{}</b><span>Warnings</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>",
         s.blockers, s.warnings, s.context, s.noise, s.flows_failed, s.flows, r.gaps.len()
     );
     let _ = write!(
         o,
-        "<p class=\"muted\">Zeitraum {} bis {}. {}</p>",
+        "<p class=\"muted\">Period {} to {}. {}</p>",
         esc(s.first.as_deref().unwrap_or("?")),
         esc(s.last.as_deref().unwrap_or("?")),
         esc(&s.time_note)
@@ -308,11 +304,11 @@ pub fn html(r: &Report) -> String {
     let _ = write!(o, "<div class=\"filters\"><b>Filter:</b>");
     for (v, l) in [
         ("blocker", "Blocker"),
-        ("warning", "Warnung"),
-        ("context", "Kontext"),
-        ("noise", "Rauschen"),
-        ("error", "Fehlerzeile"),
-        ("step", "Ablaufschritt"),
+        ("warning", "Warning"),
+        ("context", "Context"),
+        ("noise", "Noise"),
+        ("error", "Error line"),
+        ("step", "Flow step"),
     ] {
         let checked = if v == "noise" { "" } else { " checked" };
         let _ = write!(
@@ -322,19 +318,19 @@ pub fn html(r: &Report) -> String {
     }
     let _ = write!(
         o,
-        "<input id=\"q\" type=\"search\" placeholder=\"Zeitachse durchsuchen …\"></div>"
+        "<input id=\"q\" type=\"search\" placeholder=\"Search timeline …\"></div>"
     );
 
-    let _ = write!(o, "<h2>Befunde</h2>");
+    let _ = write!(o, "<h2>Findings</h2>");
     if r.findings.is_empty() {
-        let _ = write!(o, "<p>Keine Regel hat angeschlagen.</p>");
+        let _ = write!(o, "<p>No rule matched.</p>");
     }
     for f in &r.findings {
         html_finding(&mut o, f);
     }
 
     if !r.clusters.is_empty() {
-        let _ = write!(o, "<h2>Häufungen von Fehlerzeilen</h2><table><tr><th>Anzahl</th><th>Muster</th><th>Quelle</th><th>Zeitraum</th><th>Code</th></tr>");
+        let _ = write!(o, "<h2>Repeated error lines</h2><table><tr><th>Count</th><th>Pattern</th><th>Source</th><th>Period</th><th>Code</th></tr>");
         for c in &r.clusters {
             let code = c
                 .codes
@@ -362,8 +358,8 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</table>");
     }
 
-    let _ = write!(o, "<h2>Abläufe ({})</h2>", r.flows.len());
-    let _ = write!(o, "<table><tr><th>Art</th><th>App / Skript</th><th>Ergebnis</th><th>Exit</th><th>Schritte</th></tr>");
+    let _ = write!(o, "<h2>Flows ({})</h2>", r.flows.len());
+    let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
     for f in &r.flows {
         let bad = flow_failed(&f.outcome);
         let mut steps = String::new();
@@ -379,9 +375,9 @@ pub fn html(r: &Report) -> String {
         }
         let _ = write!(
             o,
-            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div></td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} Schritte</summary><table>{}</table></details></td></tr>",
+            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div></td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
             esc(&f.kind),
-            esc(f.name.as_deref().unwrap_or("(Name nicht in den Logs)")),
+            esc(f.name.as_deref().unwrap_or("(name not in the logs)")),
             esc(&f.id),
             if bad { "bad" } else { "" },
             esc(&f.outcome),
@@ -392,13 +388,13 @@ pub fn html(r: &Report) -> String {
     }
     let _ = write!(o, "</table>");
 
-    let _ = write!(o, "<h2>Lücken ({})</h2>", r.gaps.len());
+    let _ = write!(o, "<h2>Gaps ({})</h2>", r.gaps.len());
     if r.gaps.is_empty() {
-        let _ = write!(o, "<p>Keine Lücken erkannt.</p>");
+        let _ = write!(o, "<p>No gaps detected.</p>");
     } else {
         let _ = write!(
             o,
-            "<table><tr><th>Was fehlt</th><th>Grund</th><th>Folge</th></tr>"
+            "<table><tr><th>What is missing</th><th>Reason</th><th>Impact</th></tr>"
         );
         for g in &r.gaps {
             let _ = write!(
@@ -413,7 +409,7 @@ pub fn html(r: &Report) -> String {
     }
 
     if !r.device.is_empty() {
-        let _ = write!(o, "<h2>Gerätestatus</h2><table>");
+        let _ = write!(o, "<h2>Device state</h2><table>");
         for (k, v) in &r.device {
             let _ = write!(o, "<tr><th>{}</th><td>{}</td></tr>", esc(k), esc(v));
         }
@@ -422,8 +418,8 @@ pub fn html(r: &Report) -> String {
 
     let _ = write!(
         o,
-        "<h2>Zeitachse{}</h2><table><tr><th>Zeit</th><th>Art</th><th>Quelle</th><th>App / Skript</th><th>Text</th></tr>",
-        if r.timeline_truncated { " (gekürzt)" } else { "" }
+        "<h2>Timeline{}</h2><table><tr><th>Time</th><th>Kind</th><th>Source</th><th>App / script</th><th>Text</th></tr>",
+        if r.timeline_truncated { " (truncated)" } else { "" }
     );
     for row in &r.timeline {
         let _ = write!(
@@ -441,7 +437,7 @@ pub fn html(r: &Report) -> String {
     }
     let _ = write!(o, "</table>");
 
-    let _ = write!(o, "<h2>Quellen</h2><details><summary>{} Dateien, {} Archive</summary><table><tr><th>Datei</th><th>Format</th><th>Status</th><th>Einträge</th><th>Hinweis</th></tr>", r.sources.len(), r.archives.len());
+    let _ = write!(o, "<h2>Sources</h2><details><summary>{} files, {} archives</summary><table><tr><th>File</th><th>Format</th><th>Status</th><th>Entries</th><th>Note</th></tr>", r.sources.len(), r.archives.len());
     for src in &r.sources {
         let _ = write!(
             o,
@@ -455,7 +451,11 @@ pub fn html(r: &Report) -> String {
     }
     let _ = write!(o, "</table></details>");
     if !r.installed.is_empty() {
-        let _ = write!(o, "<h2>Installierte Software (Registry)</h2><details><summary>{} Einträge</summary><table>", r.installed.len());
+        let _ = write!(
+            o,
+            "<h2>Installed software (registry)</h2><details><summary>{} entries</summary><table>",
+            r.installed.len()
+        );
         for (n, v) in &r.installed {
             let _ = write!(
                 o,
@@ -469,7 +469,7 @@ pub fn html(r: &Report) -> String {
     if r.masked && !r.masking.is_empty() {
         let _ = write!(
             o,
-            "<p class=\"muted\">Maskiert: {}</p>",
+            "<p class=\"muted\">Masked: {}</p>",
             esc(&r
                 .masking
                 .iter()
@@ -487,13 +487,13 @@ fn html_finding(o: &mut String, f: &Finding) {
     let _ = write!(
         o,
         "<div class=\"card {sev}\" data-sev=\"{sev}\"><h3><span class=\"sev {sev}\">{}</span>{}{}</h3>",
-        f.severity.label_de(),
+        f.severity.label(),
         esc(&f.title),
         f.subject.as_ref().map(|s| format!(" – {}", esc(s))).unwrap_or_default()
     );
     let _ = write!(
         o,
-        "<div class=\"muted\">Regel {} · {}× · {} bis {}{}</div>",
+        "<div class=\"muted\">Rule {} · {}× · {} to {}{}</div>",
         esc(&f.rule_id),
         f.count,
         esc(f.first.as_deref().unwrap_or("?")),
@@ -507,7 +507,7 @@ fn html_finding(o: &mut String, f: &Finding) {
     for c in &f.codes {
         let _ = write!(
             o,
-            "<div><span class=\"code\">{}</span> ({}) <b>{}</b> {} <a href=\"{}\">Quelle</a></div>",
+            "<div><span class=\"code\">{}</span> ({}) <b>{}</b> {} <a href=\"{}\">Source</a></div>",
             esc(&c.hex),
             c.dec,
             esc(&c.name),
@@ -517,14 +517,14 @@ fn html_finding(o: &mut String, f: &Finding) {
     }
     let _ = write!(
         o,
-        "<p><b>Ursache:</b> {}<br><b>Lösung:</b> {}</p>",
+        "<p><b>Cause:</b> {}<br><b>Fix:</b> {}</p>",
         esc(&f.cause),
         esc(&f.fix)
     );
     if !f.evidence.is_empty() {
         let _ = write!(
             o,
-            "<details><summary>Belegzeilen ({})</summary>",
+            "<details><summary>Evidence lines ({})</summary>",
             f.evidence.len()
         );
         for e in &f.evidence {
@@ -542,7 +542,7 @@ fn html_finding(o: &mut String, f: &Finding) {
     if !f.refs.is_empty() {
         let _ = write!(
             o,
-            "<div class=\"muted\">Referenzen: {}</div>",
+            "<div class=\"muted\">References: {}</div>",
             f.refs
                 .iter()
                 .map(|u| format!("<a href=\"{0}\">{0}</a>", esc(u)))

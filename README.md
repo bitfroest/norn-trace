@@ -1,12 +1,13 @@
 # norn-trace
 
+Deutsche Fassung: [README.de.md](README.de.md)
+
 Offline log analyzer for Microsoft Intune and Windows endpoint management.
 Drop an Intune **"Collect diagnostics"** ZIP (or an MDMDiagReport folder, or single
 logs) onto it and get a findings page: blockers first, then app/script flows, one
-merged timeline and an honest list of what was missing ("Lücke" = gap).
+merged timeline and an honest list of what was missing (gaps).
 
-Reports and UI texts are German (the tool is built for a German-speaking ops team);
-code, rules format and this README are English.
+Since 0.4.0 the window and the CLI are in English.
 
 - **Window** (Windows): drag a ZIP onto the window or the exe, browse findings,
   flows, timeline, sources & gaps and a CMTrace-style log viewer (virtual
@@ -16,6 +17,13 @@ code, rules format and this README are English.
   reader for every file (ETL/EVTX as decoded rows, findings highlighted, jump
   bar, search) and a detail pane with rule and code explanation.
   Export to HTML / Markdown / JSON.
+- **New in 0.4.0:**
+  - English UI and CLI.
+  - Resizable Explorer columns: drag the splitters; the widths are remembered.
+  - Progress bar while a package is loading.
+  - New **Event Logs** tab: all EVTX entries in one table, filterable by
+    level, provider, event ID, time range and full text, sortable by column,
+    errors and warnings highlighted.
 - **CLI** (Windows, Linux): `norn-trace analyze …` writes standalone HTML
   (no CDN, light/dark, severity filter), Markdown (ticket text) and JSON.
 - **Nothing leaves the machine.** The only network access is the explicit
@@ -46,6 +54,11 @@ norn-trace <zip|folder|file>                 # drag & drop mode: report next to 
 norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json]
                    [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
                    [--keep-extracted DIR]
+norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id 1000-1010,!7036]
+                  [--from 2026-12-01] [--to "2026-12-02 18:00"] [--grep TEXT]
+                  [--sort time|level|provider|event_id|channel|file] [--desc] [--limit N] [--json]
+                                             # all evtx records, filtered/sorted
+norn-trace gen-sample [--size-mb 600] [--out FILE]   # synthetic test package (no real data)
 norn-trace codes <0x87D1041C | -2016345060 | 1603>
 norn-trace rules [--rules DIR]               # self-test built-in (and extra) rules
 norn-trace self-update [--check]
@@ -81,14 +94,14 @@ norn-trace version
 | CMTrace logs | IME (`IntuneManagementExtension`, `AppWorkload`, `AgentExecutor`, `AppActionProcessor`, `HealthScripts`), ConfigMgr-style, PSADT v3/v4 (each with its own time-zone convention). Rotated files are merged. |
 | Plain logs | ISO / US / German timestamps, MSI verbose logs (midnight rollover), Windows Update `ReportingEvents.log`. |
 | `.evtx` | via the `evtx` crate; DeviceManagement-Enterprise-Diagnostics-Provider, ModernDeployment, AAD, MsiInstaller, User Device Registration, Provisioning, Shell-Core in full; System/Application boot markers and level 1–3. |
-| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package), on Windows with the manifest of the provider installed on the machine (TDH), otherwise with a template from public manifest data; other manifest events show provider, ID, level and raw fields. Value maps (`valueMap`/`bitMap`) are resolved from the maps embedded in the trace, on Windows from the installed manifest, otherwise from a built-in table generated with TDH on Windows (`data/etw-maps.tsv`, also on Linux/macOS): `Name (raw)` and `A\|B (0x..)`; rules still match the raw value. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Quellen & Lücken" shows per ETL: dekodiert / teilweise / WPP-Lücke. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
+| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package), on Windows with the manifest of the provider installed on the machine (TDH), otherwise with a template from public manifest data; other manifest events show provider, ID, level and raw fields. Value maps (`valueMap`/`bitMap`) are resolved from the maps embedded in the trace, on Windows from the installed manifest, otherwise from a built-in table generated with TDH on Windows (`data/etw-maps.tsv`, also on Linux/macOS): `Name (raw)` and `A\|B (0x..)`; rules still match the raw value. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Sources & gaps" shows per ETL: decoded / partial / WPP gap. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
 | `.reg`, `dsregcmd /status`, command outputs | registry exports (IME `Win32Apps` enforcement state with error codes), join/PRT/MDM state. |
 
 ## Timeline and flows
 
 All sources are put on one UTC timeline. The device offset is taken from logs
 that state it (PSADT, ConfigMgr bias, `+0100` suffixes); otherwise times are
-marked "ohne Zeitzonenbezug" and a gap is reported. Backward jumps of more than
+marked as having no time-zone reference and a gap is reported. Backward jumps of more than
 90 minutes inside one log are reported as time jumps (files that are not
 chronological at all are skipped). Future timestamps are flagged.
 
@@ -121,7 +134,7 @@ code; Win32 ⇄ `0x8007xxxx`). Rebuild with `tools/gen_codes.py`.
 `api.github.com/repos/bitfroest/norn-trace/releases/latest`, downloads the asset
 for the running binary and `SHA256SUMS`, verifies the checksum and replaces the
 running executable. While the repository is private it reports
-"kein öffentliches Release erreichbar"; a token can be supplied via
+that no public release is reachable; a token can be supplied via
 `NORN_TRACE_GITHUB_TOKEN`. There is no code signature yet, only the checksum.
 
 ## Building

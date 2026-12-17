@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>norn-trace</title>
@@ -9,40 +9,42 @@
 <header class="top">
   <div class="brand">norn-trace <span id="version" class="muted"></span></div>
   <nav id="nav">
-    <button data-view="findings" class="active">Befunde</button>
+    <button data-view="findings" class="active">Findings</button>
     <button data-view="explorer">Explorer</button>
-    <button data-view="flows">Abläufe</button>
-    <button data-view="timeline">Zeitachse</button>
-    <button data-view="sources">Quellen &amp; Lücken</button>
+    <button data-view="flows">Flows</button>
+    <button data-view="timeline">Timeline</button>
+    <button data-view="sources">Sources &amp; gaps</button>
     <button data-view="logs">Logs</button>
+    <button data-view="evlog">Event Logs</button>
   </nav>
   <div class="actions">
-    <button id="open-file" title="Intune-Diagnose-ZIP oder Log öffnen">Öffnen…</button>
-    <button id="open-folder" title="Ordner öffnen (MDMDiagReport, IME-Logs)">Ordner…</button>
-    <label class="toggle" title="Personenbezogene Daten maskieren (Standard: an)"><input type="checkbox" id="mask" checked> Maskieren</label>
-    <label class="toggle" title="Alle Logzeilen und alle ETL-Ereignisse übernehmen (wie --full; langsamer). Wirkt beim nächsten Öffnen, ein geöffnetes Paket wird neu analysiert."><input type="checkbox" id="full"> Alle Zeilen</label>
+    <button id="open-file" title="Open an Intune diagnostics ZIP or a log">Open…</button>
+    <button id="open-folder" title="Open a folder (MDMDiagReport, IME logs)">Folder…</button>
+    <label class="toggle" title="Mask personal data (default: on)"><input type="checkbox" id="mask" checked> Mask</label>
+    <label class="toggle" title="Keep every log line and every ETL event (like --full; slower). Applies to the next open; an open package is analysed again."><input type="checkbox" id="full"> All lines</label>
     <div class="menu">
       <button id="export-btn" disabled>Export ▾</button>
       <div class="menu-items" id="export-menu" hidden>
         <button data-fmt="html">HTML</button>
-        <button data-fmt="md">Markdown (Ticket)</button>
+        <button data-fmt="md">Markdown (ticket)</button>
         <button data-fmt="json">JSON</button>
       </div>
     </div>
-    <button id="update-btn" title="Nach neuer Version auf GitHub suchen">Update</button>
-    <button id="theme-btn" title="Hell/Dunkel">◐</button>
+    <button id="update-btn" title="Check GitHub for a new version">Update</button>
+    <button id="theme-btn" title="Light/dark">◐</button>
   </div>
 </header>
 
+<div id="progress" class="progress" hidden><div id="progress-bar" class="progress-bar"></div><span id="progress-text" class="progress-text"></span></div>
 <div id="status" class="status" hidden></div>
 
 <main>
   <section id="empty" class="view empty">
     <div class="drop">
-      <h1>Intune-Diagnose-ZIP hierher ziehen</h1>
-      <p>oder <button id="open-file2">Datei öffnen…</button> / <button id="open-folder2">Ordner öffnen…</button></p>
-      <p class="muted">Gelesen werden: Intune «Diagnose sammeln»-ZIP, MDMDiagReport-Ordner, IME-Logs, .evtx, .etl, .cab, .reg, dsregcmd, PSADT- und MSI-Logs.<br>
-      Alles bleibt auf diesem Gerät. Netzwerk nur für «Update».</p>
+      <h1>Drop an Intune diagnostics ZIP here</h1>
+      <p>or <button id="open-file2">Open file…</button> / <button id="open-folder2">Open folder…</button></p>
+      <p class="muted">Reads: Intune "Collect diagnostics" ZIP, MDMDiagReport folder, IME logs, .evtx, .etl, .cab, .reg, dsregcmd, PSADT and MSI logs.<br>
+      Everything stays on this device. Network only for "Update".</p>
       <p id="codes-count" class="muted"></p>
     </div>
   </section>
@@ -51,76 +53,103 @@
     <div id="summary" class="summary"></div>
     <div class="filters" id="sev-filter">
       <label><input type="checkbox" value="blocker" checked> Blocker</label>
-      <label><input type="checkbox" value="warning" checked> Warnung</label>
-      <label><input type="checkbox" value="context" checked> Kontext</label>
-      <label><input type="checkbox" value="noise"> Rauschen</label>
+      <label><input type="checkbox" value="warning" checked> Warning</label>
+      <label><input type="checkbox" value="context" checked> Context</label>
+      <label><input type="checkbox" value="noise"> Noise</label>
     </div>
     <div id="finding-list"></div>
-    <h2>Gehäufte Fehler</h2>
+    <h2>Repeated errors</h2>
     <div id="cluster-list"></div>
   </section>
 
   <section id="explorer" class="view explorer" hidden>
     <div class="ex-tree">
       <div class="ex-tools">
-        <input type="search" id="ex-filter" placeholder="Dateien filtern…">
-        <label class="toggle" title="Nur Dateien mit Befunden oder Lücken"><input type="checkbox" id="ex-only"> nur auffällige</label>
+        <input type="search" id="ex-filter" placeholder="Filter files…">
+        <label class="toggle" title="Only files with findings or gaps"><input type="checkbox" id="ex-only"> flagged only</label>
       </div>
       <div id="ex-tree" class="ex-tree-list"></div>
     </div>
+    <div class="splitter" data-split="0" title="Drag to resize"></div>
     <div class="ex-reader">
       <div class="ex-head">
-        <div id="ex-path" class="mono ex-path muted">Datei links auswählen</div>
+        <div id="ex-path" class="mono ex-path muted">Select a file on the left</div>
         <div class="ex-tools">
-          <input type="search" id="ex-search" placeholder="In Datei suchen… (Enter = nächster Treffer)">
+          <input type="search" id="ex-search" placeholder="Search in file… (Enter = next hit)">
           <span id="ex-hits" class="muted"></span>
-          <button id="ex-prev" title="Vorheriger Befund">▲ Befund</button>
-          <button id="ex-next" title="Nächster Befund">▼ Befund</button>
+          <button id="ex-prev" title="Previous finding">▲ Finding</button>
+          <button id="ex-next" title="Next finding">▼ Finding</button>
         </div>
         <div id="ex-note" class="muted"></div>
       </div>
       <div class="ex-body">
         <div id="ex-scroll" class="log-scroll ex-scroll" tabindex="0"><div id="ex-spacer"></div><div id="ex-rows"></div></div>
-        <div id="ex-map" class="ex-map" title="Treffer in der Datei (Klick springt)"></div>
+        <div id="ex-map" class="ex-map" title="Hits in the file (click to jump)"></div>
       </div>
     </div>
-    <div id="ex-detail" class="ex-detail"><p class="muted">Zeile wählen: Befund, Code-Erklärung und Regel erscheinen hier.</p></div>
+    <div class="splitter" data-split="1" title="Drag to resize"></div>
+    <div id="ex-detail" class="ex-detail"><p class="muted">Select a row: finding, code explanation and rule appear here.</p></div>
   </section>
 
   <section id="flows" class="view" hidden>
-    <div class="filters"><label><input type="checkbox" id="flows-failed"> nur fehlerhafte</label></div>
+    <div class="filters"><label><input type="checkbox" id="flows-failed"> failed only</label></div>
     <div id="flow-list"></div>
   </section>
 
   <section id="timeline" class="view" hidden>
-    <div class="filters"><input type="search" id="tl-search" placeholder="Zeitachse filtern…"></div>
+    <div class="filters"><input type="search" id="tl-search" placeholder="Filter timeline…"></div>
     <div id="tl-note" class="muted"></div>
-    <table class="grid"><thead><tr><th>Zeit</th><th>Stufe</th><th>Quelle</th><th>Betreff</th><th>Text</th></tr></thead><tbody id="tl-body"></tbody></table>
+    <table class="grid"><thead><tr><th>Time</th><th>Severity</th><th>Source</th><th>Subject</th><th>Text</th></tr></thead><tbody id="tl-body"></tbody></table>
   </section>
 
   <section id="sources" class="view" hidden>
-    <h2>Lücken</h2><div id="gap-list"></div>
-    <h2>Zeit</h2><div id="time-note"></div>
-    <h2>Gerät</h2><div id="device-list"></div>
-    <h2>Quellen</h2>
-    <table class="grid"><thead><tr><th>Datei</th><th>Art</th><th>Status</th><th>Einträge</th><th>Hinweis</th></tr></thead><tbody id="src-body"></tbody></table>
-    <h2>Archive</h2><div id="arch-list"></div>
+    <h2>Gaps</h2><div id="gap-list"></div>
+    <h2>Time</h2><div id="time-note"></div>
+    <h2>Device</h2><div id="device-list"></div>
+    <h2>Sources</h2>
+    <table class="grid"><thead><tr><th>File</th><th>Kind</th><th>Status</th><th>Entries</th><th>Note</th></tr></thead><tbody id="src-body"></tbody></table>
+    <h2>Archives</h2><div id="arch-list"></div>
   </section>
 
   <section id="logs" class="view logs" hidden>
     <div class="log-tools">
-      <input type="search" id="log-search" placeholder="Volltextsuche…">
+      <input type="search" id="log-search" placeholder="Full-text search…">
       <select id="log-level">
-        <option value="0">alle Stufen</option>
-        <option value="1">Warnung + Fehler</option>
-        <option value="2">nur Fehler</option>
+        <option value="0">all levels</option>
+        <option value="1">warnings + errors</option>
+        <option value="2">errors only</option>
       </select>
-      <select id="log-source"><option value="">alle Quellen</option></select>
+      <select id="log-source"><option value="">all sources</option></select>
       <span id="log-count" class="muted"></span>
     </div>
-    <div class="log-head"><span>Zeit</span><span>Komponente</span><span>Thread</span><span>Text</span></div>
+    <div class="log-head"><span>Time</span><span>Component</span><span>Thread</span><span>Text</span></div>
     <div id="log-scroll" class="log-scroll" tabindex="0"><div id="log-spacer"></div><div id="log-rows"></div></div>
     <div id="log-detail" class="log-detail"></div>
+  </section>
+
+  <section id="evlog" class="view logs" hidden>
+    <div class="log-tools ev-tools">
+      <span class="ev-levels" id="ev-levels">
+        <label class="lv critical"><input type="checkbox" value="1" checked> Critical <span class="muted" data-count="1"></span></label>
+        <label class="lv error"><input type="checkbox" value="2" checked> Error <span class="muted" data-count="2"></span></label>
+        <label class="lv warning"><input type="checkbox" value="3" checked> Warning <span class="muted" data-count="3"></span></label>
+        <label class="lv info"><input type="checkbox" value="4" checked> Information <span class="muted" data-count="4"></span></label>
+        <label class="lv verbose"><input type="checkbox" value="5" checked> Verbose <span class="muted" data-count="5"></span></label>
+      </span>
+      <input type="search" id="ev-provider" list="ev-providers" placeholder="Provider…" title="Provider name contains (case-insensitive)">
+      <datalist id="ev-providers"></datalist>
+      <input type="search" id="ev-ids" class="narrow" placeholder="Event IDs" title="e.g. 4624, 1000-1010, !7036 (! excludes)">
+      <input type="text" id="ev-from" class="time" placeholder="from (UTC)" title="YYYY-MM-DD or YYYY-MM-DD HH:MM[:SS], UTC">
+      <input type="text" id="ev-to" class="time" placeholder="to (UTC)" title="YYYY-MM-DD or YYYY-MM-DD HH:MM[:SS], UTC, inclusive">
+      <input type="search" id="ev-text" placeholder="Full-text search…">
+      <button id="ev-reset" title="Clear all filters">Reset</button>
+      <span id="ev-count" class="muted"></span>
+    </div>
+    <div class="ev-head" id="ev-head">
+      <span data-sort="time">Time (UTC)</span><span data-sort="level">Level</span><span data-sort="event_id">Event ID</span><span data-sort="provider">Provider</span><span data-sort="channel">Channel</span><span>Message</span>
+    </div>
+    <div id="ev-scroll" class="log-scroll" tabindex="0"><div id="ev-spacer"></div><div id="ev-rows"></div></div>
+    <div id="ev-detail" class="log-detail"></div>
   </section>
 </main>
 <div id="tip" class="tip" hidden></div>

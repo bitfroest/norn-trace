@@ -159,14 +159,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             f
         })
         .collect();
+    // same definition as the flow list (render and window): "Exit N" counts
     let failed = flows
         .iter()
-        .filter(|f| {
-            f.outcome.starts_with("Fehler")
-                || f.outcome.starts_with("Download fehl")
-                || f.outcome.starts_with("Nicht erkannt nach")
-                || f.outcome == "Nicht behoben"
-        })
+        .filter(|f| crate::render::flow_failed(&f.outcome))
         .count();
 
     let clusters = a
@@ -258,11 +254,11 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 None => f.title.clone(),
             })
             .collect();
-        format!("{blockers} Blocker gefunden: {}", top.join("; "))
+        format!("{blockers} blocker(s) found: {}", top.join("; "))
     } else if warnings > 0 {
-        format!("Keine Blocker, {warnings} Warnungen.")
+        format!("No blockers, {warnings} warning(s).")
     } else {
-        "Keine Blocker und keine Warnungen in den vorhandenen Quellen.".into()
+        "No blockers and no warnings in the available sources.".into()
     };
     let times: Vec<usize> = a
         .events
@@ -274,32 +270,32 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     let mut time_note = String::new();
     if let Some(o) = tz.user_offset {
         time_note.push_str(&format!(
-            "Textlogs ohne Zeitzone mit --tz UTC{:+03}:{:02} umgerechnet. ",
+            "Text logs without time zone converted with --tz UTC{:+03}:{:02}. ",
             o / 60,
             (o % 60).abs()
         ));
     } else if tz.inferred_events > 0 {
         time_note.push_str(&format!(
-            "{} Einträge ohne Zeitzone: Versatz aus PSADT/ConfigMgr-Zeitstempeln des Pakets übernommen (gesehen: {}); um Sommer-/Winterzeitwechsel ±1 h unsicher. ",
+            "{} entries without time zone: offset taken from the package's PSADT/ConfigMgr timestamps (seen: {}); uncertain by ±1 h around DST changes. ",
             tz.inferred_events,
             tz.offsets_seen.iter().map(|o| format!("UTC{:+03}:{:02}", o / 60, (o % 60).abs())).collect::<Vec<_>>().join(", ")
         ));
     }
     if tz.unknown_events > 0 {
         time_note.push_str(&format!(
-            "{} Einträge ohne Zeitzonenbezug als UTC angezeigt (?). ",
+            "{} entries without time zone reference shown as UTC (?). ",
             tz.unknown_events
         ));
     }
     if let Some(c) = a.last_run_from {
         time_note.push_str(&format!(
-            "Nur letzter Lauf ab {} UTC (--last-run). ",
+            "Only the last run from {} UTC (--last-run). ",
             c.format("%Y-%m-%d %H:%M:%S")
         ));
     }
     if a.dropped_dupes > 0 {
         time_note.push_str(&format!(
-            "{} doppelte Einträge aus rotierten Logs zusammengeführt.",
+            "{} duplicate entries from rotated logs merged.",
             a.dropped_dupes
         ));
     }

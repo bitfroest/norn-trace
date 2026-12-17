@@ -61,8 +61,8 @@ impl Content {
             Content::Mem(d) => Ok(d.clone()),
             Content::Disk(p) => std::fs::read(p)
                 .map(Arc::new)
-                .map_err(|e| format!("nicht lesbar: {e}")),
-            Content::None => Err("Inhalt nicht verfügbar (zu gross oder nicht entpackbar)".into()),
+                .map_err(|e| format!("unreadable: {e}")),
+            Content::None => Err("content not available (too large or not extractable)".into()),
         }
     }
     pub fn disk(&self) -> Option<&Path> {
@@ -162,7 +162,7 @@ impl WorkDir {
                 return Ok(w);
             }
         }
-        Err("kein temporäres Arbeitsverzeichnis anlegbar".into())
+        Err("could not create a temporary working directory".into())
     }
 
     /// Directory given by the user: must be new or empty; never removed.
@@ -174,7 +174,7 @@ impl WorkDir {
                 .is_none();
             if !empty {
                 return Err(format!(
-                    "--keep-extracted: Ordner {} ist nicht leer",
+                    "--keep-extracted: folder {} is not empty",
                     p.display()
                 ));
             }
@@ -369,6 +369,8 @@ pub struct Bundle {
     pub spill: Option<WorkDir>,
     /// Members written to the spill folder (count, bytes).
     pub spilled: (usize, u64),
+    /// Progress callback (window progress bar).
+    pub progress: Option<crate::progress::Progress>,
 }
 
 impl Bundle {
@@ -489,7 +491,7 @@ fn is_cab(name: &str) -> bool {
 
 /// Collect all inputs (contents of irrelevant members are not kept).
 pub fn collect(paths: &[std::path::PathBuf], read_etl: bool) -> Result<Bundle, String> {
-    collect_into(paths, read_etl, None, false, MemLimits::default())
+    collect_into(paths, read_etl, None, false, MemLimits::default(), None)
 }
 
 /// Collect all inputs. `workdir`: `--keep-extracted` folder (every member is
@@ -501,17 +503,19 @@ pub fn collect_into(
     workdir: Option<WorkDir>,
     keep_contents: bool,
     limits: MemLimits,
+    progress: Option<crate::progress::Progress>,
 ) -> Result<Bundle, String> {
     let mut b = Bundle {
         read_etl,
         workdir,
         keep_contents,
         limits,
+        progress,
         ..Default::default()
     };
     for p in paths {
         if !p.exists() {
-            return Err(format!("Eingabe nicht gefunden: {}", p.display()));
+            return Err(format!("input not found: {}", p.display()));
         }
         if p.is_dir() {
             walk_dir(p, p, &mut b);
@@ -530,8 +534,8 @@ fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         b.gaps.push(Gap {
             what: dir.display().to_string(),
-            why: "Ordner nicht lesbar".into(),
-            impact: "Inhalt fehlt in der Auswertung".into(),
+            why: "folder not readable".into(),
+            impact: "content is missing from the analysis".into(),
         });
         return;
     };
@@ -552,6 +556,8 @@ fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
             walk_dir(root, &p, b);
         } else {
             read_path_file(&p, &rel, b, 0);
+            // folder input: the total is unknown, the label shows the count
+            crate::progress::report(&b.progress, "collect", b.tree.len(), 0);
         }
     }
 }
@@ -625,8 +631,8 @@ fn add_member_ext(
 fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
     b.gaps.push(Gap {
         what: what.to_string(),
-        why: format!("nicht lesbar: {err}"),
-        impact: "Inhalt fehlt in der Auswertung".into(),
+        why: format!("unreadable: {err}"),
+        impact: "content is missing from the analysis".into(),
     });
 }
 
@@ -634,11 +640,11 @@ fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
     b.gaps.push(Gap {
         what: what.to_string(),
         why: format!(
-            "Datei mit {} MB übersteigt die Grenze von {} MB",
+            "file of {} MB exceeds the limit of {} MB",
             size / 1_048_576,
             MAX_FILE / 1_048_576
         ),
-        impact: "Inhalt fehlt in der Auswertung".into(),
+        impact: "content is missing from the analysis".into(),
     });
 }
 
@@ -646,8 +652,8 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
     if depth >= MAX_DEPTH {
         b.gaps.push(Gap {
             what: logical.into(),
-            why: format!("Archiv tiefer als {MAX_DEPTH} Ebenen verschachtelt"),
-            impact: "Inhalt nicht ausgewertet".into(),
+            why: format!("archive nested deeper than {MAX_DEPTH} levels"),
+            impact: "content not analyzed".into(),
         });
         return;
     }
@@ -662,10 +668,13 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
     b.archives.push((logical.into(), "zip".into(), n));
     let mut seen_no_results = std::collections::BTreeSet::new();
     for i in 0..n {
+        if depth == 0 && i % 16 == 0 {
+            crate::progress::report(&b.progress, "collect", i, n);
+        }
         let mut f = match zip.by_index(i) {
             Ok(f) => f,
             Err(e) => {
-                gap_unreadable(b, &format!("{logical}/#{i}"), &format!("ZIP-Eintrag: {e}"));
+                gap_unreadable(b, &format!("{logical}/#{i}"), &format!("ZIP entry: {e}"));
                 continue;
             }
         };
@@ -817,14 +826,14 @@ fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
                 .read_file(&name)
                 .and_then(|mut r| r.read_to_end(&mut buf))
                 .map_err(|e| e.to_string()),
-            None => Err("cab-Fallback nicht lesbar".into()),
+            None => Err("CAB fallback unreadable".into()),
         };
         match res {
             Ok(_) => add_member(b, &member, kind, buf, depth + 1),
             Err(e) => b.gaps.push(Gap {
                 what: member,
-                why: format!("CAB-Eintrag nicht entpackbar ({first_err}; Fallback: {e})"),
-                impact: "Inhalt fehlt in der Auswertung".into(),
+                why: format!("CAB entry not extractable ({first_err}; fallback: {e})"),
+                impact: "content is missing from the analysis".into(),
             }),
         }
     }
@@ -836,8 +845,8 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         Err(e) => {
             b.gaps.push(Gap {
                 what: logical.into(),
-                why: format!("CAB nicht lesbar: {e}"),
-                impact: "Inhalt des Archivs fehlt in der Auswertung".into(),
+                why: format!("CAB unreadable: {e}"),
+                impact: "archive content is missing from the analysis".into(),
             });
             return;
         }
@@ -883,8 +892,8 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
             Ok(_) => add_member(b, &member, kind, buf, depth + 1),
             Err(e) => b.gaps.push(Gap {
                 what: member,
-                why: format!("CAB-Eintrag nicht entpackbar ({ctype}): {e}"),
-                impact: "Inhalt fehlt in der Auswertung".into(),
+                why: format!("CAB entry not extractable ({ctype}): {e}"),
+                impact: "content is missing from the analysis".into(),
             }),
         }
     }
