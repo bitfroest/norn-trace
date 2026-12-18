@@ -15,6 +15,7 @@ pub mod input;
 pub mod mask;
 pub mod model;
 pub mod parse;
+pub mod pmpc;
 pub mod progress;
 pub mod remediations;
 pub mod render;

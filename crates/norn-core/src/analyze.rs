@@ -136,6 +136,8 @@ pub struct Analysis {
     pub os: Vec<crate::state::OsFact>,
     /// Intune Remediations (HealthScripts) per policy GUID.
     pub remediations: Vec<crate::remediations::Remediation>,
+    /// Patch My PC client logs (detection checks, ScriptRunner, install logs).
+    pub pmpc: crate::pmpc::Pmpc,
 }
 
 impl Analysis {
@@ -451,6 +453,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     let coords = facts.resolve();
 
+    // Patch My PC: computer/user accounts in the detection and runner logs
+    for (k, v) in crate::pmpc::sensitive(&events) {
+        if !literals.iter().any(|(a, b)| *a == k && *b == v) {
+            literals.push((k, v));
+        }
+    }
     // masking corpus
     let corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
     let mut paths: Vec<String> = sources.iter().map(|s| s.file.clone()).collect();
@@ -550,6 +558,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
     let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
+    let pmpc = crate::pmpc::build(&events);
     crate::progress::report(&opts.progress, "done", 1, 1);
     let mut analysis = Analysis {
         inputs: opts
@@ -586,6 +595,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         apps,
         os,
         remediations,
+        pmpc,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

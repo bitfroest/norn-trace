@@ -214,6 +214,150 @@ pub fn remediation_texts(x: &crate::remediations::Remediation) -> Vec<(&'static 
     .collect()
 }
 
+fn found(b: Option<bool>) -> &'static str {
+    match b {
+        Some(true) => "found",
+        Some(false) => "not found",
+        None => "–",
+    }
+}
+
+fn md_pmpc(o: &mut String, r: &Report) {
+    let p = &r.pmpc;
+    if p.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## Patch My PC\n");
+    if !p.checks.is_empty() {
+        let _ = writeln!(
+            o,
+            "| State | App | Version | Detection | Requirement | Checks | Last check | Install exit |\n|---|---|---|---|---|---|---|---|"
+        );
+        for c in &p.checks {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                c.state,
+                md_inline(&c.app),
+                md_inline(&c.version),
+                found(c.detection),
+                found(c.requirement),
+                c.checks,
+                c.last.as_deref().unwrap_or(""),
+                c.install_exit.map(|x| x.to_string()).unwrap_or_default()
+            );
+        }
+        let _ = writeln!(o);
+    }
+    if !p.runs.is_empty() {
+        let _ = writeln!(
+            o,
+            "ScriptRunner runs ({}; {} warning/error lines):\n",
+            p.runs.len(),
+            p.runner_warnings
+        );
+        for x in &p.runs {
+            let _ = writeln!(
+                o,
+                "- {} · {} · install exit {} · runner exit {}{}",
+                x.time.as_deref().unwrap_or("?"),
+                md_inline(x.file.as_deref().unwrap_or("(no update file)")),
+                x.install_exit
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "–".into()),
+                x.runner_exit
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "–".into()),
+                x.errors
+                    .first()
+                    .map(|e| format!(" · `{}`", md_inline(e).replace('`', "'")))
+                    .unwrap_or_default()
+            );
+        }
+        let _ = writeln!(o);
+    }
+    if !p.installs.is_empty() {
+        let _ = writeln!(o, "Install logs:\n");
+        for i in &p.installs {
+            let _ = writeln!(
+                o,
+                "- {} · {} · status {} · {}",
+                i.time.as_deref().unwrap_or("?"),
+                md_inline(i.product.as_deref().unwrap_or("")),
+                i.status
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "–".into()),
+                md_inline(crate::report::file_name(&i.file))
+            );
+        }
+        let _ = writeln!(o);
+    }
+}
+
+fn html_pmpc(o: &mut String, r: &Report) {
+    let p = &r.pmpc;
+    if p.is_empty() {
+        return;
+    }
+    let _ = write!(o, "<h2>Patch My PC</h2><p class=\"muted\">Detection = target version found; Requirement = older version found (the update applies). Sorted: not found after install, update needed, then the rest.</p>");
+    if !p.checks.is_empty() {
+        let _ = write!(o, "<table><tr><th>State</th><th>App</th><th>Version</th><th>Detection</th><th>Requirement</th><th>Checks</th><th>First / last check</th><th>Context</th><th>Install exit</th></tr>");
+        for c in &p.checks {
+            let bad = crate::pmpc::state_rank(&c.state) < 2;
+            let _ = write!(
+                o,
+                "<tr><td class=\"{}\">{}</td><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"muted\">{} – {}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
+                if bad { "bad" } else { "" },
+                esc(&c.state),
+                esc(&c.app),
+                esc(&c.version),
+                found(c.detection),
+                found(c.requirement),
+                c.checks,
+                esc(c.first.as_deref().unwrap_or("")),
+                esc(c.last.as_deref().unwrap_or("")),
+                esc(c.context.as_deref().unwrap_or("")),
+                c.install_exit.map(|x| x.to_string()).unwrap_or_default()
+            );
+        }
+        let _ = write!(o, "</table>");
+    }
+    if !p.runs.is_empty() {
+        let _ = write!(o, "<h3>ScriptRunner runs ({}, {} warning/error lines)</h3><table><tr><th>Time</th><th>Update file</th><th>Install exit</th><th>Runner exit</th><th>Errors</th></tr>", p.runs.len(), p.runner_warnings);
+        for x in &p.runs {
+            let bad = x.install_exit.is_some_and(|v| v != 0 && v != 3010)
+                || x.runner_exit.is_some_and(|v| v != 0 && v != 3010);
+            let _ = write!(
+                o,
+                "<tr><td class=\"muted\">{}</td><td class=\"mono\">{}</td><td class=\"{}\">{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+                esc(x.time.as_deref().unwrap_or("")),
+                esc(x.file.as_deref().unwrap_or("")),
+                if bad { "bad" } else { "" },
+                x.install_exit.map(|v| v.to_string()).unwrap_or_default(),
+                x.runner_exit.map(|v| v.to_string()).unwrap_or_default(),
+                esc(&x.errors.join("\n"))
+            );
+        }
+        let _ = write!(o, "</table>");
+    }
+    if !p.installs.is_empty() {
+        let _ = write!(o, "<h3>Install logs</h3><table><tr><th>Time</th><th>Product</th><th>Status</th><th>File</th></tr>");
+        for i in &p.installs {
+            let bad = i.status.is_some_and(|v| v != 0 && v != 3010);
+            let _ = write!(
+                o,
+                "<tr><td class=\"muted\">{}</td><td>{}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td></tr>",
+                esc(i.time.as_deref().unwrap_or("")),
+                esc(i.product.as_deref().unwrap_or("")),
+                if bad { "bad" } else { "" },
+                i.status.map(|v| v.to_string()).unwrap_or_default(),
+                esc(&i.file)
+            );
+        }
+        let _ = write!(o, "</table>");
+    }
+}
+
 fn md_remediations(o: &mut String, r: &Report) {
     if r.remediations.is_empty() {
         return;
@@ -282,6 +426,7 @@ fn md_remediations(o: &mut String, r: &Report) {
 /// state, OS/patch level.
 fn md_state(o: &mut String, r: &Report) {
     md_remediations(o, r);
+    md_pmpc(o, r);
     let u = &r.unmatched_errors;
     if !u.groups.is_empty() {
         let _ = writeln!(
@@ -745,6 +890,7 @@ pub fn html(r: &Report) -> String {
     }
 
     html_remediations(&mut o, r);
+    html_pmpc(&mut o, r);
     let _ = write!(o, "<h2>Flows ({})</h2>", r.flows.len());
     let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
     for f in &r.flows {

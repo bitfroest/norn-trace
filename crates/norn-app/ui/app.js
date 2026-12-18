@@ -377,6 +377,7 @@ function renderAll() {
   renderFindings();
   renderFlows();
   renderRemediations();
+  renderPmpc();
   renderTimeline();
   renderSources();
 }
@@ -591,6 +592,19 @@ $("names-btn").onclick = async () => {
     status(`${n} names loaded` + (r.summary ? "" : "; applied to the next package"));
   } catch (e) { status("Names file: " + e, true); }
 };
+
+// ---------- Patch My PC (checks per app/version, ScriptRunner runs, install logs)
+const PMPC_BAD = { "not found after install": "b", "update needed": "w" };
+function renderPmpc() {
+  const p = report.pmpc || { checks: [], runs: [], installs: [] };
+  const f = (b) => b == null ? "–" : (b ? "found" : "not found");
+  const n = p.checks.length + p.runs.length + p.installs.length;
+  $("pmpc-note").textContent = n ? `${p.checks.length} app versions checked, ${p.runs.length} ScriptRunner runs, ${p.installs.length} install logs. Detection = target version found; Requirement = older version found (the update applies).` : "";
+  const checks = p.checks.length ? `<table class="grid"><thead><tr><th>State</th><th>App</th><th>Version</th><th>Detection</th><th>Requirement</th><th>Checks</th><th>First / last check</th><th>Context</th><th>Install exit</th></tr></thead><tbody>${p.checks.map((c) => `<tr class="click" data-event="${c.last_event}"><td><span class="badge ${PMPC_BAD[c.state] || ""}">${esc(c.state)}</span></td><td>${esc(c.app)}</td><td class="mono">${esc(c.version)}</td><td>${f(c.detection)}</td><td>${f(c.requirement)}</td><td>${c.checks}</td><td>${esc(c.first || "")} – ${esc(c.last || "")}</td><td class="mono">${esc(c.context || "")}</td><td>${c.install_exit ?? ""}</td></tr>`).join("")}</tbody></table>` : "";
+  const runs = p.runs.length ? `<h3>ScriptRunner runs <span class="muted">(${p.runner_warnings} warning/error lines)</span></h3><table class="grid"><thead><tr><th>Time</th><th>Update file</th><th>Install exit</th><th>Runner exit</th><th>Errors</th></tr></thead><tbody>${p.runs.map((x) => `<tr class="click" data-event="${x.event}"><td>${esc(x.time || "")}</td><td class="mono">${esc(x.file || "")}</td><td>${x.install_exit ?? ""}</td><td>${x.runner_exit ?? ""}</td><td class="mono">${esc(x.errors.join(" | "))}</td></tr>`).join("")}</tbody></table>` : "";
+  const inst = p.installs.length ? `<h3>Install logs</h3><table class="grid"><thead><tr><th>Time</th><th>Product</th><th>Status</th><th>File</th></tr></thead><tbody>${p.installs.map((i) => `<tr${i.event != null ? ` class="click" data-event="${i.event}"` : ""}><td>${esc(i.time || "")}</td><td>${esc(i.product || "")}</td><td>${i.status ?? ""}</td><td class="mono">${esc(i.file)}</td></tr>`).join("")}</tbody></table>` : "";
+  $("pmpc-list").innerHTML = (checks + runs + inst) || '<p class="muted">No Patch My PC client logs in this package.</p>';
+}
 
 function openFlow(i) {
   show("flows");

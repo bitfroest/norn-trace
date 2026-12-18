@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.6] - 2026-12-18
+
+### Added
+- **Patch My PC client logs** are read as core sources (every line kept, in
+  the timeline): files under folders or with names starting with `PatchMyPC`
+  (`PatchMyPCIntuneLogs`, `PatchMyPCInstallLogs`, `C:\ProgramData\PatchMyPC`,
+  `%Temp%\PatchMyPC-*.log`), rotated `.lo_` files included.
+- **"Patch My PC" section** (HTML, Markdown, LLM export, JSON, window tab):
+  per app and version the last `Purpose:Detection` result (target version
+  found) and `Purpose:Requirement` result (older version found, the update
+  applies), number of checks, first/last check, context and the exit code of
+  a matching install; state `not found after install`, `update needed`,
+  `not installed`, `up to date`, `not applicable`, problems first.
+  ScriptRunner runs (version, update file, install and runner exit code,
+  errors) and install logs (MSI product, `success or error status`) are
+  listed too. Timeline rows of these logs carry the app and version.
+- Masking: the computer account in `Context:<host>$` and `Device name:` of
+  the Patch My PC logs is masked as host, a `Context:<domain>\<user>` as user.
+
 ## [0.6.5] - 2026-12-18
 
 ### Added

@@ -13,6 +13,7 @@
     <button data-view="explorer">Explorer</button>
     <button data-view="flows">Flows</button>
     <button data-view="remediations" title="Intune Remediations (HealthScripts) per policy">Remediations</button>
+    <button data-view="pmpc" title="Patch My PC client logs: detection checks per app/version, ScriptRunner runs, install logs">Patch My PC</button>
     <button data-view="timeline">Timeline</button>
     <button data-view="sources">Sources &amp; gaps</button>
     <button data-view="logs">Logs</button>
@@ -102,6 +103,11 @@
   <section id="remediations" class="view" hidden>
     <div class="view-tools"><span class="muted" id="rem-note"></span></div>
     <div id="rem-list"></div>
+  </section>
+
+  <section id="pmpc" class="view" hidden>
+    <div class="view-tools"><span class="muted" id="pmpc-note"></span></div>
+    <div id="pmpc-list"></div>
   </section>
 
   <section id="timeline" class="view" hidden>

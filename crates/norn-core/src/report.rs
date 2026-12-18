@@ -80,6 +80,8 @@ pub struct Report {
     pub os: Vec<crate::state::OsFact>,
     /// Intune Remediations per policy GUID, failing first.
     pub remediations: Vec<crate::remediations::Remediation>,
+    /// Patch My PC client logs: checks per app/version, ScriptRunner runs, install logs.
+    pub pmpc: crate::pmpc::Pmpc,
     /// KB numbers mentioned in the events: kb, count, first, last, example.
     pub kbs: Vec<(String, usize, String, String, String)>,
     /// Rows of all sources around each blocker (LLM export).
@@ -375,12 +377,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             }
         }
     }
+    let pmpc_label: std::collections::HashMap<usize, &String> =
+        a.pmpc.labels.iter().map(|(i, l)| (*i, l)).collect();
     let mut rows = Vec::new();
     let mut truncated = false;
     for e in &a.events {
         let s = &sev[e.idx];
         let keep = s.as_ref().is_some_and(|(x, _)| *x != Severity::Noise)
             || in_flow[e.idx]
+            || pmpc_label.contains_key(&e.idx)
             || e.level == Level::Error;
         if !keep {
             continue;
@@ -404,7 +409,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .get(e.idx)
                 .cloned()
                 .flatten()
-                .map(|id| m(&a.subject_label(&id))),
+                .map(|id| m(&a.subject_label(&id)))
+                .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
             text: m(&e.first_line().chars().take(400).collect::<String>()),
             rule: s.as_ref().map(|(_, id)| id.clone()),
         });
@@ -616,6 +622,45 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 }
             })
             .collect(),
+        pmpc: {
+            let p = &a.pmpc;
+            crate::pmpc::Pmpc {
+                checks: p
+                    .checks
+                    .iter()
+                    .map(|c| crate::pmpc::Check {
+                        app: m(&c.app),
+                        context: c.context.as_ref().map(|v| m(v)),
+                        hive: c.hive.as_ref().map(|v| m(v)),
+                        first: fmt_time(a, c.first_event),
+                        last: fmt_time(a, c.last_event),
+                        ..c.clone()
+                    })
+                    .collect(),
+                runs: p
+                    .runs
+                    .iter()
+                    .map(|r| crate::pmpc::Run {
+                        file: r.file.as_ref().map(|v| m(v)),
+                        time: fmt_time(a, r.event),
+                        errors: r.errors.iter().map(|v| m(v)).collect(),
+                        ..r.clone()
+                    })
+                    .collect(),
+                installs: p
+                    .installs
+                    .iter()
+                    .map(|i| crate::pmpc::Install {
+                        file: mp(&i.file),
+                        product: i.product.as_ref().map(|v| m(v)),
+                        time: i.event.and_then(|e| fmt_time(a, e)),
+                        ..i.clone()
+                    })
+                    .collect(),
+                runner_warnings: p.runner_warnings,
+                labels: Vec::new(),
+            }
+        },
         kbs: crate::state::kb_mentions(&a.events)
             .into_iter()
             .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))

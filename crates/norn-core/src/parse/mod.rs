@@ -318,7 +318,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                 let before = p.events.len();
                 p.events = plain::msi_keep(std::mem::take(&mut p.events));
                 p.filtered = before - p.events.len();
-            } else if !keep_all(&src) {
+            } else if !keep_all(&src) && !crate::pmpc::is_pmpc_path(&f.path) {
                 let before = p.events.len();
                 p.events.retain(|e| e.level >= Level::Warning);
                 p.filtered = before - p.events.len();

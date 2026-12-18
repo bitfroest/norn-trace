@@ -1,7 +1,7 @@
 [package]
 name = "norn-app"
 description = "norn-trace desktop window (Tauri 2) on top of norn-core"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT"

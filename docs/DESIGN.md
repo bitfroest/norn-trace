@@ -89,3 +89,28 @@ scloud.work, "How to troubleshoot Intune remediation scripts locally"
 IMECache folder, `Reports\<user>\<policy>\Result` with `*Output` fields);
 Graph resource `deviceHealthScript` (beta,
 <https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscript?view=graph-rest-beta>).
+
+## Patch My PC client logs
+
+Files whose path has a part starting with `patchmypc` (folders
+`PatchMyPCIntuneLogs`, `PatchMyPCInstallLogs`, `ProgramData\PatchMyPC`, or
+file names `PatchMyPC-*.log` in `%Temp%`) keep every line (`pmpc::PATH_MARKERS`,
+data, no per-file code). Locations: Patch My PC, "Log Reference Guide"
+(<https://docs.patchmypc.com/get-help/log-reference-guide>).
+
+- Detection scripts (`PatchMyPC-SoftwareUpdateDetectionScript.log`,
+  `PatchMyPC-SoftwareDetectionScript.log`, rotated `.lo_`): one line per check,
+  `MM/dd/yyyy HH:mm:ss~[<app>*  <version>]~[Found:True|False]~[Purpose:Detection|Requirement]~[Context:<account>)]~[Hive:<path>]`.
+  The plain-text reader takes the US timestamp; `pmpc.rs` reads the bracketed
+  fields. `Detection` = the target version is installed, `Requirement` = an
+  older version is installed (the update applies). State per app/version from
+  the last result of each purpose; "not found after install" needs an install
+  (ScriptRunner run or install log matched by name or version digits) between
+  the first check and the last detection, while the requirement still holds.
+- `PatchMyPC-ScriptRunner.log` (CMTrace): runs from `Starting ScriptRunner`,
+  `Running update file: …`, `Installation finished. Exit code: N` /
+  `End of installation. Exit code is: N`, `End of Script Runner. Exit code is: N`.
+- Install logs: MSI verbose (`Product: … --`, `success or error status: N`).
+- Other `timestamp | text` logs in these folders (e.g. custom remediation
+  logs) are read by the generic plain-text reader (ISO/US/German timestamps).
+- Masking: `Context:<host>$` and `Device name:` → host, `Context:<domain>\<user>` → user.
