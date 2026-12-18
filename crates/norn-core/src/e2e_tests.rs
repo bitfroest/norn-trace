@@ -800,3 +800,37 @@ fn review_leak_cases_never_reach_masked_output() {
     let js = include_str!("../../norn-app/ui/app.js");
     assert!(!js.contains("c:${c.source}"));
 }
+
+/// The search over all files finds a value of the sample in several files and
+/// masks it in the context when masking is on.
+#[test]
+fn search_all_files_of_sample() {
+    use crate::sample::*;
+    let dir = tmp("search");
+    let p = dir.join("sample.zip");
+    crate::sample::generate(&p, 2).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let idx = crate::search::Index::build(&a);
+    let r = crate::search::search(&a, Some(&idx), &SAMPLE_HOST.to_lowercase(), false);
+    assert!(!r.hits.is_empty(), "{r:?}");
+    assert!(r.hits.iter().all(|h| h
+        .context
+        .to_lowercase()
+        .contains(&SAMPLE_HOST.to_lowercase())));
+    let m = crate::search::search(&a, Some(&idx), SAMPLE_HOST, true);
+    assert_eq!(m.hits.len(), r.hits.len());
+    assert!(
+        m.hits.iter().all(|h| !h.context.contains(SAMPLE_HOST)),
+        "{:?}",
+        m.hits[0]
+    );
+    assert!(
+        crate::search::search(&a, Some(&idx), "no such text 4711", false)
+            .files
+            .is_empty()
+    );
+}

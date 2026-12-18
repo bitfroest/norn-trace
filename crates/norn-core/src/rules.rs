@@ -53,6 +53,10 @@ pub struct RuleDef {
     pub refs: Vec<String>,
     #[serde(default)]
     pub tests: RuleTests,
+    /// Order within the same severity: higher first (root causes before
+    /// their consequences), then by hit count. Default 0.
+    #[serde(default)]
+    pub rank: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +77,7 @@ pub const DETECTORS: &[&str] = &[
     "dsreg_not_joined",
     "dsreg_no_prt",
     "dsreg_no_mdm",
+    "hotpatch_msi_c0000099",
 ];
 
 impl Rule {

@@ -19,6 +19,30 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
   dekodierte Zeilen, Befunde hervorgehoben, Sprungleiste, Suche) und ein
   Detailbereich mit Regel- und Code-Erklärung.
   Export nach HTML / Markdown / JSON.
+- **Neu in 0.6.0: alles durchsuchen, mehr ETL lesen.**
+  - **Suche über alle Dateien** (Explorer, Feld «Search all files…», Enter;
+    CLI `norn-trace search <paket> <begriff>`): Textlogs, `.reg`,
+    XML/HTML/JSON, dekodierte evtx-Einträge und ETL-Events sowie rohe ASCII-
+    und UTF-16-Zeichenketten in Binärdateien. Treffer mit Datei,
+    Zeile/Record/Event-Nummer (oder Byte-Offset) und Kontext; ein Klick öffnet
+    die Datei an der Fundstelle. Eine GUID wird in jeder Schreibweise
+    gefunden: mit oder ohne Klammern, `{{…}}`, URL-kodiert `%7B…%7D`, ohne
+    Bindestriche und in der gepackten Form des Windows Installers
+    (`Installer\Products\<gepackt>`), gross/klein egal.
+  - **ETL:** rotierte Tracedateien (`CloudExperienceHostOobe.etl.001` …) werden
+    gelesen. Eine neue eingebaute Schema-Tabelle (`data/etw-schemas.tsv`, rund
+    8200 Events von 48 Providern, mit TDH auf Windows-Runnern erzeugt)
+    dekodiert Manifest-Events mit Feld- und Eventnamen und Wertetabellen.
+  - **`norn-trace etw-dump`** (Windows): schreibt Schemas und Wertetabellen der
+    dort installierten Provider in eine Tabelle; `analyze --etw-schemas DATEI`
+    nutzt sie auf jeder Plattform. `--from <paket>` nimmt alle
+    Manifest-Provider aus den ETL-Dateien eines Pakets dazu.
+  - Neue Regel **HOTPATCH-MSI-C0000099** (Blocker): Hotpatch-Loader-Event 153
+    mit NtStatus 0xC0000099 (bekanntes Problem des Hotpatch KB5132043),
+    zeitlich verknüpft mit MSI 1719/1603 und MDM-MSI-Fehlern; Fix-Text mit dem
+    Microsoft-Workaround `HotPatchTableSize`. Neue Regeln
+    ESP-POLICY-PROVIDERS-TIMEOUT und MSI-EVENTLOG-ERROR; Ursachen stehen vor
+    ihren Folgen.
 - **Neu in 0.5.2: Herkunft jeder Meldung.** Jeder Befund zeigt neben dem
   Titel als kleines Badge, woher er stammt: die Datei im Paket
   (`IntuneManagementExtension.log`, `AgentExecutor.log`, ein MSI-Log), bei
@@ -105,6 +129,8 @@ norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id
                   [--from 2026-12-01] [--to "2026-12-02 18:00"] [--grep TEXT]
                   [--sort time|level|provider|event_id|channel|file] [--desc] [--limit N] [--json]
                                              # alle evtx-Einträge, gefiltert/sortiert
+norn-trace search <zip|dir|file> <term> [--no-mask] [--json] [--etw-schemas FILE]
+norn-trace etw-dump [FILE] [--from PACKAGE] [--provider GUID|NAME] [--no-messages]
 norn-trace gen-sample [--size-mb 600] [--out FILE]   # synthetisches Testpaket (keine echten Daten)
 norn-trace codes <0x87D1041C | -2016345060 | 1603>
 norn-trace rules [--rules DIR]               # self-test built-in (and extra) rules

@@ -2,13 +2,14 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. This page lists the rule texts as they ship.
 
-55 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+59 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
 ```yaml
 - id: MY-RULE                 # unique; a rule in --rules DIR with the same id replaces the built-in one
   severity: blocker           # blocker | warning | context | noise
+  rank: 0                     # optional: higher = listed first within the severity
   reason: "..."              # required for context and noise: why it is not a problem
   title: "..."
   match:
@@ -113,11 +114,22 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Fix: Check the user's Intune license in Entra ID and assign one if missing.
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants>
 
+### ESP-POLICY-PROVIDERS-TIMEOUT — blocker
+
+**ESP device preparation: policy providers did not report in time**
+
+- Match: `(?i)(PolicyProvidersInstallation_TimedOut|Timed out waiting for all policy providers)`
+- Cause: During ESP device preparation Windows waits until every policy provider (typically the Intune Management Extension/Sidecar, which installs itself as an MSI) has reported its list of policies. One of them did not report within the time limit (errorCode 2147943860 = 0x800705B4, timeout). This is not an installer timeout: usually the IME could not be installed or started. If the finding title names an earlier root cause (e.g. HOTPATCH-MSI-C0000099 or MSI-EVENTLOG-ERROR), that one came first.
+- Fix: Fix the earlier MSI/IME failure first (see the named root cause; Application log MsiInstaller events, IntuneManagementExtension.log), then reset/retry the device. Check that the IME can be installed (no MSI blocker, network to the Intune endpoints).
+- Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/understand-troubleshoot-esp>
+- Ref: <https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension>
+
 ### ESP-TIMEOUT — blocker
 
 **Enrollment Status Page: timeout**
 
 - Match: `(?i)((enrollment status page|\bESP\b)[^\n]{0,80}(timed? ?out|time-?out (reached|expired|occurred)|exceeded)|EspTimeout)`
+- Not: `(?i)(ESPTimeOutValue|Retrieving the ESP Timeout|ESP Timeout (value|successfully))`
 - Cause: The ESP reached its time limit before all tracked apps/policies had finished.
 - Fix: In the timeline, find the app or policy that ran last; check the ESP timeout and the list of blocking apps.
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors>
@@ -127,6 +139,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Autopilot (ETL): error in the ModernDeployment flow**
 
 - Match: `(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}`
+- Not: `(?i)0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp`
 - Source: `^etl:`
 - Cause: The Autopilot/ModernDeployment provider reports an error (e.g. profile download, ZTD registration, self-deploying/TPM attestation).
 - Fix: Look up the code; check Autopilot profile assignment and hardware hash in Intune, TPM state and network reachability (ztd.dds.microsoft.com, login.microsoftonline.com).
@@ -145,6 +158,16 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors>
 
+### HOTPATCH-MSI-C0000099 — blocker
+
+**Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)**
+
+- Detector: `hotpatch_msi_c0000099`
+- Cause: The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error.
+- Fix: Microsoft workaround for KB5132043: set HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix.
+- Ref: <https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update>
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates>
+
 ### INSTALL-NOT-DETECTED — blocker
 
 **App not detected after installation (0x87D1041C)**
@@ -159,10 +182,22 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Installer exceeded the time limit**
 
 - Match: `(?i)(install(er|ation)?[^\n]{0,60}(timed out|time-?out (reached|expired|occurred))|process (has )?timed out)`
-- Not: `(?i)timeout milliseconds`
+- Not: `(?i)(timeout milliseconds|PolicyProvidersInstallation_TimedOut|waiting for all policy providers)`
 - Cause: The installer ran longer than the allowed installation time (default 60 minutes) and was terminated.
 - Fix: Check whether the installer is waiting for input (missing silent parameters, dialog in SYSTEM context); adjust the app's 'Installation time required (mins)'.
 - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32>
+
+### MSI-EVENTLOG-ERROR — blocker
+
+**Windows Installer reports a failed installation (Application log)**
+
+- Match: `(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)`
+- Not: `(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);`
+- Source: `^evtx:application`
+- Cause: MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message.
+- Fix: Look up the code in the explanation; read the verbose MSI log of the product (MDM: %windir%\system32\config\systemprofile\AppData\Local\mdm\<ProductCode>.log, IME: %ProgramData%\Microsoft\IntuneManagementExtension\Logs). Error 1719 right after a Hotpatch-Loader error points to HOTPATCH-MSI-C0000099.
+- Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
 ### MSI-RETURN-VALUE-3 — blocker
 
@@ -453,7 +488,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **ETL: events lost during recording**
 
 - Severity reason: Lost ETW events leave gaps in the timeline but are not a device error themselves.
-- Match: `beim Aufzeichnen verloren: [1-9]`
+- Match: `lost during recording: [1-9]`
 - Source: `^etl:`
 - Cause: The ETW session could not write all events to its buffers (buffers full, file size limit reached).
 - Fix: Read sequences with caution; missing steps may have been lost.
@@ -529,6 +564,16 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: Windows Update Agent error; see the code explanation for its meaning.
 - Fix: Look up the code; if it recurs, check the Windows Update logs (Get-WindowsUpdateLog).
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+
+### NOISE-AUTOPILOT-JSON — noise
+
+**Autopilot (ETL): optional JSON value missing (WIL trace)**
+
+- Severity reason: The Autopilot service logs every optional JSON value it does not find as a WIL failure (0x8007000D ERROR_INVALID_DATA from jsonhelpers.cpp/jsonreader.cpp); hundreds of these lines appear on healthy devices.
+- Match: `(?i)0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp`
+- Source: `^etl:`
+- Cause: Internal WIL trace of the Autopilot JSON helpers.
+- Fix: No action needed.
 
 ### NOISE-COMGMT — noise
 

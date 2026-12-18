@@ -3,7 +3,8 @@
 # tools/merge_etw_maps.py. Facts only: provider GUIDs/names, event ids, field names, map
 # names, values and value names.
 B	Windows Server 2025 Datacenter 26100.34034
-B	Windows Server 2022 Datacenter 20348.5870
+B	Windows Server 2022 Datacenter 20348.6019
+P	00b7e1df-b469-4c69-9c41-53a6576e3dad	Microsoft-Windows-Security-IdentityStore
 P	05f02597-fe85-4e67-8542-69567ab8fd4f	Microsoft-Windows-LiveId
 M	05f02597-fe85-4e67-8542-69567ab8fd4f	SOAPRequestType	V	0=Auth	1=Service	2=DeviceAuth	3=DeleteDevice	4=UpdateDevice	5=AddCredential	6=AssociateDevice	7=DisassociateDevice	8=ResolveDevice	9=PublishDevice	10=UpdateDeviceReaders	11=ResolveUser	12=OTC	13=EnumDevices	14=UpdateDeviceProperties	15=GetUserKeyData	16=Count
 F	05f02597-fe85-4e67-8542-69567ab8fd4f	1014	0	1	RequestType	SOAPRequestType
@@ -148,8 +149,14 @@ F	43833e12-078d-4d7d-8aaf-ae8c8520f18c	10004	0	2	DehPhase	DehPhaseEnumMap
 F	43833e12-078d-4d7d-8aaf-ae8c8520f18c	10006	0	1	DehPhase	DehPhaseEnumMap
 F	43833e12-078d-4d7d-8aaf-ae8c8520f18c	10007	0	4	DehPhase	DehPhaseEnumMap
 P	4de9bc9c-b27a-43c9-8994-0915f1a5e24f	Microsoft-Windows-AAD
+P	4fcc72a9-d7ca-5dd2-8d34-6f41a0cdb7e0	Microsoft-Windows-LAPS
 P	54164045-7c50-4905-963f-e5bc1eef0cca	Microsoft-Windows-CertificateServicesClient-CertEnroll
+P	55b24b1d-dd9c-44c0-ba77-4f749f1b6976	Microsoft-Windows-Minstore
+P	56f519ab-9df6-4345-8491-a4ba21ac825b	Microsoft-Windows-UserDataAccess-UnifiedStore
+M	56f519ab-9df6-4345-8491-a4ba21ac825b	UPGRADE_TASK	V	1=UpgradeStoreFilters	2=UpgradeAppStoreMask	3=UpgradeApptRemoteId	5=UpgradeMoveAggregateContactsToDefaultStore	6=UpgradeMoveUseAppSummaryToCalendar	7=UpgradeMoveAppAccessModeToCalendar	8=UpgradeRoomAlbums	9=UpgradeCalendarColors	11=UpgradeStoreContactCloak	12=UpgradeStoreChangeTracking	13=UpgradeSmsStoreToCloaked	14=UpgradeStoresWithGroupings	15=UpgradeAppStoreNames	16=UpgradeProductIdToPackageName	17=UpgradeAppEmailCalendarDeleteChangeTracking	18=UpgradeAppointmentRecurringData	19=UpgradeAppointmentRecurringData	20=UpgradeRemoveAggregatesWithNoComponents	21=UpgradeDeviceStoreRequiredTypes	22=UpgradeStoreDataProtection	23=UpgradeAppointmentRecurringData	24=UpgradeMeetingTimezones	25=UpgradeMediaStorageGuid	26=UpgradeDeviceStoreEnsureNotSuppressed	100=UpgradeIrmTemplateDescriptions	102=CleanupChangeTrackingData	103=UpgradeCalendarWriteAccess	104=UpgradeLastStoreId	105=UpgradeContactDatesToUtcMidnight	106=UpgradeCleanupAggregateContactMismatch	200=UpgradeRemoveUdmAutoResolverSyncPartner	201=UpgradeAddCompletedTaskFlag	202=UpgradeContactMiddleName	203=UpgradeDefectExternalContactChangeTracking	300=UpgradeDeleteExternalStore	301=UpgradeSyncCalendarsToLimited
+F	56f519ab-9df6-4345-8491-a4ba21ac825b	3112	0	0	TaskType	UPGRADE_TASK
 P	73370bd6-85e5-430b-b60a-fea1285808a7	Microsoft-Windows-CertificateServicesClient
+P	741bb90c-a7a3-49d6-bd82-1e6b858403f7	Microsoft-Windows-CloudStore
 P	75ebc33e-c8ae-4f93-9ca1-683a53e20cb6	Microsoft-Windows-Windeploy
 P	7d5387b0-cbe0-11da-a94d-0800200c9a66	Microsoft-Windows-TPM-WMI
 M	7d5387b0-cbe0-11da-a94d-0800200c9a66	ProvisionAuthLevelMap	V	0=Legacy	1=ResetLockPlusUser	2=Balanced	3=FullOwnerAuth	4=Full	5=LevelCount	8=NullBitValue	10=Null	12=Lockout	4294967295=Invalid
@@ -223,8 +230,143 @@ F	906b8a99-63ce-58d7-86ab-10989bbd5567	8002	0	4	ContainerStatus	ContainerStatus
 F	906b8a99-63ce-58d7-86ab-10989bbd5567	8067	0	1	CertificateType	CertificateType
 F	906b8a99-63ce-58d7-86ab-10989bbd5567	8226	0	0	KeyProvider	KeyProvider
 F	906b8a99-63ce-58d7-86ab-10989bbd5567	8226	0	1	KeyType	KeyType
+P	91c2aa54-42e8-4e10-85aa-ad1425437bdf	Microsoft-ServiceFabric-BackupRestore
 P	9249d0d0-f034-402f-a29b-92fa8853d9f3	Microsoft-Windows-Security-ExchangeActiveSyncProvisioning
 P	945a8954-c147-4acd-923f-40c45405a658	Microsoft-Windows-WindowsUpdateClient
+P	9580d7dd-0379-4658-9870-d5be7d52d6de	Microsoft-Windows-WLAN-AutoConfig
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	AuthMgrStateMap	V	1=DISABLED	2=FAKE_AUTH	3=ENABLED	4=DEACTIVATE	5=FORCE_AUTHENTICATED	6=START_AUTH	7=AUTHENTICATING	8=AUTHENTICATIONSUCCESS	9=AUTHENTICATED	10=AUTH_FAILED
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	AuthUpcallTypeMap	V	0=PORT_UP	1=PORT_DOWN	2=PACKET	3=DISCONNECT	4=IHV	5=TKIPMIC_FAILURE	6=PMKID_CANDIDATE_LIST	7=PHY_STATE_CHANGE	8=LINK_QUALITY	9=CONNECT_COMPLETION	10=4_WAY_START	11=4_WAY_COMPLETION	12=PSK_MISMATCH	13=PHY_FREQUENCY_ADOPTED	14=EXTAP_PORT_UP	15=EXTAP_PORT_DOWN	16=EXTAP_CAN_SUSTAIN	17=EXTAP_ASSOC_FAIL	18=WFD_INCOMING_GO_NEGOTIATION_REQUEST	19=WFD_INCOMING_INVITATION_REQUEST	20=WFD_GO_NEGOTIATION_COMPLETION	21=WFD_INVITATION_COMPLETION	22=MINIPORT_RESET_FAILURE	23=SYSTEM_RESUME	24=WFD_OPERATING_CHANNEL_CHANGED	25=WFD_PROVISION_DISCOVERY_COMPLETION	26=WFD_INCOMING_PROVISION_DISCOVERY_REQUEST	27=NLO_DISCOVERY	28=NIC_QUIET	29=NIC_ACTIVE	30=NIC_RESUME	31=MANUFACTURING_CALLBACK	32=LINK_STATE	33=ANQP_QUERY_COMPLETE	34=WFD_VISIBLE_DEVICE_LIST_UPDATED	35=WFD_OPERATING_CHANNEL_ATTRIBUTES_UPDATED	36=WFD_PROVISION_DISCOVERY_DEFERRED	37=ASSOCIATION_COMPLETED	38=LINK_DEGRADED	39=LINK_IMPROVED	40=DEVICE_SERVICE	41=FTM_RESPONSE	42=TRANSITION_DISABLE_RECEIVED	43=SAE_MISMATCH	44=SECONDARY_STA_CONNECTIVITY	45=CONNECTIVITY_IN_MODERN_STANDBY
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	BSSTypeMap	V	1=infrastructure	2=independent	3=any
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	ConnectionResetReasonMap	V	0=GP-only is enforced on the current connection	1=The auto connection flag is cleared for the current connection	2=The connection setting of the current profile has changed
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	ConnectivityBlockReasonMap	V	0=None	1=Connectivity Disabled in Modern Standby
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	CostSourceMap	V	1=Group Policy	2=User	3=Public	4=Operator
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	CostValueMap	B	0x1=Unrestricted	0x2=Fixed	0x4=Variable	0x10000=Over Data Limit	0x20000=Congested	0x40000=Roaming
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	DiagnosticStatsDifferenceTriggerMap	V	1=AuthenticationAborted	2=AssociationFailure	3=AuthenticationFailure	4=NCSICapabilityChange
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	DisconnectTemporaryReasonMap	V	0=The active console session who initiated the connection becomes non active console session.	1=The user who initiated the connection logged off
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	DisconnectTriggerMap	V	0=No disconnect trigger	1=ACM Disconnect API called	2=Not Allowed by Updated Token	3=Temporary Disconnect Requested	4=Auto Connect Not Allowed by Token	5=Manual Connect Not Allowed by Token	6=Auto Profile Not Allowed by Token	7=Manual Profile Not Allowed by Token	8=Reset Recovery Requested	9=Manual Connect Initiated On Paired Interface	10=WFD Client was Disconnected	11=Paired Interface is already active
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	Dot11AuthAlgorithmMap	V	1=Open	2=Shared Key	3=WPA	4=WPA PSK	5=WPA None	6=RSNA	7=RSNA PSK	8=WPA3 ENT 192	9=WPA3 SAE	10=OWE	11=WPA3 ENT
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	Dot11CipherAlgorithmMap	V	0=NONE	1=WEP40	2=TKIP	4=CCMP	5=WEP104	8=GCMP	9=GCMP-256	10=CCMP-256	256=USE_GROUP	257=WEP
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	Dot11DirectionMap	V	1=Inbound	2=Outbound	3=Both
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	Dot11OpModeMap	V	0=Unknown	1=Station	2=AP	4=Extensible Station	16=Device	32=Group Owner	64=Client	2147483648=Network Monitor
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	ExpeditedScanTriggerMap	V	1=Bss Type Changed	2=Radio State Changed	3=Profile Changed	4=OpMode Changed	5=Hotspot2 registration enabled
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	HealthCheckResultMap	V	0=is updated	1=will be updated after health check	2=not updated because the connection is not healthy
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	IntfSecStateMap	V	1=INITIALIZED	2=PROCESSING_PREASSOCIATE	3=PREASSOCIATE_DONE	4=STOPPING_SECURITY	5=PROCESSING_POSTASSOCIATE	6=PROCESSING_STOP_POSTASSOCIATE	7=WAIT_FOR_UI_RESPONSE	8=FAILURE
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	KeyExchangeStateMap	V	0=INACTIVE	1=UNDERWAY	2=SUCCESS	3=FAILURE
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	KeyExtStateMap	V	1=ENABLED	2=STOP_AUTH	3=START_AUTH	4=AUTHENTICATING	5=AUTHENTICATED	6=AUTH_FAILED
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	KeyMgrAuthStateMap	V	1=INACTIVE	2=PHS1	3=PHS2	4=SUCCESS	5=GHS	6=FAILURE
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	LimitedRecoveryEventMap	V	1=Considered	2=Disabled In Registry	3=Disabled Non-WDI Driver	4=Throttled Frequent Retries	5=Requested	6=Completed	7=Generic Failure	8=Skipped Disallowed State
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	LimitedRecoveryTypeMap	V	1=None	2=Roam	3=Reset Recovery	4=Disable Enable	5=Disconnect	6=Temporary Disconnect	7=Gateway Unreachability Roam
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	MSMFSMEventMap	V	0=Cmd_Connect	1=Cmd_Disconnect	2=Upcall_Association_Success	3=Upcall_Association_Failure	4=Upcall_Port_Up	5=IHV_Port_Up	6=Upcall_Port_Down	7=IHV_Port_Down	8=Upcall_Disconnect	9=IHV_Disconnect	10=Pre_Security_Success	11=IHV_Pre_Security_Success	12=Pre_Security_Failure	13=IHV_Pre_Security_Failure	14=Post_Security_Success	15=IHV_Post_Security_Success	16=Post_Security_Failure	17=IHV_Post_Security_Failure	18=Timeout	19=Force_Disconnect	20=Reset_Success	21=Reset_Failure
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	MSMFSMStateMap	V	0=Disconnected	1=Configuring	2=Associating	3=Wait_For_Portup	4=Authenticating	5=Roaming	6=Connected	7=Wait_For_Disconnected	8=Ihv_Configuring	9=Reset	11=AP_Reset_For_Connect	12=AP_Configuring	13=AP_Started	14=AP_Stopping	15=AP_Reset_For_Disconnect	20=AP_Disconnected
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	PortSecStateMap	V	1=INACTIVE	2=ACTIVE	3=START_AUTH	4=WAIT_FOR_AUTH_SUCCESS	5=REVIVE_CACHE	6=KEY_ACTIVATE	7=WAIT_FOR_KEY_SUCCESS	8=SUCCESS	9=FAILURE	10=KEY_DEACTIVATE	11=DEACTIVATE	12=FORCE_AUTHENTICATED	13=WAIT_FOR_KEY_START	14=ROAM_AUTHENTICATE
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	PowerSettingMap	V	0=no_saving	1=low_saving	2=medium_saving	3=maximum_saving	4=invalid
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	PreAuthMgrStateMap	V	1=DISABLED	2=INITIALIZE_PROFILE	3=ENABLED	4=ACTIVATED	5=PREAUTH_STARTED	6=PREAUTH_IN_PROGRESS	7=PROCESS_ONEX_RESULT	8=PROCESS_TIMEOUT
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	ProfileStateUpdateTypeMap	V	1=UnBlocked	2=Conservatively UnBlocked	3=Failed	4=UnFailed	5=Marked Temp Manual	6=Conservatively UnBlocked	7=Deleted	8=CS NLO Delayed due to Excessive Roam	9=CS NLO Delayed due to Excessive Connect
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	RadioStateMap	V	0=unknown	1=on	2=off
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	UIRequestTypeMap	V	0=autoconfig	1=msm	2=security	3=ihv	4=verifynet	5=cancelled	6=invalid
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	UIResponseTypeMap	V	0=key	1=passphrase	2=psk	3=onex	4=any	5=invalid
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	WLANConnectionModeMap	V	0=profile	1=temporary profile	2=discovery (secure)	3=discovery (unsecure)	4=auto	5=invalid
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	WLANDiagnosticConnectionModeMap	V	0=profile	1=temporary profile	2=discovery-secure	3=discovery-unsecure	4=auto	5=wcn	16=auto-resume	17=auto-resume (instantconnect)	18=nlo-aoac-screenoff	19=auto-nlo	32=roam	33=roam-resume	34=roam-aoac-screenoff	255=invalid
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	WLANInterfaceStateMap	V	0=not ready	1=connected	2=ad hoc network formed	3=disconnecting	4=disconnected	5=associating	6=discovering	7=authenticating
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	WlanRpcCallTypeMap	V	1=InternalScan	2=Scan	3=Connect	4=Disconnect	5=SetProfile	6=DeleteProfile	7=RenameProfile	8=SetProfileList	9=SetFilterList	10=WcmSetProfile	11=WcmDisconnect
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_BoolValues	V	0=No	1=Yes
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_EnabledValues	V	0=Disabled	1=Enabled
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_WlansvcPostlogon.Reason	V	0=Success.	1=Failed to establish a network connection within the allotted time.	2=Failed to establish a network connection.	3=Failed to contact a domain controller within the allotted time.	4=Failed to contact a domain controller and obtain a TCP/IP address within the allotted time.
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_WlansvcPostlogon.Result	V	0=Success	1=Failure	2=The operational criteria were not met.	3=The operational criteria were met.
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_WlansvcPostlogonSkip.Reason	V	1=The machine was not joined to a domain.	2=There are no post-logon networks within visible range.	3=The post-logon profile is marked for manual connection only.	4=The post-logon profile does not use user credentials for authentication.	5=The configured EAP Method does not support  single sign on operations.	6=The configured EAP method has identified the profile as incapable of post-logon.
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_WlansvcPrelogon.Result	V	0=Success	1=Failure	2=The operational criteria were not met.	3=The operational criteria were met.
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	tid_WlansvcPrelogonSkipSp1.Reason	V	1=The machine was not joined to a domain.	2=There are no pre-logon networks within visible range.	3=The configured EAP Method does not support  single sign on operations.	4=The configured EAP method has identified the profile as incapable of pre-logon.	5=An unspecified EAP error has occurred.	6=Smart card Reader not present	7=No Smard card present
+M	9580d7dd-0379-4658-9870-d5be7d52d6de	ut:OpcodeMap	V	180=Start State	181=End State	182=Closed State	183=Open State	184=Connect State	185=Listen State	186=Association State	187=Authentication State	188=Established State
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	8001	0	9	OnexEnabled	tid_BoolValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	8011	0	4	BSSType	BSSTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	11000	0	7	OnexEnabled	tid_BoolValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	11003	0	9	FIPSMode	tid_EnabledValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	11003	0	10	OnexEnabled	tid_BoolValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	11010	0	9	FIPSMode	tid_EnabledValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	11010	0	10	OnexEnabled	tid_BoolValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13001	0	0	Result	tid_WlansvcPrelogon.Result
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13001	0	1	Reason	tid_WlansvcPrelogonSkipSp1.Reason
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13002	0	0	Result	tid_WlansvcPrelogon.Result
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13011	0	0	Result	tid_WlansvcPostlogon.Result
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13011	0	1	Reason	tid_WlansvcPostlogonSkip.Reason
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13012	0	0	Result	tid_WlansvcPostlogon.Result
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13013	0	0	Result	tid_WlansvcPostlogon.Result
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13013	0	1	Reason	tid_WlansvcPostlogon.Reason
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13014	0	0	Result	tid_WlansvcPostlogon.Result
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13100	0	0	CostSource	CostSourceMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13100	0	1	CostValue	CostValueMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13101	0	0	CostValue	CostValueMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	13102	0	0	CostSource	CostSourceMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14004	0	2	BSSType	BSSTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14005	0	3	RadioState	RadioStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14008	0	2	PowerSetting	PowerSettingMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14011	0	3	SoftwareState	RadioStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14011	0	4	HardwareState	RadioStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14014	0	2	ConnectionResetReason	ConnectionResetReasonMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14015	0	2	OpMode	Dot11OpModeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14016	0	2	ConnectionMode	WLANConnectionModeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14025	0	2	State	WLANInterfaceStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14027	0	3	HealthCheckResult	HealthCheckResultMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14030	0	2	OpMode	Dot11OpModeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14036	0	0	Setting	PowerSettingMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14037	0	3	Reason	DisconnectTemporaryReasonMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14061	0	1	Update	ProfileStateUpdateTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14062	0	0	WlanRpcCallType	WlanRpcCallTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14071	0	1	ExpeditedScanTrigger	ExpeditedScanTriggerMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14072	0	1	DisconnectTrigger	DisconnectTriggerMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14073	0	0	RecoveryType	LimitedRecoveryTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14073	0	1	EventType	LimitedRecoveryEventMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	14076	0	3	ConnectivityBlockReason	ConnectivityBlockReasonMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20006	0	2	CurrState	MSMFSMStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20006	0	3	EventId	MSMFSMEventMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20007	0	2	CurrState	MSMFSMStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20007	0	3	NewState	MSMFSMStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20014	0	2	PacketType	AuthUpcallTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20025	0	2	AuthAlgoId	Dot11AuthAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	20025	0	3	CipherAlgoId	Dot11CipherAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21002	0	2	OldState	IntfSecStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21002	0	3	NewState	IntfSecStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21004	0	2	AuthAlgoId	Dot11AuthAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21004	0	3	CipherAlgoId	Dot11CipherAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21006	0	2	ResponseType	UIResponseTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21010	0	6	OldState	AuthMgrStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21010	0	7	NewState	AuthMgrStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21012	0	1	OldState	KeyExtStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21012	0	2	NewState	KeyExtStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21015	0	6	OldState	KeyExchangeStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21015	0	7	NewState	KeyExchangeStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21019	0	6	OldState	KeyMgrAuthStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21019	0	7	NewState	KeyMgrAuthStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21022	0	1	CipherAlgoId	Dot11CipherAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21022	0	2	Direction	Dot11DirectionMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21023	0	1	CipherAlgoId	Dot11CipherAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21023	0	2	Direction	Dot11DirectionMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21027	0	2	RequestType	UIRequestTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21033	0	2	RequestType	UIRequestTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21033	0	3	ResponseType	UIResponseTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21034	0	3	BSSType	BSSTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21042	0	3	OldState	PreAuthMgrStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21042	0	4	NewState	PreAuthMgrStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21057	0	6	OldState	PortSecStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21057	0	7	NewState	PortSecStateMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21064	0	0	BSSType	BSSTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21064	0	1	AuthAlgoId	Dot11AuthAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21064	0	2	CipherAlgoId	Dot11CipherAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	21064	0	3	OnexEnabled	tid_BoolValues
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	40001	0	2	ConnectionMode	WLANDiagnosticConnectionModeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	40001	0	4	BSSType	BSSTypeMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	40001	0	5	AuthAlgo	Dot11AuthAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	40001	0	6	CipherAlgo	Dot11CipherAlgorithmMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	40003	0	1	DiagnosticStatsDifferenceTrigger	DiagnosticStatsDifferenceTriggerMap
+F	9580d7dd-0379-4658-9870-d5be7d52d6de	60003	0	0	NextState	ut:OpcodeMap
+P	9c2a37f3-e5fd-5cae-bcd1-43dafeee1ff0	Microsoft-Windows-Store
+P	a0af438f-4431-41cb-a675-a265050ee947	Microsoft-Windows-Kernel-LicensingSqm
+P	a6ad76e3-867a-4635-91b3-4904ba6374d7	Microsoft-Windows-Kernel-StoreMgr
+M	a6ad76e3-867a-4635-91b3-4904ba6374d7	CacheTerminationMsgMap	V	0=A ReadyBoost cache was deleted due to repeated data corruption instances on the associated device that have been detected and handled. While ReadyBoost will always detect and handle these errors, repeated corruption instances may mean that the ReadyBoost device has worn out which reduces its performance. You should consider replacing the ReadyBoost device.	1=A ReadyBoost cache was deleted due to repeated I/O failures on the associated device. This typically happens when the device (e.g. an SD card) is removed, but it may also indicate faulty hardware.
+M	a6ad76e3-867a-4635-91b3-4904ba6374d7	StoreMgrCorruptPageMsgMap	V	0=A memory corruption was detected and handled. Memory diagnostics should be run on this machine and, if necessary, memory chips should be replaced.	1=A data corruption was detected and handled in a ReadyBoost cache. This corruption was most likely caused by faulty hardware. While ReadyBoost will always detect and handle these errors, seeing a lot of these may mean that the ReadyBoost device has worn out which reduces its performance. You should consider replacing the ReadyBoost cache device.
+F	a6ad76e3-867a-4635-91b3-4904ba6374d7	6	1	4	FileBacked	StoreMgrCorruptPageMsgMap
+F	a6ad76e3-867a-4635-91b3-4904ba6374d7	18	1	0	Reason	CacheTerminationMsgMap
+P	b6cc0d55-9ecc-49a8-b929-2b9022426f2a	Microsoft-Client-Licensing-Platform
 P	bab3ad92-fb96-5902-450b-b8421bdec7bd	Microsoft-Windows-ModernDeployment-Diagnostics-Provider
 M	bab3ad92-fb96-5902-450b-b8421bdec7bd	DeploymentSessionConnectionChange	V	0=DeploymentSessionConnectionChange NoChange	1=DeploymentSessionConnectionChange HostConnectionLost	2=DeploymentSessionConnectionChange HostConnectionRestored	3=DeploymentSessionConnectionChange AgentConnectionLost	4=DeploymentSessionConnectionChange AgentConnectionRestored	5=DeploymentSessionConnectionChange InternetConnectionLost	6=DeploymentSessionConnectionChange InternetConnectionRestored
 M	bab3ad92-fb96-5902-450b-b8421bdec7bd	EnrollmentDisposition	V	0=Completed	1=Initial	2=AADConfigure	3=AADEnroll	4=DeviceDiscovery	5=AADTicket	6=MDMEnrolling	7=Completed
@@ -246,6 +388,24 @@ P	bc0669e1-a10d-4a78-834e-1ca3c806c93b	Microsoft-Windows-CertificateServicesClie
 P	bea18b89-126f-4155-9ee4-d36038b02680	Microsoft-Windows-CertificateServicesClient-Lifecycle-User
 P	cffb980e-327c-5b87-19c6-62c4c3be2290	Microsoft-Windows-Time-Service-PTP-Provider
 P	dbe9b383-7cf3-4331-91cc-a3cb16a3b538	Microsoft-Windows-Winlogon
+P	dc327e90-7748-58ed-f39c-8a8987cfac58	Microsoft-Windows-CloudRestoreLauncher
+M	dc327e90-7748-58ed-f39c-8a8987cfac58	map_MatchProcessorOrigin	V	0=Processing Tile Add	1=Processing Tile Changed	2=Processing packaged product install	3=Processing unpackaged product install	4=Processing unpackaged product changed	5=Removing app for tile
+M	dc327e90-7748-58ed-f39c-8a8987cfac58	map_OperationType	V	0=unknown	1=backup	2=restore
+M	dc327e90-7748-58ed-f39c-8a8987cfac58	map_RestorableTileRemoveKind	V	0=NotRemoved	1=RemovedByUser	2=RemovedByReplacement	3=RemovedBySystem
+M	dc327e90-7748-58ed-f39c-8a8987cfac58	map_TileMatchedHeuristic	V	0=None	1=AppAssociation	2=ExactSuite	3=ExactSuiteAndName	4=ExactTileId	5=VariableConfidence	6=ExactShortcutAndName
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	9	0	0	OperationMode	map_OperationType
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	10	0	0	OperationMode	map_OperationType
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	11	0	0	OperationMode	map_OperationType
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	35	0	0	Origin	map_MatchProcessorOrigin
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	35	0	4	RemoveKind	map_RestorableTileRemoveKind
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	35	0	5	Heuristic	map_TileMatchedHeuristic
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	81	0	0	OperationMode	map_OperationType
+F	dc327e90-7748-58ed-f39c-8a8987cfac58	82	0	0	OperationMode	map_OperationType
+P	e8ed09dc-100c-45e2-9fc8-b53399ec1f70	Microsoft-Windows-Crypto-NCrypt
+M	e8ed09dc-100c-45e2-9fc8-b53399ec1f70	NCryptOperationType	V	1=CREATE KEY	2=OPEN KEY	3=DELETE KEY	4=ENCRYPT	5=DECRYPT	6=SIGN HASH	7=VERIFY SIGNATURE	8=SECRET AGREEMENT	9=DERIVE KEY	10=KEY DERIVATION	11=KEY FINALIZE	12=EXPORT KEY	13=IMPORT KEY
+M	e8ed09dc-100c-45e2-9fc8-b53399ec1f70	RecipientType	V	1=KEY TRANSPORT	2=KEY AGREEMENT	3=SYMMETRIC KEY ENCRYPTION	4=PASSWORD ENCRYPTION	5=OTHER
+F	e8ed09dc-100c-45e2-9fc8-b53399ec1f70	1	0	0	OperationType	NCryptOperationType
+F	e8ed09dc-100c-45e2-9fc8-b53399ec1f70	6	0	1	RecipientType	RecipientType
 P	e8f9af91-afbe-5a03-dfec-5d591686326c	Microsoft-Windows-DeviceUpdateAgent
 P	ed8b9bd3-f66e-4ff2-b86b-75c7925f72a9	Microsoft-Windows-Provisioning-Diagnostics-Provider
 M	ed8b9bd3-f66e-4ff2-b86b-75c7925f72a9	EnrollmentDisposition	V	0=Completed	1=Initial	2=AADConfigure	3=AADEnroll	4=DeviceDiscovery	5=AADTicket	6=MDMEnrolling	7=Completed
@@ -277,3 +437,5 @@ F	ef1cc15b-46c1-414e-bb95-e76b077bd51e	211	0	3	Message	ErrorMessageDisplay
 F	ef1cc15b-46c1-414e-bb95-e76b077bd51e	212	0	0	SystemEvent	NotifiableSystemEvent
 P	f0db7ef8-b6f3-4005-9937-feb77b9e1b43	Microsoft-Windows-CertificateServicesClient-AutoEnrollment
 P	f1201b5a-e170-42b6-8d20-b57ac57e6416	Microsoft-Windows-DeviceManagement-Pushrouter
+P	f5528ada-be5f-4f14-8aef-a95de7281161	Microsoft-Windows-Kernel-Licensing-StartServiceTrigger
+P	ff79a477-c45f-4a52-8ae0-2b324346d4e4	Windows-ApplicationModel-Store-SDK

@@ -19,6 +19,7 @@ pub mod render;
 pub mod report;
 pub mod rules;
 pub mod sample;
+pub mod search;
 pub mod text;
 pub mod timeline;
 pub mod update;

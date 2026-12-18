@@ -473,13 +473,23 @@ pub fn classify(name: &str) -> Option<FileKind> {
     if base.ends_with(".reg") {
         return Some(FileKind::Reg);
     }
-    if base.ends_with(".etl") {
+    if base.ends_with(".etl") || is_rotated_etl(base) {
         return Some(FileKind::Etl);
     }
     if base.ends_with(".log") || base.ends_with(".txt") || base.ends_with(".lo_") {
         return Some(FileKind::Log);
     }
     None
+}
+
+/// Rotated ETL file of a circular/sequential session ("CloudExperienceHostOobe.etl.003").
+fn is_rotated_etl(base: &str) -> bool {
+    match base.rsplit_once(".etl.") {
+        Some((stem, n)) => {
+            !stem.is_empty() && (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
 }
 
 fn is_zip(name: &str) -> bool {
@@ -917,6 +927,16 @@ mod tests {
             w.finish().unwrap();
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn rotated_etl_names() {
+        assert_eq!(classify("a.cab/Oobe.etl.001"), Some(FileKind::Etl));
+        assert_eq!(classify("a/Trace.ETL.0042"), Some(FileKind::Etl));
+        assert_eq!(classify("a/Trace.etl"), Some(FileKind::Etl));
+        assert_eq!(classify("a/Trace.etl.bak"), None);
+        assert_eq!(classify("a/Trace.etl.12345"), None);
+        assert_eq!(classify("a/.etl.001"), None);
     }
 
     #[test]

@@ -151,7 +151,11 @@ fn etl_source(lower: &str) -> String {
     static R: OnceLock<Regex> = OnceLock::new();
     let tail = R.get_or_init(|| Regex::new(r"[._-](\d|[0-9a-f]{8}-[0-9a-f]{4}-).*$").unwrap());
     let base = lower.rsplit('/').next().unwrap_or(lower);
-    let stem = base.trim_end_matches(".etl");
+    // "name.etl" or a rotated "name.etl.003"
+    let stem = match base.rsplit_once(".etl.") {
+        Some((s, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => s,
+        _ => base.trim_end_matches(".etl"),
+    };
     let cut = tail.replace(stem, "").to_string();
     let guid_like = cut.len() >= 8 && cut.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     if cut.is_empty() || guid_like {
@@ -389,6 +393,10 @@ mod tests {
         assert_eq!(
             n("x/(85) FoldersFiles some_Folder/00000000-1111-2222-3333-444444444444.etl"),
             "etl:some_folder"
+        );
+        assert_eq!(
+            n("a.cab/CloudExperienceHostOobe.etl.003"),
+            "etl:cloudexperiencehostoobe"
         );
     }
 

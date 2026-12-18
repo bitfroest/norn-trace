@@ -153,7 +153,19 @@ pub fn keep(e: &EtwEvent, ev: &Event) -> bool {
         return true;
     }
     let (head, body) = ev.message.split_once(": ").unwrap_or((&ev.message, ""));
-    re_keep_head().is_match(head) || re_bad_hr().is_match(body) || re_keep_text().is_match(body)
+    re_keep_head().is_match(head) || re_bad_hr().is_match(body) || body_reports_failure(body)
+}
+
+/// The text of an event reports a failure. Field names ("Error Code=0x0")
+/// say nothing; only the values and message text count.
+fn body_reports_failure(body: &str) -> bool {
+    re_keep_text().is_match(&re_field_name().replace_all(body, " "))
+}
+
+/// "Name=" at the start of a rendered field ("A=1; Error Code=0").
+fn re_field_name() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?:^|; )[\w .\-\[\]]{1,64}=").unwrap())
 }
 
 /// Decode an ETL file natively (all platforms); tracerpt fallback on Windows.
@@ -358,6 +370,18 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_names_do_not_keep() {
+        assert!(!body_reports_failure(
+            "Error Code=0x00000000; Status Information=1"
+        ));
+        assert!(!body_reports_failure("LastError=0; Fail Count=0"));
+        assert!(body_reports_failure(
+            "Error Code=0; Text=Installation failed"
+        ));
+        assert!(body_reports_failure("The download failed after 3 retries"));
+    }
 
     #[test]
     fn csv_parse() {

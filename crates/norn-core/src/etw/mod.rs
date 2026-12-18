@@ -173,6 +173,10 @@ pub struct SchemaPool {
     resolved: Mutex<MapCache>,
     /// Replaces the built-in table (tests).
     table: Option<Arc<bundled::Table>>,
+    /// Schemas and value maps from a supplied schema table (`--etw-schemas`,
+    /// dumped with `norn-trace etw-dump` on a Windows machine).
+    extra: HashMap<(Guid, u16, u8), tdh::Schema>,
+    extra_maps: Option<Arc<bundled::Table>>,
 }
 
 type MapCache = HashMap<(Guid, String), Option<Arc<tdh::EventMap>>>;
@@ -204,6 +208,28 @@ impl SchemaPool {
         }
         self.map.insert(k, s);
     }
+    /// Add a schema table (`etw-dump` output: `P`, `S`, `M`, `F` lines).
+    /// Returns the number of schemas and value maps read.
+    pub fn add_schema_table(&mut self, text: &str) -> (usize, usize) {
+        let schemas = tdh::parse_schema_table(text);
+        let n = schemas.len();
+        for (k, s) in schemas {
+            self.extra.entry(k).or_insert(s);
+        }
+        let t = bundled::parse(text);
+        let m = t.maps.len();
+        if m > 0 {
+            if let Ok(c) = self.resolved.get_mut() {
+                c.clear();
+            }
+            self.extra_maps = Some(Arc::new(t));
+        }
+        (n, m)
+    }
+    /// Schema from a supplied schema table.
+    pub fn extra_schema(&self, k: &(Guid, u16, u8)) -> Option<&tdh::Schema> {
+        self.extra.get(k)
+    }
     /// Use `table` instead of the built-in value map table.
     pub fn with_table(mut self, table: bundled::Table) -> SchemaPool {
         self.table = Some(Arc::new(table));
@@ -220,7 +246,13 @@ impl SchemaPool {
             return m;
         }
         let table = self.table.as_deref().unwrap_or_else(|| bundled::table());
-        let m = live_map(e, name).or_else(|| table.map(&e.provider, name));
+        let m = live_map(e, name)
+            .or_else(|| {
+                self.extra_maps
+                    .as_ref()
+                    .and_then(|t| t.map(&e.provider, name))
+            })
+            .or_else(|| table.map(&e.provider, name));
         if let Ok(mut c) = self.resolved.lock() {
             c.insert(key, m.clone());
         }
@@ -338,6 +370,21 @@ impl FileStats {
             "decoded"
         }
     }
+}
+
+/// Providers of the manifest events of an ETL image whose schema is not
+/// embedded in the bundle (candidates for `norn-trace etw-dump --from`).
+pub fn manifest_providers(data: &[u8], pool: &SchemaPool) -> std::collections::BTreeSet<Guid> {
+    let mut out = std::collections::BTreeSet::new();
+    let _ = decode_file(data, Some(pool), |e| {
+        if matches!(
+            e.kind,
+            Kind::ManifestTemplate | Kind::ManifestLive | Kind::ManifestRaw
+        ) {
+            out.insert(e.provider);
+        }
+    });
+    out
 }
 
 /// Decode a whole ETL image. Every event is passed to `sink`.
@@ -540,16 +587,29 @@ fn decode_event<'a>(
         };
         let maps: tdh::MapResolver<'_> = &resolve;
         let mut chosen: Option<(&tdh::Schema, tdh::Decoded)> = None;
-        if let Some(s) = embedded.or(live.as_deref()) {
-            let d = tdh::decode(s, e.user, ptr, Some(maps));
-            let fits = d.complete || embedded.is_some() || !templates.contains_key(&key);
-            if fits {
-                chosen = Some((s, d));
+        if let Some(s) = embedded {
+            chosen = Some((s, tdh::decode(s, e.user, ptr, Some(maps))));
+        } else {
+            // Live > supplied schema table (--etw-schemas) > built-in TDH
+            // schemas > built-in templates. The first one that fits the payload
+            // wins; if none fits, the last candidate (most generic) is shown.
+            let cands = [
+                live.as_deref(),
+                pool.and_then(|p| p.extra_schema(&key)),
+                tdh::dumped().get(&key),
+                templates.get(&key),
+            ];
+            let mut last: Option<(&tdh::Schema, tdh::Decoded)> = None;
+            for s in cands.into_iter().flatten() {
+                let d = tdh::decode(s, e.user, ptr, Some(maps));
+                if d.complete {
+                    chosen = Some((s, d));
+                    break;
+                }
+                last = Some((s, d));
             }
-        }
-        if chosen.is_none() {
-            if let Some(s) = templates.get(&key) {
-                chosen = Some((s, tdh::decode(s, e.user, ptr, Some(maps))));
+            if chosen.is_none() {
+                chosen = last;
             }
         }
         match chosen {

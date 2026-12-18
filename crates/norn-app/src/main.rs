@@ -7,7 +7,7 @@
 
 use norn_core::analyze::{self, Analysis};
 use norn_core::model::Level;
-use norn_core::{codes, eventlog, explore, render, report, update};
+use norn_core::{codes, eventlog, explore, render, report, search, update};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -34,6 +34,8 @@ struct Session {
     evlog: Option<eventlog::EventLogs>,
     ev_key: Option<eventlog::Query>,
     ev_filtered: Vec<usize>,
+    /// Decoded evtx/ETL rows for the search over all files (built on first use).
+    search_index: Option<std::sync::Arc<search::Index>>,
 }
 
 struct AppState {
@@ -130,6 +132,7 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
     s.evlog = None;
     s.ev_key = None;
     s.ev_filtered.clear();
+    s.search_index = None;
     report_json(&s)
 }
 
@@ -185,6 +188,32 @@ fn explorer_search(state: State<'_, AppState>, text: String) -> Vec<usize> {
         .as_ref()
         .map(|v| explore::search(v, &text))
         .unwrap_or_default()
+}
+
+/// Search every file of the package (text, registry, XML, decoded evtx/ETL,
+/// raw strings in binaries).
+#[tauri::command]
+async fn explorer_search_all(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<search::Results, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut s = lock(&state);
+        if s.search_index.is_none() {
+            let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+            s.search_index = Some(std::sync::Arc::new(search::Index::build(a)));
+        }
+        let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+        Ok(search::search(
+            a,
+            s.search_index.as_deref(),
+            &text,
+            s.masked,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -734,6 +763,7 @@ fn main() {
             explorer_open,
             explorer_rows,
             explorer_search,
+            explorer_search_all,
             explorer_detail,
             explorer_locate,
             explorer_pos,
@@ -750,6 +780,7 @@ fn main() {
             let mut s = lock(&state);
             s.view = None;
             s.evlog = None;
+            s.search_index = None;
             s.analysis = None;
         }
     });

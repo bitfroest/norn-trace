@@ -39,6 +39,10 @@ pub struct Options {
     pub mem_limit_mb: u64,
     /// Progress callback (window progress bar).
     pub progress: Option<crate::progress::Progress>,
+    /// ETW schema tables (`norn-trace etw-dump` output of a Windows machine)
+    /// for providers whose schema is neither embedded nor built in. Default:
+    /// the paths in `NORN_TRACE_ETW_SCHEMAS` (separated like PATH).
+    pub etw_schemas: Vec<PathBuf>,
 }
 
 /// Default memory budget (MB), overridable with `NORN_TRACE_MEM_LIMIT_MB`.
@@ -62,6 +66,9 @@ impl Default for Options {
             extract: true,
             mem_limit_mb: default_mem_limit_mb(),
             progress: None,
+            etw_schemas: std::env::var_os("NORN_TRACE_ETW_SCHEMAS")
+                .map(|v| std::env::split_paths(&v).collect())
+                .unwrap_or_default(),
         }
     }
 }
@@ -219,6 +226,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     if opts.etl {
         for f in bundle.files.iter().filter(|f| f.kind == FileKind::Etl) {
             pool.collect(&f.data);
+        }
+        for p in &opts.etw_schemas {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| format!("ETW schema table {}: {e}", p.display()))?;
+            let (n, _) = pool.add_schema_table(&text);
+            if n == 0 {
+                return Err(format!(
+                    "ETW schema table {}: no schemas found (expected `norn-trace etw-dump` output)",
+                    p.display()
+                ));
+            }
         }
     }
     phase("etl-schemas", &mut t);
@@ -420,7 +438,15 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &mut hits,
     );
     phase("detectors", &mut t);
-    hits.sort_by_key(|h| (rules[h.rule].def.severity, std::cmp::Reverse(h.count)));
+    link_followups(&rules, &events, &mut hits);
+    hits.sort_by_key(|h| {
+        let d = &rules[h.rule].def;
+        (
+            d.severity,
+            std::cmp::Reverse(d.rank),
+            std::cmp::Reverse(h.count),
+        )
+    });
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
@@ -904,6 +930,7 @@ fn detectors(
             }
         }
     }
+    hotpatch_msi(events, &mut add);
     let by_pos: HashMap<(&str, usize), usize> = events
         .iter()
         .map(|e| ((e.file.as_str(), e.line), e.idx))
@@ -927,6 +954,98 @@ fn detectors(
         if d.get("AzureAdJoined").is_some() && d.get("MdmUrl").is_none_or(|v| v.is_empty()) {
             add("dsreg_no_mdm", None, vec![]);
         }
+    }
+}
+
+/// Hotpatch loader failure with STATUS_ALLOTTED_SPACE_EXCEEDED (known issue of
+/// the November 2026 hotpatch KB5132043), correlated with Windows Installer and
+/// MDM MSI failures from 2 minutes before to 15 minutes after it.
+/// Consequence rules and the root causes they usually follow: if a cause hit
+/// lies up to 3 hours before the consequence, the consequence names it.
+const FOLLOWUPS: &[(&str, &[&str])] = &[(
+    "ESP-POLICY-PROVIDERS-TIMEOUT",
+    &["HOTPATCH-MSI-C0000099", "MSI-EVENTLOG-ERROR"],
+)];
+
+fn link_followups(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
+    let idx = |id: &str| rules.iter().position(|r| r.def.id == id);
+    for (consequence, causes) in FOLLOWUPS {
+        let Some(ci) = idx(consequence) else { continue };
+        // earliest time of each cause
+        let cause_times: Vec<(&str, Vec<DateTime<Utc>>)> = causes
+            .iter()
+            .filter_map(|c| {
+                let ri = idx(c)?;
+                let t: Vec<DateTime<Utc>> = hits
+                    .iter()
+                    .filter(|h| h.rule == ri)
+                    .flat_map(|h| h.events.iter())
+                    .filter_map(|&e| events.get(e).and_then(|e| e.utc))
+                    .collect();
+                (!t.is_empty()).then_some((*c, t))
+            })
+            .collect();
+        for h in hits
+            .iter_mut()
+            .filter(|h| h.rule == ci && h.subject.is_none())
+        {
+            let Some(first) = h
+                .events
+                .iter()
+                .filter_map(|&e| events.get(e).and_then(|e| e.utc))
+                .min()
+            else {
+                continue;
+            };
+            let from = first - chrono::Duration::hours(3);
+            if let Some((c, _)) = cause_times
+                .iter()
+                .find(|(_, ts)| ts.iter().any(|t| *t >= from && *t <= first))
+            {
+                h.subject = Some(format!("probably a consequence of {c}"));
+            }
+        }
+    }
+}
+
+type AddHit<'a> = dyn FnMut(&str, Option<String>, Vec<usize>) + 'a;
+
+fn hotpatch_msi(events: &[Event], add: &mut AddHit<'_>) {
+    static HOT: OnceLock<Regex> = OnceLock::new();
+    static FAIL: OnceLock<Regex> = OnceLock::new();
+    static PROC: OnceLock<Regex> = OnceLock::new();
+    let hot = HOT.get_or_init(|| {
+        Regex::new(r"(?is)Hotpatching failed.{0,600}?NtStatus:\s*0xc0000099").unwrap()
+    });
+    let fail = FAIL.get_or_init(|| {
+        Regex::new(
+            r"(?i)(\[EventID 11719\]|\bError 1719\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?:.*\b1603\b|\[EventID 11708\] MsiInstaller|\[EventID 1924\]|EnterpriseDesktopAppManagement.{0,200}\b(LastError|Status)\b\W{0,3}(0x8|-2|30\b|0x1e\b))",
+        )
+        .unwrap()
+    });
+    let proc_re = PROC.get_or_init(|| Regex::new(r"ProcessName:\s*([^\s,;]+)").unwrap());
+    let fails: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.utc.is_some() && fail.is_match(&e.message))
+        .collect();
+    for e in events.iter().filter(|e| hot.is_match(&e.message)) {
+        let process = proc_re
+            .captures(&e.message)
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| "unknown process".into());
+        let mut ev = vec![e.idx];
+        if let Some(t) = e.utc {
+            let from = t - chrono::Duration::minutes(2);
+            let to = t + chrono::Duration::minutes(15);
+            ev.extend(
+                fails
+                    .iter()
+                    .filter(|f| f.utc.is_some_and(|u| u >= from && u <= to))
+                    .map(|f| f.idx)
+                    .take(20),
+            );
+        }
+        add("hotpatch_msi_c0000099", Some(process), ev);
     }
 }
 
@@ -1083,6 +1202,99 @@ mod tests {
         sys.offset_min = Some(0);
         ev.push(sys);
         assert_eq!(fired(ev, &[], None), ["REBOOT-PENDING-3010"]);
+    }
+
+    #[test]
+    fn detector_hotpatch_msi() {
+        let at = |msg: &str, src: &str, h: u32, m: u32| {
+            let mut e = Event::new(src, "Application.evtx", 0, msg.into());
+            e.local =
+                chrono::NaiveDate::from_ymd_opt(2026, 11, 20).and_then(|d| d.and_hms_opt(h, m, 0));
+            e.offset_min = Some(0);
+            e
+        };
+        let hot = "[EventID 153] Hotpatch-Loader: Data=Hotpatching failed. BaseAddress: 0x10000000, BaseCheckSum: 0x1234,                   ProcessName: MsiExec.exe, PID: 0x10, NtStatus: 0xc0000099, LoggingLocation: 0x4";
+        let ev = vec![
+            at(hot, "evtx:application", 10, 0),
+            at("[EventID 11719] MsiInstaller: Data=Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.", "evtx:application", 10, 1),
+            at("[EventID 11719] MsiInstaller: Data=Product: Other -- Error 1719.", "evtx:application", 12, 0),
+        ];
+        assert_eq!(fired(ev.clone(), &[], None), ["HOTPATCH-MSI-C0000099"]);
+        let mut events = ev;
+        timeline::resolve_utc(&mut events, Some(0));
+        for (i, e) in events.iter_mut().enumerate() {
+            e.idx = i;
+        }
+        let mut got = Vec::new();
+        hotpatch_msi(&events, &mut |d, s, v| got.push((d.to_string(), s, v)));
+        assert_eq!(
+            got,
+            vec![(
+                "hotpatch_msi_c0000099".to_string(),
+                Some("MsiExec.exe".to_string()),
+                vec![0, 1]
+            )]
+        );
+        // other NTSTATUS: no hit
+        let ev = vec![at(
+            &hot.replace("0xc0000099", "0xc0000005"),
+            "evtx:application",
+            10,
+            0,
+        )];
+        assert!(fired(ev, &[], None).is_empty());
+    }
+
+    /// The ESP policy-provider timeout names the hotpatch/MSI failure before
+    /// it, and the root cause is listed first among the blockers.
+    #[test]
+    fn followup_and_rank() {
+        let at = |msg: &str, src: &str, h: u32| {
+            let mut e = Event::new(src, "x.evtx", 0, msg.into());
+            e.local =
+                chrono::NaiveDate::from_ymd_opt(2026, 11, 20).and_then(|d| d.and_hms_opt(h, 0, 0));
+            e.offset_min = Some(0);
+            e
+        };
+        let mut events = vec![
+            at("[EventID 153] Hotpatch-Loader: Data=Hotpatching failed. ProcessName: MsiExec.exe, NtStatus: 0xc0000099", "evtx:application", 10),
+            at("[EventID 11719] MsiInstaller: Data=Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.; Data=", "evtx:application", 10),
+            at("[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut; Value={\"errorCode\":2147943860}", "evtx:microsoft-windows-shell-core/operational", 11),
+        ];
+        // many hits of a lower-ranked blocker must not push the root cause down
+        for _ in 0..5 {
+            events.push(at("[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut", "evtx:microsoft-windows-shell-core/operational", 11));
+        }
+        timeline::resolve_utc(&mut events, Some(0));
+        for (i, e) in events.iter_mut().enumerate() {
+            e.idx = i;
+        }
+        let rules = rules::load(None).unwrap();
+        let fr = flows::build(&events);
+        let mut hits = apply_rules(&rules, &events, &fr.subject);
+        detectors(&rules, &events, &fr, &[], None, &mut hits);
+        link_followups(&rules, &events, &mut hits);
+        hits.sort_by_key(|h| {
+            let d = &rules[h.rule].def;
+            (
+                d.severity,
+                std::cmp::Reverse(d.rank),
+                std::cmp::Reverse(h.count),
+            )
+        });
+        let ids: Vec<&str> = hits.iter().map(|h| rules[h.rule].def.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "HOTPATCH-MSI-C0000099",
+                "ESP-POLICY-PROVIDERS-TIMEOUT",
+                "MSI-EVENTLOG-ERROR"
+            ]
+        );
+        assert_eq!(
+            hits[1].subject.as_deref(),
+            Some("probably a consequence of HOTPATCH-MSI-C0000099")
+        );
     }
 
     #[test]

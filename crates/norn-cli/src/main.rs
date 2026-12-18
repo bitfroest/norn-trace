@@ -57,6 +57,10 @@ enum Cmd {
         /// Do not print the summary to the console
         #[arg(long, short)]
         quiet: bool,
+        /// ETW schema table written by `etw-dump` on a Windows machine (repeatable);
+        /// decodes manifest events whose schema is neither embedded nor built in
+        #[arg(long, value_name = "FILE")]
+        etw_schemas: Vec<PathBuf>,
     },
     /// List the records of all event logs (.evtx) of a package, filtered and sorted
     Events {
@@ -97,6 +101,24 @@ enum Cmd {
         #[arg(long)]
         no_mask: bool,
     },
+    /// Full-text search over every file of a package (text, registry, XML, decoded
+    /// evtx/ETL, raw ASCII/UTF-16 strings in binaries). GUIDs also match without
+    /// dashes, URL-encoded and in the Windows Installer packed form.
+    Search {
+        /// Input: Intune diagnostics ZIP/CAB, folder or single file
+        input: PathBuf,
+        /// Search term, e.g. an MSI ProductCode {…}
+        term: String,
+        /// Do NOT mask personal data
+        #[arg(long)]
+        no_mask: bool,
+        /// JSON instead of a list
+        #[arg(long)]
+        json: bool,
+        /// ETW schema table(s) from `etw-dump` (see analyze)
+        #[arg(long, value_name = "FILE")]
+        etw_schemas: Vec<PathBuf>,
+    },
     /// Write a synthetic diagnostics package (load test; contains no real data)
     GenSample {
         /// Output ZIP file
@@ -118,6 +140,22 @@ enum Cmd {
         /// Only check, replace nothing
         #[arg(long)]
         check: bool,
+    },
+    /// Windows: write the ETW schemas and value maps of the installed Autopilot/Intune
+    /// related providers to a table for `analyze --etw-schemas` (no trace data)
+    EtwDump {
+        /// Output file
+        #[arg(default_value = "norn-trace-etw-schemas.tsv")]
+        out: PathBuf,
+        /// Leave out the message texts of the manifests
+        #[arg(long)]
+        no_messages: bool,
+        /// Further providers: GUID or name fragment (repeatable)
+        #[arg(long, value_name = "GUID|NAME")]
+        provider: Vec<String>,
+        /// Also every manifest provider used in the ETL files of this package
+        #[arg(long, value_name = "PACKAGE")]
+        from: Option<PathBuf>,
     },
     /// Show the version
     Version,
@@ -155,6 +193,7 @@ fn main() -> ExitCode {
             keep_extracted,
             full,
             quiet,
+            etw_schemas,
         } => {
             let tz = match tz.as_deref().map(timeline::parse_tz) {
                 Some(None) => {
@@ -174,6 +213,11 @@ fn main() -> ExitCode {
                 keep_extracted,
                 // the CLI writes reports only; the Explorer contents are not needed
                 extract: false,
+                etw_schemas: if etw_schemas.is_empty() {
+                    analyze::Options::default().etw_schemas
+                } else {
+                    etw_schemas
+                },
                 ..Default::default()
             };
             run_analyze(&opts, out, &format, !no_mask, quiet)
@@ -215,6 +259,36 @@ fn main() -> ExitCode {
         Cmd::Codes { code } => lookup(&code),
         Cmd::Rules { rules } => check_rules(rules.as_deref()),
         Cmd::SelfUpdate { check } => self_update(check),
+        Cmd::Search {
+            input,
+            term,
+            no_mask,
+            json,
+            etw_schemas,
+        } => search(input, &term, !no_mask, json, etw_schemas),
+        Cmd::EtwDump {
+            out,
+            no_messages,
+            mut provider,
+            from,
+        } => {
+            if let Some(p) = from {
+                match package_providers(&p) {
+                    Ok(v) => {
+                        eprintln!(
+                            "{} manifest provider(s) in the ETL files of the package",
+                            v.len()
+                        );
+                        provider.extend(v);
+                    }
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            etw_dump(&out, !no_messages, &provider)
+        }
         Cmd::Version => {
             let db = codes::db();
             println!(
@@ -609,4 +683,134 @@ fn pause_if_own_console() {
         let mut s = String::new();
         let _ = std::io::stdin().read_line(&mut s);
     }
+}
+
+#[cfg(windows)]
+fn etw_dump(out: &Path, messages: bool, extra: &[String]) -> ExitCode {
+    let build = windows_build();
+    let (text, summary) = norn_core::etw::live::dump_table(&build, messages, extra);
+    if let Err(e) = std::fs::write(out, text) {
+        eprintln!("Error: {}: {e}", out.display());
+        return ExitCode::from(2);
+    }
+    eprintln!("{summary}");
+    println!("→ {}", out.display());
+    ExitCode::SUCCESS
+}
+
+/// "Windows 11 Pro 26200.1234" from the registry (reg.exe, no extra crate).
+#[cfg(windows)]
+fn windows_build() -> String {
+    let q = |v: &str| -> Option<String> {
+        let o = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                "/v",
+                v,
+            ])
+            .output()
+            .ok()?;
+        let t = String::from_utf8_lossy(&o.stdout).to_string();
+        let line = t.lines().find(|l| l.trim_start().starts_with(v))?;
+        Some(
+            line.split_whitespace()
+                .skip(2)
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    let ubr = q("UBR")
+        .and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+    format!(
+        "{} {}.{}",
+        q("ProductName").unwrap_or_else(|| "Windows".into()),
+        q("CurrentBuild").unwrap_or_default(),
+        ubr
+    )
+}
+
+#[cfg(not(windows))]
+fn etw_dump(_out: &Path, _messages: bool, _extra: &[String]) -> ExitCode {
+    eprintln!("Error: etw-dump needs Windows (it reads the provider manifests installed there)");
+    ExitCode::from(2)
+}
+
+fn search(input: PathBuf, term: &str, masked: bool, json: bool, etw: Vec<PathBuf>) -> ExitCode {
+    let mut opts = analyze::Options {
+        inputs: vec![input],
+        // the search reads every member: keep the contents
+        extract: true,
+        ..Default::default()
+    };
+    if !etw.is_empty() {
+        opts.etw_schemas = etw;
+    }
+    let a = match analyze::run(&opts) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let r = norn_core::search::search(&a, None, term, masked);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+    } else {
+        let forms: Vec<String> = r
+            .needles
+            .iter()
+            .map(|n| format!("{} ({})", n.text, n.form))
+            .collect();
+        println!("Searching: {}", forms.join(", "));
+        for f in &r.files {
+            println!("\n{}  [{}] {} hit(s)", f.path, f.kind, f.count);
+            for h in r.hits.iter().filter(|h| h.id == f.id) {
+                let at = match h.offset {
+                    Some(o) => format!("offset 0x{o:X}"),
+                    None => format!("line {}", h.line),
+                };
+                println!("  {at:<16} {:<10} {}", h.how, h.context);
+            }
+        }
+        println!(
+            "\n{} hit(s) in {} of {} file(s){}{}",
+            r.files.iter().map(|f| f.count).sum::<usize>(),
+            r.files.len(),
+            r.searched,
+            if r.unreadable > 0 {
+                format!(", {} not readable", r.unreadable)
+            } else {
+                String::new()
+            },
+            if r.truncated { " (list truncated)" } else { "" }
+        );
+    }
+    if r.files.is_empty() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Manifest providers used in the ETL files of a package (GUIDs).
+fn package_providers(p: &Path) -> Result<Vec<String>, String> {
+    use norn_core::{etw, input};
+    let b = input::collect(&[p.to_path_buf()], true)?;
+    let etls: Vec<_> = b
+        .files
+        .iter()
+        .filter(|f| f.kind == input::FileKind::Etl)
+        .collect();
+    let mut pool = etw::SchemaPool::default();
+    for f in &etls {
+        pool.collect(&f.data);
+    }
+    let mut set = std::collections::BTreeSet::new();
+    for f in &etls {
+        set.extend(etw::manifest_providers(&f.data, &pool));
+    }
+    Ok(set.into_iter().map(|g| g.to_string()).collect())
 }

@@ -703,6 +703,189 @@ pub fn parse_tei(b: &[u8]) -> Option<((Guid, u16, u8), Schema)> {
 
 const PROVIDERS_TSV: &str = include_str!("../../data/etw-providers.tsv");
 const TEMPLATES_TSV: &str = include_str!("../../data/etw-templates.tsv");
+const SCHEMAS_TSV: &str = include_str!("../../data/etw-schemas.tsv");
+
+/// Escape a text column of the schema table (tab, line breaks, `;` and `,`).
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\t' => o.push_str("\\t"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            ';' => o.push_str("\\s"),
+            ',' => o.push_str("\\c"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn unesc(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    let mut o = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            o.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('t') => o.push('\t'),
+            Some('n') => o.push('\n'),
+            Some('r') => o.push('\r'),
+            Some('s') => o.push(';'),
+            Some('c') => o.push(','),
+            Some(x) => o.push(x),
+            None => o.push('\\'),
+        }
+    }
+    o
+}
+
+/// One line of the schema table: the complete manifest schema of an event
+/// as TDH reports it (`TRACE_EVENT_INFO`), written by `etw_map_dump` /
+/// `norn-trace etw-dump` on Windows.
+///
+/// `S <guid> <id> <version> <top> <event name> <channel> <message> <props>`;
+/// props separated by `;`, each `name,flags,in,out,count,length,struct_start,struct_members,map`.
+pub fn schema_line(k: &(Guid, u16, u8), s: &Schema) -> String {
+    let props: Vec<String> = s
+        .props
+        .iter()
+        .map(|p| {
+            format!(
+                "{},{},{},{},{},{},{},{},{}",
+                esc(&p.name),
+                p.flags,
+                p.in_type,
+                p.out_type,
+                p.count,
+                p.length,
+                p.struct_start,
+                p.struct_members,
+                esc(&p.map_name)
+            )
+        })
+        .collect();
+    format!(
+        "S\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        k.0,
+        k.1,
+        k.2,
+        s.top,
+        esc(&s.event_name),
+        esc(&s.channel),
+        esc(&s.message),
+        props.join(";")
+    )
+}
+
+fn parse_schema_cols(cols: &[&str]) -> Option<((Guid, u16, u8), Schema)> {
+    if cols.len() < 9 || cols[0] != "S" {
+        return None;
+    }
+    let g = Guid::parse(cols[1])?;
+    let id = cols[2].parse::<u16>().ok()?;
+    let ver = cols[3].parse::<u8>().ok()?;
+    let top = cols[4].parse::<usize>().ok()?;
+    let mut props = Vec::new();
+    if !cols[8].is_empty() {
+        for f in cols[8].split(';') {
+            let c: Vec<&str> = f.split(',').collect();
+            if c.len() != 9 {
+                return None;
+            }
+            let n = |i: usize| c[i].parse::<u16>().ok();
+            props.push(Prop {
+                name: unesc(c[0]),
+                flags: c[1].parse().ok()?,
+                in_type: n(2)?,
+                out_type: n(3)?,
+                count: n(4)?,
+                length: n(5)?,
+                struct_start: n(6)?,
+                struct_members: n(7)?,
+                len_scale: 1,
+                map_name: unesc(c[8]),
+                map: None,
+            });
+        }
+    }
+    if top > props.len() || props.len() > 512 {
+        return None;
+    }
+    // indices into props must stay in range
+    for p in &props {
+        if p.flags & PROPERTY_STRUCT != 0
+            && p.struct_start as usize + p.struct_members as usize > props.len()
+        {
+            return None;
+        }
+    }
+    Some((
+        (g, id, ver),
+        Schema {
+            provider: String::new(),
+            event_name: unesc(cols[5]),
+            channel: unesc(cols[6]),
+            message: unesc(cols[7]),
+            props,
+            top,
+            source: SchemaSource::Template,
+        },
+    ))
+}
+
+/// Parse a schema table (`P` and `S` lines; other lines are ignored).
+/// Provider names come from the `P` lines, else from the built-in names.
+pub fn parse_schema_table(text: &str) -> HashMap<(Guid, u16, u8), Schema> {
+    let mut names: HashMap<Guid, String> = HashMap::new();
+    let mut m = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        let cols: Vec<&str> = line.split('\t').collect();
+        match cols.first() {
+            Some(&"P") if cols.len() >= 3 => {
+                if let Some(g) = Guid::parse(cols[1]) {
+                    names.insert(g, cols[2].to_string());
+                }
+            }
+            Some(&"S") => {
+                if let Some((k, s)) = parse_schema_cols(&cols) {
+                    m.entry(k).or_insert(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    let builtin = provider_names();
+    for ((g, _, _), s) in m.iter_mut() {
+        s.provider = names
+            .get(g)
+            .cloned()
+            .or_else(|| builtin.get(g).map(|n| n.to_string()))
+            .unwrap_or_default();
+    }
+    m
+}
+
+/// Built-in full schemas generated with TDH on GitHub Windows runners
+/// (`data/etw-schemas.tsv`). Preferred over the older templates because they
+/// carry event names, messages and value map names.
+pub fn dumped() -> &'static HashMap<(Guid, u16, u8), Schema> {
+    static M: OnceLock<HashMap<(Guid, u16, u8), Schema>> = OnceLock::new();
+    M.get_or_init(|| {
+        if std::env::var_os("NORN_TRACE_NO_BUNDLED_SCHEMAS").is_some() {
+            HashMap::new()
+        } else {
+            parse_schema_table(SCHEMAS_TSV)
+        }
+    })
+}
 
 /// Provider names from the built-in table.
 pub fn provider_names() -> &'static HashMap<Guid, &'static str> {

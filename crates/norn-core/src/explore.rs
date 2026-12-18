@@ -153,7 +153,7 @@ fn marks_for(a: &Analysis, path: &str) -> HashMap<usize, Severity> {
     m
 }
 
-fn looks_binary(d: &[u8]) -> bool {
+pub fn looks_binary(d: &[u8]) -> bool {
     let n = d.len().min(4096);
     if n == 0 {
         return false;

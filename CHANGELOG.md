@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.6.0] - 2026-12-18
+
+### Added
+- **Search over all files of a package.** Explorer: field "Search all
+  files…" (Enter) lists hits per file with line/record/event number or byte
+  offset and context; a click opens the file at the hit. CLI:
+  `norn-trace search <package> <term> [--json] [--no-mask]`. Searched: text
+  logs, registry exports, XML/HTML/JSON/CSV, decoded evtx records and ETL
+  events, raw ASCII and UTF-16LE strings in binary files (and in evtx/ETL
+  files whose decoded rows do not show the text). A GUID query matches every
+  spelling: braces, `{{…}}`, `%7B…%7D`, without dashes, the Windows Installer
+  packed GUID; ASCII case-insensitive. Context is masked when Mask is on.
+  Core: `search::{needles, Index, search}`.
+- **ETW schema table.** `examples/etw_map_dump.rs` and the new
+  `norn-trace etw-dump` (Windows) write complete manifest schemas (`S` lines:
+  event name, channel, fields with in/out type, length/count references,
+  structs, map names; message texts only in `etw-dump`) next to the value
+  maps. The workflow `etw-maps.yml` merges them (`tools/merge_etw_schemas.py`)
+  into the built-in `data/etw-schemas.tsv` (Windows Server 2025 26100 and
+  2022 20348 runners: 8,197 event schemas of 48 providers, no message texts).
+  Decoder order for events without embedded schema: installed manifest
+  (Windows) > `--etw-schemas` table > built-in schema table > built-in
+  template; the first one that fits the payload wins.
+- `analyze --etw-schemas FILE` (repeatable, also `search`) and
+  `NORN_TRACE_ETW_SCHEMAS`: load an `etw-dump` table of another Windows
+  build. `etw-dump --from <package>` adds every manifest provider used in the
+  package's ETL files, `--provider GUID|NAME` single providers.
+- Rotated ETL files (`name.etl.001` … `.etl.9999`) are read as ETL; logical
+  source without the rotation number.
+- Rule **HOTPATCH-MSI-C0000099** (blocker, detector
+  `hotpatch_msi_c0000099`): Hotpatch-Loader "Hotpatching failed … NtStatus:
+  0xc0000099" per process, with the Windows Installer (11719/Error 1719,
+  1033 with 1603, 11708) and MDM MSI failures (1924,
+  EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to
+  15 minutes after it as evidence. Fix: Microsoft's workaround for the known
+  issue of KB5132043 (`HotPatchTableSize` = 0x2000, restart).
+- Rule **ESP-POLICY-PROVIDERS-TIMEOUT** (blocker): ESP device preparation
+  "PolicyProvidersInstallation_TimedOut" (a policy provider such as the IME
+  did not report). Its title names an earlier root cause
+  (HOTPATCH-MSI-C0000099 or MSI-EVENTLOG-ERROR up to 3 hours before).
+- Rule **MSI-EVENTLOG-ERROR** (blocker): failed installations of MsiInstaller
+  in the Application log (11xxx with "Error NNNN"/"Installation failed",
+  1033 with a status other than 0/3010/1641).
+- Rule **NOISE-AUTOPILOT-JSON** (noise): WIL traces 0x8007000D from the
+  Autopilot JSON helpers (`jsonhelpers.cpp`/`jsonreader.cpp`).
+- Rules have an optional `rank`: within one severity, higher rank first
+  (root cause before consequence), then hit count.
+- Code table: 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED ([MS-ERREF] NTSTATUS)
+  and Windows Installer message 1719.
+- Built-in value map table refreshed by the same runner dump (114 maps of 49
+  providers, before 62).
+
+### Fixed
+- INSTALL-TIMEOUT no longer fires on the ESP policy-provider timeout
+  (`PolicyProvidersInstallation_TimedOut`).
+- ESP-TIMEOUT no longer fires on reading/applying the ESP timeout value
+  (`ESPTimeOutValueRetrieval_*`, `ESPTimeOutValue_Applied`).
+- ETL-AUTOPILOT-ERROR ignores the Autopilot JSON helper traces (were up to
+  several hundred blocker hits per package).
+
+### Changed
+- ETL keep filter: field names no longer count as failure words
+  (`Error Code=0x0` alone does not keep an event); failure codes and message
+  texts still do.
+
+### Measured
+- Intune Autopilot diagnostics CAB (83 files, 17 ETL with 98,988 events):
+  0.5.2 read 12 of 17 ETL files and decoded 88.7 % of their events fully
+  (86.2 % of all ETL events of the package); 0.6.0 reads all 17 and decodes
+  98.9 % (manifest events with raw fields only: 10,343 → 498; WPP: 562,
+  unchanged).
+
 ## [0.5.2] - 2026-12-17
 
 ### Added

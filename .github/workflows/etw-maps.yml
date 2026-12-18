@@ -1,6 +1,7 @@
 name: etw-maps
 
 # Generates the built-in ETW value map table (crates/norn-core/data/etw-maps.tsv)
+# and schema table (crates/norn-core/data/etw-schemas.tsv)
 # with TDH from the manifests installed on GitHub Windows runners. Manual run;
 # the merged table is uploaded as artifact "etw-maps" and committed by hand.
 
@@ -53,8 +54,11 @@ jobs:
         run: |
           ls -l dumps
           python3 tools/merge_etw_maps.py etw-maps.tsv dumps/etw-maps-windows-latest.tsv dumps/etw-maps-windows-2022.tsv
-          wc -c etw-maps.tsv
+          python3 tools/merge_etw_schemas.py etw-schemas.tsv dumps/etw-maps-windows-latest.tsv dumps/etw-maps-windows-2022.tsv
+          wc -c etw-maps.tsv etw-schemas.tsv
       - uses: actions/upload-artifact@v7
         with:
           name: etw-maps
-          path: etw-maps.tsv
+          path: |
+            etw-maps.tsv
+            etw-schemas.tsv

@@ -460,6 +460,78 @@ mod tests {
         assert_eq!(evs[0].id, 7);
     }
 
+    /// A schema table (`etw-dump` output) decodes a manifest event whose
+    /// schema is neither embedded nor built in: name, message, value map.
+    #[test]
+    fn schema_table_decodes_unknown_provider() {
+        let prov = g("00000000-1111-2222-3333-444444444450");
+        let blob = tei_maps(
+            prov,
+            612,
+            1,
+            "Contoso-Provisioning",
+            "Phase",
+            "Phase %1 ended; state %2, tab\there, list a;b,c",
+            &[("Phase", 1, 1, ""), ("State", 8, 0, "StateMap")],
+        );
+        let (k, mut schema) = tdh::parse_tei(&blob).unwrap();
+        schema.event_name = "Phase\tend; a,b".into();
+        let table = format!(
+            "# test\nB\tTest build\nP\t{prov}\tContoso-Provisioning\n\
+             M\t{prov}\tStateMap\tV\t2=Done\n{}\n",
+            tdh::schema_line(&k, &schema)
+        );
+        // round trip, escapes included
+        let parsed = tdh::parse_schema_table(&table);
+        let back = &parsed[&k];
+        assert_eq!(back.event_name, schema.event_name);
+        assert_eq!(back.message, schema.message);
+        assert_eq!(back.provider, "Contoso-Provisioning");
+        assert_eq!(back.props.len(), 2);
+        assert_eq!(back.props[1].map_name, "StateMap");
+
+        let mut b = Builder::new(3);
+        let mut user = w("ESP");
+        user.extend_from_slice(&2u32.to_le_bytes());
+        let ts = b.ts(5);
+        b.event(prov, 612, 1, 4, ts, 0, &[], &user);
+        let data = b.finish();
+        // without the table: raw fields only
+        let mut evs = Vec::new();
+        let st = decode_file(&data, Some(&SchemaPool::default()), |e| evs.push(e)).unwrap();
+        assert_eq!(st.count(Kind::ManifestRaw), 1);
+        // with the table
+        let mut pool = SchemaPool::default();
+        assert_eq!(pool.add_schema_table(&table), (1, 1));
+        let mut evs = Vec::new();
+        let st = decode_file(&data, Some(&pool), |e| evs.push(e)).unwrap();
+        assert_eq!(st.count(Kind::ManifestTemplate), 1);
+        let e = &evs[0];
+        assert!(e.complete);
+        assert_eq!(e.provider_name, "Contoso-Provisioning");
+        assert_eq!(e.event_name, "Phase\tend; a,b");
+        assert_eq!(
+            e.fields,
+            vec![
+                ("Phase".to_string(), "ESP".to_string()),
+                ("State".to_string(), "Done (2)".to_string()),
+            ]
+        );
+        assert_eq!(
+            e.message.as_deref(),
+            Some("Phase ESP ended; state Done (2), tab here, list a;b,c")
+        );
+        // a schema that does not fit the payload gives way to nothing better: shown incomplete
+        let short = format!("P\t{prov}\tX\nS\t{prov}\t612\t1\t1\tP\t\t\tA,0,8,0,0,0,0,0,\n");
+        let mut p2 = SchemaPool::default();
+        assert_eq!(p2.add_schema_table(&short), (1, 0));
+        let mut evs = Vec::new();
+        decode_file(&data, Some(&p2), |e| evs.push(e)).unwrap();
+        assert!(!evs[0].complete);
+        // broken lines are ignored
+        assert!(tdh::parse_schema_table("S\tx\t1\nS\t{0}\t1\t0\t5\t\t\t\t\n").is_empty());
+    }
+
     #[test]
     fn manifest_with_embedded_schema_and_wpp_gap() {
         let mut b = Builder::new(1);

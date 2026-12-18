@@ -189,6 +189,164 @@ fn schema_inner(e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
     s
 }
 
+/// Name fragments (case-insensitive) of the providers that [`dump_table`]
+/// writes besides the providers of the built-in templates.
+pub const DUMP_NAME_PARTS: &[&str] = &[
+    "WindowsUpdateClient",
+    "UpdateOrchestrator",
+    "Microsoft-Windows-USO",
+    "Provisioning",
+    "ModernDeployment",
+    "Autopilot",
+    "DeviceManagement",
+    "Enterprise-Diagnostics",
+    "EnrollmentClient",
+    "Microsoft-Windows-AAD",
+    "User Device Registration",
+    "CloudAP",
+    "WebAuthN",
+    "HelloForBusiness",
+    "ConfigManager",
+    "PolicyManager",
+    "-CSP",
+    "Bits-Client",
+    "AppXDeployment",
+    "Shell-Core",
+    "Winlogon",
+    "LiveId",
+    "Time-Service",
+    "CertificateServicesClient",
+    "DeviceUpdateAgent",
+    "Windeploy",
+    "TPM",
+    "OmaDm",
+    "WLAN-AutoConfig",
+    "CloudExperienceHost",
+    "Store",
+    "Licensing",
+    "Crypto-NCrypt",
+    "LAPS",
+];
+
+fn clean(s: &str) -> String {
+    s.replace(['\t', '\r', '\n'], " ").trim_end().to_string()
+}
+
+/// Dump value maps and complete schemas of the relevant installed manifest
+/// providers as a table (`B`, `P`, `M`, `F`, `S` lines; formats in
+/// [`super::bundled`] and [`tdh::schema_line`]). Facts of this machine's
+/// manifests only, no trace data. `messages`: keep the message texts.
+/// `extra`: further providers, by GUID or name fragment.
+/// Returns the table and a one-line summary.
+pub fn dump_table(build: &str, messages: bool, extra: &[String]) -> (String, String) {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Write as _;
+
+    let wanted: BTreeSet<Guid> = tdh::templates().keys().map(|k| k.0).collect();
+    let installed = providers();
+    let mut chosen: BTreeMap<Guid, String> = BTreeMap::new();
+    for p in installed.iter().filter(|p| p.manifest) {
+        let lname = p.name.to_ascii_lowercase();
+        let by_name = DUMP_NAME_PARTS
+            .iter()
+            .copied()
+            .chain(extra.iter().map(|s| s.as_str()))
+            .any(|n| lname.contains(&n.to_ascii_lowercase()));
+        let by_guid = extra.iter().any(|x| Guid::parse(x) == Some(p.guid));
+        if wanted.contains(&p.guid) || by_name || by_guid {
+            chosen.insert(p.guid, clean(&p.name));
+        }
+    }
+    let missing = wanted.iter().filter(|g| !chosen.contains_key(g)).count();
+
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "# norn-trace ETW table, generated with TDH from the manifests installed on this\n\
+         # machine (norn-trace etw-dump / examples/etw_map_dump.rs). Facts only: provider\n\
+         # GUIDs/names, event ids, field names and types, map names, values and value names{}.",
+        if messages { ", message texts" } else { "" }
+    );
+    let _ = writeln!(text, "B\t{}", clean(build));
+    let (mut n_maps, mut n_fields, mut n_events, mut skipped_maps) = (0, 0, 0, 0);
+    for (g, name) in &chosen {
+        let _ = writeln!(text, "P\t{g}\t{name}");
+        let mut maps: BTreeMap<String, String> = BTreeMap::new();
+        let mut tried: BTreeSet<String> = BTreeSet::new();
+        let mut fields: BTreeSet<(u16, u8, usize, String, String)> = BTreeSet::new();
+        let mut schemas: BTreeMap<(u16, u8), String> = BTreeMap::new();
+        for e in provider_events(g) {
+            let Some(b) = event_info(g, &e) else {
+                continue;
+            };
+            let Some((k, mut s)) = tdh::parse_tei(&b) else {
+                continue;
+            };
+            if k.0 != *g {
+                continue;
+            }
+            n_events += 1;
+            if !messages {
+                s.message.clear();
+            }
+            schemas.insert(
+                (e.id, e.version),
+                tdh::schema_line(&(*g, e.id, e.version), &s),
+            );
+            for (i, p) in s.props.iter().enumerate() {
+                if p.map_name.is_empty() {
+                    continue;
+                }
+                if i < s.top {
+                    fields.insert((e.id, e.version, i, clean(&p.name), clean(&p.map_name)));
+                }
+                if !tried.insert(p.map_name.clone()) {
+                    continue;
+                }
+                let parsed = map_info(g, &e, &p.map_name).and_then(|m| tdh::parse_map_info(&m));
+                match parsed {
+                    Some((_, m)) => {
+                        let mut line = format!(
+                            "M\t{g}\t{}\t{}",
+                            clean(&p.map_name),
+                            if m.bitmap { "B" } else { "V" }
+                        );
+                        for (v, t) in &m.entries {
+                            if m.bitmap {
+                                let _ = write!(line, "\t0x{v:X}={}", clean(t));
+                            } else {
+                                let _ = write!(line, "\t{v}={}", clean(t));
+                            }
+                        }
+                        maps.insert(p.map_name.clone(), line);
+                    }
+                    None => skipped_maps += 1,
+                }
+            }
+        }
+        for line in maps.values() {
+            let _ = writeln!(text, "{line}");
+            n_maps += 1;
+        }
+        for (id, ver, i, f, m) in &fields {
+            if maps.contains_key(m) {
+                let _ = writeln!(text, "F\t{g}\t{id}\t{ver}\t{i}\t{f}\t{m}");
+                n_fields += 1;
+            }
+        }
+        for line in schemas.values() {
+            let _ = writeln!(text, "{line}");
+        }
+    }
+    let summary = format!(
+        "build {build}: providers {} (installed {}), schemas {n_events}, maps {n_maps}, \
+         field refs {n_fields}, unsupported maps {skipped_maps}, template providers not installed: {missing}",
+        chosen.len(),
+        installed.len(),
+    );
+    (text, summary)
+}
+
 /// An installed provider (`TRACE_PROVIDER_INFO`).
 #[derive(Debug, Clone)]
 pub struct InstalledProvider {

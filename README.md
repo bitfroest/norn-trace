@@ -17,6 +17,32 @@ Since 0.4.0 the window and the CLI are in English.
   reader for every file (ETL/EVTX as decoded rows, findings highlighted, jump
   bar, search) and a detail pane with rule and code explanation.
   Export to HTML / Markdown / JSON.
+- **New in 0.6.0: search everything, read more ETL.**
+  - **Search all files** (Explorer, field "Search all files…", Enter; CLI
+    `norn-trace search <package> <term>`): text logs, `.reg`, XML/HTML/JSON,
+    decoded evtx records and ETL events, plus raw ASCII and UTF-16 strings in
+    binary files. Hits list file, line/record/event number (or byte offset)
+    and context; a click opens the file at the hit. A GUID is found in every
+    spelling: with or without braces, `{{…}}`, URL-encoded `%7B…%7D`,
+    without dashes and in the Windows Installer packed form of the registry
+    (`Installer\Products\<packed>`), case-insensitive. Example: search an MSI
+    ProductCode and see at once which app, policy and log it belongs to.
+  - **ETL:** rotated trace files (`CloudExperienceHostOobe.etl.001` … `.005`)
+    are read. A new built-in schema table (`data/etw-schemas.tsv`, about 8,200
+    events of 48 providers, generated with TDH on Windows runners) decodes
+    manifest events with field names, event names and value maps, e.g.
+    Shell-Core, DeviceManagement-Enterprise-Diagnostics, ModernDeployment and
+    ConfigManager2 events that were raw fields before.
+  - **`norn-trace etw-dump`** (Windows): writes the schemas and value maps of
+    the providers installed on that machine to a table; `analyze
+    --etw-schemas FILE` (or `NORN_TRACE_ETW_SCHEMAS`) uses it on any platform.
+    `--from <package>` adds every manifest provider of the package's ETL files.
+  - New rule **HOTPATCH-MSI-C0000099** (blocker): Hotpatch-Loader event 153
+    with NtStatus 0xC0000099 (known issue of hotpatch KB5132043), correlated
+    with MSI 1719/1603 and MDM MSI failures; fix text with Microsoft's
+    `HotPatchTableSize` workaround. Codes 0xC0000099 and MSI message 1719 in
+    the code table. New rules ESP-POLICY-PROVIDERS-TIMEOUT and
+    MSI-EVENTLOG-ERROR; root causes are listed before their consequences.
 - **New in 0.5.2: where each message comes from.** Every finding shows its
   source next to the title as a small badge: the file in the package
   (`IntuneManagementExtension.log`, `AgentExecutor.log`, an MSI log), for
@@ -104,11 +130,15 @@ double-clicked. The window is for people, the CLI for scripts and tickets.
 norn-trace <zip|folder|file>                 # drag & drop mode: report next to the input
 norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json]
                    [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
-                   [--keep-extracted DIR]
+                   [--keep-extracted DIR] [--etw-schemas FILE]
 norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id 1000-1010,!7036]
                   [--from 2026-12-01] [--to "2026-12-02 18:00"] [--grep TEXT]
                   [--sort time|level|provider|event_id|channel|file] [--desc] [--limit N] [--json]
                                              # all evtx records, filtered/sorted
+norn-trace search <zip|dir|file> <term> [--no-mask] [--json] [--etw-schemas FILE]
+                                             # full-text search over all files of a package
+norn-trace etw-dump [FILE] [--from PACKAGE] [--provider GUID|NAME] [--no-messages]
+                                             # Windows: ETW schema table for --etw-schemas
 norn-trace gen-sample [--size-mb 600] [--out FILE]   # synthetic test package (no real data)
 norn-trace codes <0x87D1041C | -2016345060 | 1603>
 norn-trace rules [--rules DIR]               # self-test built-in (and extra) rules
@@ -145,7 +175,7 @@ norn-trace version
 | CMTrace logs | IME (`IntuneManagementExtension`, `AppWorkload`, `AgentExecutor`, `AppActionProcessor`, `HealthScripts`), ConfigMgr-style, PSADT v3/v4 (each with its own time-zone convention). Rotated files are merged. |
 | Plain logs | ISO / US / German timestamps, MSI verbose logs (midnight rollover), Windows Update `ReportingEvents.log`. |
 | `.evtx` | via the `evtx` crate; DeviceManagement-Enterprise-Diagnostics-Provider, ModernDeployment, AAD, MsiInstaller, User Device Registration, Provisioning, Shell-Core in full; System/Application boot markers and level 1–3. |
-| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package), on Windows with the manifest of the provider installed on the machine (TDH), otherwise with a template from public manifest data; other manifest events show provider, ID, level and raw fields. Value maps (`valueMap`/`bitMap`) are resolved from the maps embedded in the trace, on Windows from the installed manifest, otherwise from a built-in table generated with TDH on Windows (`data/etw-maps.tsv`, also on Linux/macOS): `Name (raw)` and `A\|B (0x..)`; rules still match the raw value. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Sources & gaps" shows per ETL: decoded / partial / WPP gap. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
+| `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package), on Windows with the manifest of the provider installed on the machine (TDH), otherwise with the built-in schema table generated with TDH on Windows runners (`data/etw-schemas.tsv`) or a template from public manifest data, or with a schema table from `norn-trace etw-dump` (`--etw-schemas`); rotated files (`*.etl.001`) are read too; other manifest events show provider, ID, level and raw fields. Value maps (`valueMap`/`bitMap`) are resolved from the maps embedded in the trace, on Windows from the installed manifest, otherwise from a built-in table generated with TDH on Windows (`data/etw-maps.tsv`, also on Linux/macOS): `Name (raw)` and `A\|B (0x..)`; rules still match the raw value. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Sources & gaps" shows per ETL: decoded / partial / WPP gap. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
 | `.reg`, `dsregcmd /status`, command outputs | registry exports (IME `Win32Apps` enforcement state with error codes), join/PRT/MDM state. |
 
 ## Timeline and flows

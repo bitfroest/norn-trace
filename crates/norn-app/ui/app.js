@@ -651,11 +651,11 @@ $("log-scroll").addEventListener("keydown", async (e) => {
 
 // ---------- explorer
 const XPAGE = 500;
-let ex = { items: [], id: null, meta: null, pages: new Map(), pending: new Set(), gen: 0, sel: null, selLine: null, hits: [], hitPos: -1, open: new Set([""]) };
+let ex = { gres: null, items: [], id: null, meta: null, pages: new Map(), pending: new Set(), gen: 0, sel: null, selLine: null, hits: [], hitPos: -1, open: new Set([""]) };
 
 async function loadTree() {
   ex.items = report ? await invoke("explorer_tree") : [];
-  ex.id = null; ex.meta = null; ex.pages.clear(); ex.sel = null; ex.hits = [];
+  ex.id = null; ex.meta = null; ex.pages.clear(); ex.sel = null; ex.hits = []; ex.gres = null;
   $("ex-path").textContent = "Select a file on the left";
   $("ex-note").textContent = ""; $("ex-hits").textContent = "";
   $("ex-detail").innerHTML = '<p class="muted">Select a row: finding, code explanation and rule appear here.</p>';
@@ -690,7 +690,41 @@ function badges(b, w, gap) {
     (gap ? `<span class="bd gap" title="not (fully) decoded">∅</span>` : "");
 }
 
+function renderGlobal() {
+  const r = ex.gres;
+  const total = r.files.reduce((n, f) => n + f.count, 0);
+  let h = `<div class="gs-head"><span>${total} hit${total === 1 ? "" : "s"} in ${r.files.length} of ${r.searched} files${r.truncated ? " (list truncated)" : ""}</span> <a class="ref" id="gs-close" title="Back to the file tree">✕ tree</a></div>`;
+  h += `<div class="muted gs-forms">${r.needles.map((n) => esc(n.text) + " <i>(" + esc(n.form) + ")</i>").join("<br>")}</div>`;
+  for (const f of r.files) {
+    h += `<div class="gs-file" title="${esc(f.path)}">${esc(f.path.split("/").pop())} <span class="muted">${f.count}</span></div>`;
+    for (const [i, x] of r.hits.entries()) {
+      if (x.id !== f.id) continue;
+      const at = x.offset != null ? "0x" + x.offset.toString(16).toUpperCase() : "#" + x.line;
+      h += `<div class="gs-hit" data-hit="${i}" title="${esc(x.how)} · ${esc(x.form)}"><span class="muted mono">${esc(at)}</span> ${esc(x.context)}</div>`;
+    }
+    if (f.count > r.hits.filter((x) => x.id === f.id).length) h += `<div class="muted gs-hit">… more in this file</div>`;
+  }
+  if (!r.files.length) h += '<p class="muted" style="padding:6px">No hits.</p>';
+  $("ex-tree").innerHTML = h;
+}
+
+async function runGlobalSearch() {
+  const q = $("ex-gsearch").value.trim();
+  if (!q) { ex.gres = null; renderTree(); return; }
+  $("ex-tree").innerHTML = '<p class="muted" style="padding:6px">searching all files …</p>';
+  try {
+    ex.gres = await invoke("explorer_search_all", { text: q });
+  } catch (e) {
+    ex.gres = null;
+    status(String(e), true);
+  }
+  renderTree();
+}
+$("ex-gsearch").addEventListener("keydown", (e) => { if (e.key === "Enter") runGlobalSearch(); });
+$("ex-gsearch").addEventListener("input", () => { if (!$("ex-gsearch").value) { ex.gres = null; renderTree(); } });
+
 function renderTree() {
+  if (ex.gres) { renderGlobal(); return; }
   const q = $("ex-filter").value.toLowerCase();
   const only = $("ex-only").checked;
   const items = ex.items.filter((it) => (!q || it.path.toLowerCase().includes(q)) && (!only || it.blocker || it.warning || it.gap));
@@ -720,6 +754,18 @@ $("ex-tree").addEventListener("click", (e) => {
     const p = d.dataset.dir;
     if (ex.open.has(p)) ex.open.delete(p); else ex.open.add(p);
     renderTree();
+    return;
+  }
+  if (e.target.closest("#gs-close")) { ex.gres = null; $("ex-gsearch").value = ""; renderTree(); return; }
+  const g = e.target.closest("[data-hit]");
+  if (g && ex.gres) {
+    const x = ex.gres.hits[Number(g.dataset.hit)];
+    const plain = x.form === "as typed" || x.form === "guid";
+    const needle = ex.gres.needles.find((n) => n.form === x.form);
+    $("ex-search").value = x.line && plain && needle ? needle.text : "";
+    openFile(x.id, x.line || null).then(() => {
+      if (x.offset != null) $("ex-note").textContent = `${x.how} hit at byte offset 0x${x.offset.toString(16).toUpperCase()}: ${x.context}`;
+    });
     return;
   }
   const f = e.target.closest("[data-id]");

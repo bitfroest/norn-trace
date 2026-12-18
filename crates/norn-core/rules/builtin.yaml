@@ -243,14 +243,14 @@
   title: "Installer exceeded the time limit"
   match:
     regex: '(?i)(install(er|ation)?[^\n]{0,60}(timed out|time-?out (reached|expired|occurred))|process (has )?timed out)'
-    not: '(?i)timeout milliseconds'
+    not: '(?i)(timeout milliseconds|PolicyProvidersInstallation_TimedOut|waiting for all policy providers)'
   cause: "The installer ran longer than the allowed installation time (default 60 minutes) and was terminated."
   fix: "Check whether the installer is waiting for input (missing silent parameters, dialog in SYSTEM context); adjust the app's 'Installation time required (mins)'."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
   tests:
     match: ['[Win32App] Installation timed out, killing the process', 'The installer process has timed out']
-    no_match: ['[Win32App] Installer process timeout milliseconds: 3600000.']
+    no_match: ['[Win32App] Installer process timeout milliseconds: 3600000.', '[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut; Value={"message":"BootstrapStatus: Timed out waiting for all policy providers to provide a list of policies.","errorCode":2147943860}']
 
 - id: SCRIPT-TIMEOUT
   severity: blocker
@@ -444,18 +444,52 @@
     match: ['Securing your hardware (Failed: 0x800705b4)', 'TPM attestation failed with 0x800705B4']
     no_match: ['0x800705B4 in an unrelated context']
 
+- id: ESP-POLICY-PROVIDERS-TIMEOUT
+  severity: blocker
+  rank: 5
+  title: "ESP device preparation: policy providers did not report in time"
+  match:
+    regex: '(?i)(PolicyProvidersInstallation_TimedOut|Timed out waiting for all policy providers)'
+  cause: "During ESP device preparation Windows waits until every policy provider (typically the Intune Management Extension/Sidecar, which installs itself as an MSI) has reported its list of policies. One of them did not report within the time limit (errorCode 2147943860 = 0x800705B4, timeout). This is not an installer timeout: usually the IME could not be installed or started. If the finding title names an earlier root cause (e.g. HOTPATCH-MSI-C0000099 or MSI-EVENTLOG-ERROR), that one came first."
+  fix: "Fix the earlier MSI/IME failure first (see the named root cause; Application log MsiInstaller events, IntuneManagementExtension.log), then reset/retry the device. Check that the IME can be installed (no MSI blocker, network to the Intune endpoints)."
+  refs:
+    - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/understand-troubleshoot-esp
+    - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
+  tests:
+    match: ['[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut; Value={"message":"BootstrapStatus: Timed out waiting for all policy providers to provide a list of policies.","errorCode":2147943860}']
+    no_match: ['[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_Succeeded']
+
+- id: MSI-EVENTLOG-ERROR
+  severity: blocker
+  rank: 3
+  title: "Windows Installer reports a failed installation (Application log)"
+  match:
+    source: '^evtx:application'
+    regex: '(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)'
+    not: '(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);'
+  cause: "MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message."
+  fix: "Look up the code in the explanation; read the verbose MSI log of the product (MDM: %windir%\\system32\\config\\systemprofile\\AppData\\Local\\mdm\\<ProductCode>.log, IME: %ProgramData%\\Microsoft\\IntuneManagementExtension\\Logs). Error 1719 right after a Hotpatch-Loader error points to HOTPATCH-MSI-C0000099."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+    - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
+  tests:
+    source: 'evtx:application'
+    match: ['[EventID 11719] MsiInstaller (Application): Data=Product: Contoso Agent -- Error 1603. Fatal error.; Data=', '[EventID 11719] MsiInstaller: Data=Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.; Data=', '[EventID 11708] MsiInstaller: Data=Product: Contoso Agent -- Installation failed.; Data=(NULL)', '[EventID 1033] MsiInstaller: Data=Contoso Agent; Data=1.0.0.0; Data=1033; Data=1603; Data=Contoso; Data=(NULL)']
+    no_match: ['[EventID 1033] MsiInstaller (Application): Data=Contoso Agent; Data=1.0.0.0; Data=1033; Data=0; Data=Contoso; Data=(NULL)', '[EventID 1033] MsiInstaller: Data=Contoso Agent; Data=1.0.0.0; Data=1033; Data=0; Data=Contoso; Data=(NULL)', '[EventID 1033] MsiInstaller: Data=Contoso Agent; Data=1.0.0.0; Data=1033; Data=3010; Data=Contoso; Data=(NULL)', '[EventID 11707] MsiInstaller: Data=Product: Contoso Agent -- Installation completed successfully.']
+
 - id: ESP-TIMEOUT
   severity: blocker
   title: "Enrollment Status Page: timeout"
   match:
     regex: '(?i)((enrollment status page|\bESP\b)[^\n]{0,80}(timed? ?out|time-?out (reached|expired|occurred)|exceeded)|EspTimeout)'
+    not: '(?i)(ESPTimeOutValue|Retrieving the ESP Timeout|ESP Timeout (value|successfully))'
   cause: "The ESP reached its time limit before all tracked apps/policies had finished."
   fix: "In the timeline, find the app or policy that ran last; check the ESP timeout and the list of blocking apps."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
   tests:
     match: ['[EspHelper] ESP phase DeviceSetup timed out after 60 minutes']
-    no_match: ['[EspHelper] Checking ESP status and phase for sessionId: 1']
+    no_match: ['[EspHelper] Checking ESP status and phase for sessionId: 1', '[ETW] Microsoft.Windows.Shell.CloudExperienceHost · WebAppEvent2: eventName=CommercialOOBE_ESPProgress_ESPTimeOutValueRetrieval_Started; eventValue={"message":"BootstrapStatus: Retrieving the ESP Timeout value.","errorCode":0}', '[EventID 1508] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: Message1=CommercialOOBE_ESPProgress_ESPTimeOutValueRetrieval_Success', '[EventID 1508] Microsoft-Windows-ModernDeployment-Diagnostics-Provider (Microsoft-Windows-ModernDeployment-Diagnostics-Provider/Diagnostics): Message1=CommercialOOBE_ESPProgress_ESPTimeOutValue_Applied', '[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPProgress_ESPTimeOutValueRetrieval_Applied; Value={"message":"BootstrapStatus: ESP Timeout successfully retrieved: 60 minutes.","errorCode":0}']
 
 - id: WU-ERROR
   severity: context
@@ -593,6 +627,7 @@
     component: '(?i)ModernDeployment|Autopilot|CloudExperienceHost'
     level: error
     regex: '(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}'
+    not: '(?i)0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp'
   cause: "The Autopilot/ModernDeployment provider reports an error (e.g. profile download, ZTD registration, self-deploying/TPM attestation)."
   fix: "Look up the code; check Autopilot profile assignment and hardware hash in Intune, TPM state and network reachability (ztd.dds.microsoft.com, login.microsoftonline.com)."
   refs:
@@ -602,7 +637,24 @@
     source: 'etl:diagnosticlogcsp_collector_autopilot'
     component: 'Microsoft-Windows-ModernDeployment-Diagnostics-Provider'
     match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x80070774']
-    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x00000000']
+    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x00000000', '[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x8007000D; File=onecoreuap\admin\moderndeployment\autopilot\commonutils\jsonhelpers.cpp; Line=146; Message=NULL']
+
+- id: NOISE-AUTOPILOT-JSON
+  severity: noise
+  reason: "The Autopilot service logs every optional JSON value it does not find as a WIL failure (0x8007000D ERROR_INVALID_DATA from jsonhelpers.cpp/jsonreader.cpp); hundreds of these lines appear on healthy devices."
+  title: "Autopilot (ETL): optional JSON value missing (WIL trace)"
+  match:
+    source: '^etl:'
+    component: '(?i)ModernDeployment|Autopilot'
+    regex: '(?i)0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp'
+  cause: "Internal WIL trace of the Autopilot JSON helpers."
+  fix: "No action needed."
+  refs: []
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_autopilot'
+    component: 'Microsoft-Windows-ModernDeployment-Diagnostics-Provider'
+    match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x8007000D; File=onecoreuap\admin\moderndeployment\autopilot\commonutils\jsonreader.cpp; Line=172; Message=NULL']
+    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x80070774; File=onecoreuap\admin\moderndeployment\autopilot\x.cpp']
 
 - id: ETL-MDM-ERROR
   severity: warning
@@ -720,6 +772,17 @@
   fix: "Restart the device or check the restart grace period in Intune; also collect the System event log (6005/6006/1074) if it is missing."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
+
+- id: HOTPATCH-MSI-C0000099
+  severity: blocker
+  rank: 10
+  detector: hotpatch_msi_c0000099
+  title: "Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)"
+  cause: "The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error."
+  fix: "Microsoft workaround for KB5132043: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix."
+  refs:
+    - https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update
+    - https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates
 
 - id: REBOOT-DURING-INSTALL
   severity: blocker
