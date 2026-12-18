@@ -411,6 +411,16 @@ fn coords_real(state: State<'_, AppState>) -> Result<Vec<norn_core::coords::Coor
     Ok(a.coords.clone())
 }
 
+/// Placeholder -> real value of the current analysis for "reveal" in the
+/// window. Never part of a report, an export or the report JSON; empty
+/// with Mask off.
+#[tauri::command]
+fn mask_map(state: State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
+    let s = lock(&state);
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    Ok(a.masker.reveal_map())
+}
+
 #[derive(Deserialize)]
 struct Query {
     #[serde(default)]
@@ -750,6 +760,7 @@ fn main() {
             open_paths,
             set_mask,
             coords_real,
+            mask_map,
             log_query,
             log_locate,
             log_sources,

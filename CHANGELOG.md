@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.6.2] - 2026-12-18
+
+### Changed
+- **Readable masked text.** Parts that are learned only from an
+  identity-bearing file name (kind `name`, e.g. the product and packaging
+  words next to a host name in `Tool_1.0_XYZ_<host>.log`) are masked in file
+  and folder names only, no longer as words in every message. App names,
+  installer names and other identifiers in log text stay readable. Real
+  identities (user, host, UPN, domain, tenant, account, share, serial) are
+  still masked everywhere.
+- Placeholders (`<kind-N>`, `<kind-xHHHH>`) are shown as small chips in the
+  HTML report and in every view of the window (findings, details, timeline,
+  logs, event logs, Explorer). Copied and searched text still contains
+  `<kind-N>`; Markdown, LLM and JSON exports are unchanged.
+- Window: "👁 reveal" in the coordinates bar now shows the real values in all
+  views of the window (not only the bar). Not stored; reports, exports and
+  their clipboard copies stay masked.
+- Coordinates: the Windows Autopilot placeholder accounts `fooUser@…` and
+  `autopilot@…` (pre-provisioning, self-deploying) no longer count as the
+  user. A real UPN from another source wins; without one the bar shows
+  *Enrollment: device only, Autopilot placeholder account …*. Masking keeps
+  the account name and masks its domain (`fooUser@<domain-1>`).
+
 ## [0.6.1] - 2026-12-18
 
 ### Added

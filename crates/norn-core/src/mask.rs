@@ -7,6 +7,11 @@
 //!
 //! File paths (`mask_path`) are stricter: every GUID and the user/host part of
 //! a folder is masked, only the file name stays readable.
+//!
+//! Parts learned only from an identity-bearing file name (kind `name`, e.g. the
+//! other parts of "Tool_1.0_XYZ_<host>.log") are masked in file and folder names
+//! only, not in free text: they are usually packaging or product words that
+//! would otherwise make every message unreadable.
 
 use regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
@@ -85,8 +90,11 @@ fn pats() -> &'static Patterns {
 
 /// Kinds whose values, once found anywhere, are masked as words everywhere.
 const LIT_KINDS: &[&str] = &[
-    "user", "host", "share", "account", "org", "domain", "name", "serial", "upn", "tenant",
+    "user", "host", "share", "account", "org", "domain", "serial", "upn", "tenant",
 ];
+
+/// Kinds whose values are masked as words in file and folder names only.
+const PATH_LIT_KINDS: &[&str] = &["name"];
 
 /// Words that are never treated as identity literals (they would mask the whole report).
 const STOP_WORDS: &[&str] = &[
@@ -219,6 +227,11 @@ pub struct Masker {
     sensitive_guids: HashSet<String>,
     literals: Vec<(String, String)>,
     literal_re: Option<Regex>,
+    /// word literals for file and folder names only (kind `name`)
+    path_literals: Vec<(String, String)>,
+    path_literal_re: Option<Regex>,
+    /// placeholder -> value as first seen (original case), for "reveal"
+    orig: HashMap<String, String>,
     salt: u64,
 }
 
@@ -307,7 +320,10 @@ impl Masker {
                 v
             };
             let v = if v.contains('@') { v } else { x.as_str() };
-            self.assign("upn", v);
+            // Autopilot placeholder account: no person, only the domain is masked
+            if !crate::coords::is_placeholder_upn(v) {
+                self.assign("upn", v);
+            }
             if let Some((_, dom)) = v.split_once('@') {
                 if !PUBLIC_DOMAINS.contains(&dom.to_ascii_lowercase().as_str()) {
                     self.assign("domain", dom);
@@ -421,7 +437,9 @@ impl Masker {
         }
     }
 
-    /// (Re)build the word literals from the coordinates and every value found.
+    /// (Re)build the word literals from the coordinates and every value found:
+    /// the global ones (`LIT_KINDS`, all given coordinates) and the ones for
+    /// file and folder names only (`PATH_LIT_KINDS`).
     fn make_literals(&mut self, given: &[(String, String)]) {
         let mut seen = HashSet::new();
         let mut out: Vec<(String, String)> = Vec::new();
@@ -451,50 +469,95 @@ impl Masker {
                 out.push((v.to_string(), ph.clone()));
             }
         }
-        self.literals = out;
-        self.literal_re = None;
-        if !self.literals.is_empty() {
-            let mut lits: Vec<&String> = self.literals.iter().map(|x| &x.0).collect();
-            lits.sort_by_key(|s| std::cmp::Reverse(s.len()));
-            let alt: Vec<String> = lits.iter().map(|s| regex::escape(s)).collect();
-            self.literal_re = Regex::new(&format!("(?i){}", alt.join("|"))).ok();
+        let mut path_found: Vec<(&(String, String), &String)> = self
+            .map
+            .iter()
+            .filter(|((k, _), _)| PATH_LIT_KINDS.contains(&k.as_str()))
+            .collect();
+        path_found.sort_by(|a, b| a.1.cmp(b.1));
+        let mut path_out: Vec<(String, String)> = Vec::new();
+        for ((_, v), ph) in path_found {
+            let v = v.trim();
+            if v.len() < 3 || STOP_WORDS.contains(&v) || seen.contains(v) {
+                continue;
+            }
+            path_out.push((v.to_string(), ph.clone()));
         }
+        self.literal_re = literal_regex(&out);
+        self.literals = out;
+        self.path_literal_re = literal_regex(&path_out);
+        self.path_literals = path_out;
     }
 
     /// Replace known literals as words (not inside a longer word or a placeholder).
     fn mask_literals(&self, s: &str) -> String {
-        let Some(re) = &self.literal_re else {
-            return s.to_string();
-        };
-        let b = s.as_bytes();
-        let mut out = String::with_capacity(s.len());
-        let mut last = 0;
-        for x in re.find_iter(s) {
-            let before = x.start().checked_sub(1).map(|i| b[i]);
-            let after = b.get(x.end()).copied();
-            let starts_word = x.as_str().bytes().next().is_some_and(is_word_byte);
-            let ends_word = x.as_str().bytes().last().is_some_and(is_word_byte);
-            if before == Some(b'<')
-                || (starts_word && before.is_some_and(is_word_byte))
-                || (ends_word && after.is_some_and(is_word_byte))
-            {
-                continue;
-            }
-            let v = x.as_str().to_lowercase();
-            let ph = self
-                .literals
-                .iter()
-                .find(|(l, _)| *l == v)
-                .map(|(_, ph)| ph.clone())
-                .unwrap_or_else(|| "<masked>".into());
-            out.push_str(&s[last..x.start()]);
-            out.push_str(&ph);
-            last = x.end();
-        }
-        out.push_str(&s[last..]);
-        out
+        replace_words(self.literal_re.as_ref(), &self.literals, s)
     }
 
+    /// File and folder names: the global literals plus the file-name-only ones.
+    fn mask_path_literals(&self, s: &str) -> String {
+        replace_words(self.path_literal_re.as_ref(), &self.path_literals, s)
+    }
+
+    /// Placeholder -> real value (original case as first seen) of every value
+    /// assigned while building. Used by the app's "reveal"; never part of a
+    /// report or an export.
+    pub fn reveal_map(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self
+            .orig
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+fn literal_regex(lits: &[(String, String)]) -> Option<Regex> {
+    if lits.is_empty() {
+        return None;
+    }
+    let mut l: Vec<&String> = lits.iter().map(|x| &x.0).collect();
+    l.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let alt: Vec<String> = l.iter().map(|s| regex::escape(s)).collect();
+    Regex::new(&format!("(?i){}", alt.join("|"))).ok()
+}
+
+/// Replace literals (lowercase value -> placeholder) as words: not inside a
+/// longer word or a placeholder.
+fn replace_words(re: Option<&Regex>, literals: &[(String, String)], s: &str) -> String {
+    let Some(re) = re else {
+        return s.to_string();
+    };
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for x in re.find_iter(s) {
+        let before = x.start().checked_sub(1).map(|i| b[i]);
+        let after = b.get(x.end()).copied();
+        let starts_word = x.as_str().bytes().next().is_some_and(is_word_byte);
+        let ends_word = x.as_str().bytes().last().is_some_and(is_word_byte);
+        if before == Some(b'<')
+            || (starts_word && before.is_some_and(is_word_byte))
+            || (ends_word && after.is_some_and(is_word_byte))
+        {
+            continue;
+        }
+        let v = x.as_str().to_lowercase();
+        let ph = literals
+            .iter()
+            .find(|(l, _)| *l == v)
+            .map(|(_, ph)| ph.clone())
+            .unwrap_or_else(|| "<masked>".into());
+        out.push_str(&s[last..x.start()]);
+        out.push_str(&ph);
+        last = x.end();
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+impl Masker {
     fn assign(&mut self, kind: &str, value: &str) -> String {
         let key = (kind.to_string(), value.to_lowercase());
         if let Some(p) = self.map.get(&key) {
@@ -504,6 +567,7 @@ impl Masker {
         *n += 1;
         let ph = format!("<{kind}-{n}>");
         self.map.insert(key, ph.clone());
+        self.orig.insert(ph.clone(), value.to_string());
         ph
     }
 
@@ -534,7 +598,19 @@ impl Masker {
         let p = pats();
         let mut out = p
             .email
-            .replace_all(s, |c: &Captures| self.get("upn", &c[0]))
+            .replace_all(s, |c: &Captures| {
+                let v = &c[0];
+                match v.split_once('@') {
+                    Some((local, dom)) if crate::coords::is_placeholder_upn(v) => {
+                        if PUBLIC_DOMAINS.contains(&dom.to_ascii_lowercase().as_str()) {
+                            v.to_string()
+                        } else {
+                            format!("{local}@{}", self.get("domain", dom))
+                        }
+                    }
+                    _ => self.get("upn", v),
+                }
+            })
             .into_owned();
         out = p
             .sid
@@ -614,6 +690,7 @@ impl Masker {
         let p = pats();
         let (stem, ext) = split_ext(name);
         let mut s = self.mask(stem);
+        s = self.mask_path_literals(&s);
         s = p
             .device_hash
             .replace_all(&s, |c: &Captures| {
@@ -669,6 +746,7 @@ impl Masker {
             })
             .into_owned();
         d = self.mask(&d);
+        d = self.mask_path_literals(&d);
         d = p
             .home
             .replace_all(&d, |c: &Captures| {
@@ -1052,5 +1130,55 @@ mod tests {
             !(ha.contains(&unsalted) && hb.contains(&unsalted)),
             "{ha} {hb}"
         );
+    }
+
+    /// Parts learned only from an identity-bearing file name are masked in
+    /// file and folder names, not in free text.
+    #[test]
+    fn file_name_parts_stay_readable_in_text() {
+        let paths = [
+            "pkg.zip/IME/ACME_Tool_1.0_XYZ_001_ZZHOST-321.log",
+            "pkg.zip/XYZ/other.log",
+        ];
+        let msg = "Installed ACME_Tool_1.0_XYZ_001 on computername: ZZHOST-321";
+        let m = Masker::build_with_paths([msg], paths, &[]);
+        let f = m.mask_path(paths[0]);
+        for leak in ["ACME", "Tool", "XYZ", "ZZHOST"] {
+            assert!(!f.contains(leak), "{leak} in {f}");
+        }
+        assert!(f.starts_with("pkg.zip/IME/<name-"), "{f}");
+        assert!(f.ends_with("_<host-1>.log"), "{f}");
+        // the same parts as folder names: masked as well
+        assert!(
+            !m.mask_path(paths[1]).contains("XYZ"),
+            "{}",
+            m.mask_path(paths[1])
+        );
+        // free text: only the real identity is masked
+        assert_eq!(
+            m.mask(msg),
+            "Installed ACME_Tool_1.0_XYZ_001 on computername: <host-1>"
+        );
+    }
+
+    /// The reveal map gives the value as first seen (original case).
+    #[test]
+    fn reveal_map_keeps_original_case() {
+        let msg = r"user C:\Users\KkUser\x computername: KKHOST-1 anna.Muster@Contoso.example";
+        let m = Masker::build([msg], &[]);
+        let r = m.reveal_map();
+        let get = |ph: &str| r.iter().find(|(p, _)| p == ph).map(|(_, v)| v.as_str());
+        assert_eq!(get("<user-1>"), Some("KkUser"));
+        assert_eq!(get("<host-1>"), Some("KKHOST-1"));
+        assert_eq!(get("<upn-1>"), Some("anna.Muster@Contoso.example"));
+        assert!(Masker::disabled().reveal_map().is_empty());
+    }
+
+    /// The Autopilot placeholder account keeps its name, its domain is masked.
+    #[test]
+    fn autopilot_placeholder_masks_domain_only() {
+        let t = "Enrollment UPN fooUser@zetacorp.example, user anna@zetacorp.example";
+        let m = Masker::build([t], &[]);
+        assert_eq!(m.mask(t), "Enrollment UPN fooUser@<domain-1>, user <upn-1>");
     }
 }

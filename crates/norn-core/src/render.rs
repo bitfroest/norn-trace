@@ -484,6 +484,7 @@ const CSS: &str = r#"
 @media (prefers-color-scheme:dark){:root{--bg:#15171b;--fg:#e6e6e3;--mut:#9aa1ad;--card:#1d2026;--line:#2e323a;--blk:#ff6b5f;--wrn:#f0a63b;--ctx:#79a8ff;--noi:#8d929a;--ok:#5fd08a;--code:#23262d}}
 html[data-theme=light]{--bg:#fbfaf7;--fg:#1d1f24;--mut:#5b6270;--card:#fff;--line:#e3e1dc;--code:#f2f0ea;--blk:#b3261e;--wrn:#a15c00;--ctx:#2d5fa6;--ok:#1f7a3a}
 html[data-theme=dark]{--bg:#15171b;--fg:#e6e6e3;--mut:#9aa1ad;--card:#1d2026;--line:#2e323a;--code:#23262d;--blk:#ff6b5f;--wrn:#f0a63b;--ctx:#79a8ff;--ok:#5fd08a}
+.ph{display:inline-block;padding:0 5px;margin:0 1px;border-radius:8px;background:var(--code);border:1px solid var(--line);color:var(--mut);font-size:.82em;line-height:1.3;font-style:normal;white-space:nowrap}span.ph>i{font-size:0;font-style:normal}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{padding:18px 28px;border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 header h1{font-size:18px;margin:0}header .meta{color:var(--mut);font-size:12px}
@@ -754,7 +755,56 @@ pub fn html(r: &Report) -> String {
         );
     }
     let _ = write!(o, "</main><script>{JS}</script></body></html>");
-    o
+    chip_placeholders(&o)
+}
+
+/// Mask placeholders (`<kind-N>`, `<kind-xHHHH>`) in the text of escaped HTML
+/// as small chips. Tags, attribute values, `<script>`, `<style>` and `<title>`
+/// stay as they are. The brackets stay in the text (hidden), so copy and search
+/// still see `<kind-N>`.
+pub fn chip_placeholders(html: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"&lt;([a-z]{2,12})-(\d{1,6}|x[0-9a-f]{4})&gt;").unwrap()
+    });
+    let mut out = String::with_capacity(html.len() + html.len() / 16);
+    let mut rest = html;
+    while !rest.is_empty() {
+        // text up to the next tag
+        let t = rest.find('<').unwrap_or(rest.len());
+        let text = &rest[..t];
+        out.push_str(&re.replace_all(text, |c: &regex::Captures| {
+            format!(
+                "<span class=\"ph\" title=\"masked value ({k})\"><i>&lt;</i>{k}-{n}<i>&gt;</i></span>",
+                k = &c[1],
+                n = &c[2]
+            )
+        }));
+        rest = &rest[t..];
+        if rest.is_empty() {
+            break;
+        }
+        // the tag itself; raw-text elements up to their end tag
+        let end = rest.find('>').map(|i| i + 1).unwrap_or(rest.len());
+        let tag = &rest[..end];
+        let lower = tag.to_ascii_lowercase();
+        let raw = ["script", "style", "title", "textarea"]
+            .into_iter()
+            .find(|n| lower.starts_with(&format!("<{n}")));
+        let end = match raw {
+            Some(n) => {
+                let close = format!("</{n}>");
+                rest.to_ascii_lowercase()
+                    .find(&close)
+                    .map(|i| i + close.len())
+                    .unwrap_or(rest.len())
+            }
+            None => end,
+        };
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
 }
 
 fn html_finding(o: &mut String, f: &Finding) {
@@ -836,4 +886,26 @@ fn html_finding(o: &mut String, f: &Finding) {
         );
     }
     let _ = write!(o, "</div>");
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_become_chips_in_text_only() {
+        let h = format!(
+            "<title>{t}</title><p title=\"{t}\">{t}_Tool_{u}</p><script>var a='&lt;host-1&gt;';</script>",
+            t = esc("<domain-2>"),
+            u = esc("<user-x1a2b>")
+        );
+        let o = chip_placeholders(&h);
+        assert_eq!(
+            o,
+            "<title>&lt;domain-2&gt;</title><p title=\"&lt;domain-2&gt;\"><span class=\"ph\" title=\"masked value (domain)\"><i>&lt;</i>domain-2<i>&gt;</i></span>_Tool_<span class=\"ph\" title=\"masked value (user)\"><i>&lt;</i>user-x1a2b<i>&gt;</i></span></p><script>var a='&lt;host-1&gt;';</script>"
+        );
+        // no placeholder: unchanged
+        let plain = "<p>a &lt;b&gt; c</p>";
+        assert_eq!(chip_placeholders(plain), plain);
+    }
 }

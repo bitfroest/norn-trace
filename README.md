@@ -73,8 +73,12 @@ Since 0.4.0 the window and the CLI are in English.
     Explorer and the name of the report files (`DiagLogs-<device>-…` counts as
     a host). File names that carry an identity (host, user, GUID) get every
     non-standard part masked; freely chosen file names without a recognisable
-    pattern stay visible, so check them before sharing a report. With Mask on,
-    `inputs` holds only the file name, not the local path.
+    pattern stay visible, so check them before sharing a report. Since 0.6.2
+    these other parts are masked in file and folder names only, not in log
+    text, so app and installer names in messages stay readable. With Mask on,
+    `inputs` holds only the file name, not the local path. Placeholders show
+    as small chips in the HTML report and the window; copied text keeps
+    `<kind-N>`.
 - **New in 0.5.0:** a tidier window.
   - **Coordinates bar** at the top: host name, OS and build, user (UPN),
     tenant, Entra and Intune device ID, period (UTC) and package name, each
@@ -82,8 +86,9 @@ Since 0.4.0 the window and the CLI are in English.
     model, join type, tenant ID). Taken from `dsregcmd /status`, msinfo32,
     the enrollment registry and the event logs; missing values are left out.
     With Mask on the bar shows placeholders (screenshot-safe), but the copy
-    buttons copy the real values; "reveal" shows them in the bar until
-    closed. Reports and exports stay masked.
+    buttons copy the real values; "reveal" shows them in all views of the
+    window until closed (since 0.6.2; before only in the bar). Reports and
+    exports stay masked.
   - **Overview** grouped by severity: errors and failed flows first,
     then warnings; repeated errors, gaps, info and noise are folded. Every
     group shows its count; empty groups are hidden.

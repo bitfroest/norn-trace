@@ -28,6 +28,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("model", "Model"),
     ("join", "Join type"),
     ("upn", "User (UPN)"),
+    ("enrollment", "Enrollment"),
     ("tenant", "Tenant"),
     ("tenant_id", "Tenant ID"),
     ("entra_device_id", "Entra device ID"),
@@ -109,10 +110,37 @@ impl Facts {
                     .map(|f| (f.value.clone(), f.source.clone()));
             }
         }
+        // an Autopilot placeholder account ("fooUser@", "autopilot@") is no user:
+        // a real UPN of any source wins; without one the enrollment is device-only
+        let upn = self
+            .all
+            .iter()
+            .filter(|f| f.key == "upn" && !is_placeholder_upn(&f.value))
+            .min_by_key(|f| f.prio)
+            .map(|f| (f.value.clone(), f.source.clone()));
+        let enrollment = match &upn {
+            Some(_) => None,
+            None => self
+                .all
+                .iter()
+                .filter(|f| f.key == "upn" && is_placeholder_upn(&f.value))
+                .min_by_key(|f| f.prio)
+                .map(|f| {
+                    (
+                        format!(
+                            "device only, Autopilot placeholder account {} (pre-provisioning or self-deploying)",
+                            f.value
+                        ),
+                        f.source.clone(),
+                    )
+                }),
+        };
         for (key, label) in KEYS {
             let picked = match *key {
                 "host" => host.clone(),
                 "fqdn" => fqdn.clone(),
+                "upn" => upn.clone(),
+                "enrollment" => enrollment.clone(),
                 k => self.best(k).map(|f| (f.value.clone(), f.source.clone())),
             };
             if let Some((value, source)) = picked {
@@ -135,6 +163,19 @@ impl Facts {
             let kind = match c.key.as_str() {
                 "host" | "fqdn" => "host",
                 "upn" => "upn",
+                "enrollment" => {
+                    // the placeholder names no person; its domain is the tenant's
+                    if let Some(dom) = self
+                        .all
+                        .iter()
+                        .filter(|f| f.key == "upn")
+                        .filter_map(|f| f.value.split_once('@').map(|x| x.1))
+                        .find(|d| !d.is_empty())
+                    {
+                        out.push(("domain".to_string(), dom.to_string()));
+                    }
+                    continue;
+                }
                 "tenant" => "tenant",
                 "tenant_id" | "entra_device_id" | "intune_device_id" => "id",
                 _ => continue,
@@ -246,6 +287,18 @@ pub fn from_reg(vals: &[RegValue], file: &str) -> Vec<Fact> {
         i = j;
     }
     out
+}
+
+/// Placeholder accounts of Windows Autopilot pre-provisioning and
+/// self-deploying mode ("fooUser@<tenant>", "autopilot@<tenant>"): the device
+/// enrolls without a user.
+pub fn is_placeholder_upn(upn: &str) -> bool {
+    match upn.split_once('@') {
+        Some((local, _)) => {
+            local.eq_ignore_ascii_case("foouser") || local.eq_ignore_ascii_case("autopilot")
+        }
+        None => false,
+    }
 }
 
 fn clean_upn(u: &str) -> &str {
@@ -496,5 +549,56 @@ mod tests {
             "x/msinfo32 output.log",
             "The operation completed"
         ));
+    }
+
+    /// Autopilot pre-provisioning / self-deploying: "fooUser@" and "autopilot@"
+    /// are placeholder accounts, not the user.
+    #[test]
+    fn autopilot_placeholder_is_no_user() {
+        assert!(is_placeholder_upn("fooUser@contoso.example"));
+        assert!(is_placeholder_upn("AUTOPILOT@contoso.example"));
+        assert!(!is_placeholder_upn("foouser2@contoso.example"));
+        assert!(!is_placeholder_upn("anna.muster@contoso.example"));
+
+        // only the placeholder: no UPN, a device-only enrollment note instead
+        let mut f = Facts::default();
+        f.push(Fact::new(
+            "upn",
+            0,
+            "fooUser@contoso.example",
+            "registry (x)",
+        ));
+        let c = f.resolve();
+        assert!(c.iter().all(|x| x.key != "upn"));
+        let e = c.iter().find(|x| x.key == "enrollment").unwrap();
+        assert!(e.value.contains("fooUser@contoso.example"), "{}", e.value);
+        assert!(e.value.starts_with("device only"), "{}", e.value);
+        assert_eq!(e.source, "registry (x)");
+        // the domain still identifies the tenant: it is masked, the account is no person
+        let s = f.sensitive();
+        assert!(
+            s.contains(&("domain".into(), "contoso.example".into())),
+            "{s:?}"
+        );
+        assert!(s.iter().all(|(k, _)| k != "upn"), "{s:?}");
+        let m = crate::mask::Masker::build([e.value.as_str()], &s);
+        let o = m.mask(&e.value);
+        assert!(
+            o.contains("fooUser@<domain-1>") && !o.contains("contoso"),
+            "{o}"
+        );
+
+        // a real UPN of another source (even with a worse priority) wins
+        f.push(Fact::new(
+            "upn",
+            1,
+            "anna.muster@contoso.example",
+            SRC_DSREG,
+        ));
+        let c = f.resolve();
+        let u = c.iter().find(|x| x.key == "upn").unwrap();
+        assert_eq!(u.value, "anna.muster@contoso.example");
+        assert_eq!(u.source, SRC_DSREG);
+        assert!(c.iter().all(|x| x.key != "enrollment"));
     }
 }

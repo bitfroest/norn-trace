@@ -81,6 +81,7 @@ async function openPaths(paths) {
     lastPaths = paths;
     coordReveal = false;
     await loadRealCoords();
+    await loadMaskMap();
     resetLog();
     evReset();
     await loadSources();
@@ -117,6 +118,7 @@ $("mask").addEventListener("change", async (e) => {
   if (!report) return;
   report = await invoke("set_mask", { masked: e.target.checked });
   coordReveal = false;
+  refreshChips();
   log.pages.clear();
   ev.pages.clear(); ev.gen++;
   if (current === "evlog") renderEv();
@@ -208,12 +210,78 @@ const COORD_MORE = new Set(["fqdn", "model", "join", "tenant_id"]);
 let coordMore = localStorage.getItem("norn-coords-more") === "1";
 // Unmasked values (from the backend, never part of the masked report): the
 // copy buttons use them, so Mask protects the screen and the exports but not
-// copying during the analysis. "reveal" shows them in the bar only (not stored).
+// copying during the analysis. "reveal" shows the real values in all views of
+// this window (not stored); reports and exports stay masked.
 let realCoords = null;
 let coordReveal = false;
 async function loadRealCoords() {
   try { realCoords = await invoke("coords_real"); } catch (_) { realCoords = null; }
 }
+
+// ---------- placeholder chips: "<kind-N>" in shown text as a small chip, the
+// real value while "reveal" is on. Works on the DOM (text nodes only), so every
+// view gets it; attributes, inputs and options keep the raw placeholder. The
+// hidden brackets keep "<kind-N>" in copied text.
+const PH_RE = /<([a-z]{2,12})-(\d{1,6}|x[0-9a-f]{4})>/g;
+const PH_SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA", "OPTION", "SELECT", "INPUT", "TITLE"]);
+let maskMap = null;
+async function loadMaskMap() {
+  try { maskMap = new Map(await invoke("mask_map")); } catch (_) { maskMap = null; }
+}
+function revealOn() {
+  return !!(report && report.masked && coordReveal && maskMap);
+}
+function chipSet(span) {
+  const ph = span.dataset.ph;
+  const kind = span.dataset.kind;
+  const real = revealOn() ? maskMap.get(ph) : undefined;
+  if (real != null) {
+    span.classList.add("revealed");
+    span.textContent = real;
+    span.title = `real value of ${ph} (revealed in this window only; reports and exports stay masked)`;
+  } else {
+    span.classList.remove("revealed");
+    span.innerHTML = `<i>&lt;</i>${esc(ph.slice(1, -1))}<i>&gt;</i>`;
+    span.title = `masked value (${kind})`;
+  }
+}
+function chipText(node) {
+  const t = node.nodeValue;
+  if (!t || t.indexOf("<") < 0) return;
+  const p = node.parentNode;
+  if (!p || p.nodeType !== 1 || PH_SKIP.has(p.nodeName) || p.closest(".ph, [contenteditable]")) return;
+  PH_RE.lastIndex = 0;
+  if (!PH_RE.test(t)) return;
+  PH_RE.lastIndex = 0;
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const m of t.matchAll(PH_RE)) {
+    if (m.index > last) frag.appendChild(document.createTextNode(t.slice(last, m.index)));
+    const span = document.createElement("span");
+    span.className = "ph";
+    span.dataset.ph = m[0];
+    span.dataset.kind = m[1];
+    chipSet(span);
+    frag.appendChild(span);
+    last = m.index + m[0].length;
+  }
+  if (last < t.length) frag.appendChild(document.createTextNode(t.slice(last)));
+  p.replaceChild(frag, node);
+}
+function chipify(root) {
+  if (root.nodeType === 3) { chipText(root); return; }
+  if (root.nodeType !== 1 || PH_SKIP.has(root.nodeName)) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.indexOf("<") >= 0) nodes.push(n);
+  nodes.forEach(chipText);
+}
+function refreshChips() {
+  for (const s of document.querySelectorAll("span.ph")) chipSet(s);
+}
+new MutationObserver((muts) => {
+  for (const m of muts) for (const n of m.addedNodes) chipify(n);
+}).observe(document.body, { childList: true, subtree: true });
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -263,9 +331,9 @@ function renderCoords() {
   }).join("");
   bar.innerHTML = html +
     `<span class="co-tools">${masked ? (showReal
-      ? '<span class="masked revealed" title="Real values shown in this bar only. Reports, exports and all other views stay masked.">revealed</span>'
-      : '<span class="masked" title="Mask is on: shown values are placeholders. Copy buttons copy the real values; reports and exports stay masked.">masked</span>') : ""}` +
-    (masked && realCoords ? `<button id="co-reveal" class="${showReal ? "on" : ""}" title="${showReal ? "Hide the real values again" : "Show the real values in this bar (not stored, exports stay masked)"}">${showReal ? "🙈 hide" : "👁 reveal"}</button>` : "") +
+      ? '<span class="masked revealed" title="Real values shown in all views of this window (not stored). Reports and exports stay masked.">revealed</span>'
+      : '<span class="masked" title="Mask is on: shown values are placeholders. Copy buttons in this bar copy the real values; reports and exports stay masked.">masked</span>') : ""}` +
+    (masked && realCoords ? `<button id="co-reveal" class="${showReal ? "on" : ""}" title="${showReal ? "Hide the real values again" : "Show the real values in all views of this window (not stored; reports and exports stay masked)"}">${showReal ? "🙈 hide" : "👁 reveal"}</button>` : "") +
     (more ? `<button id="co-more" title="Show or hide more coordinates">${coordMore ? "less" : `more (${more})`}</button>` : "") +
     `<button id="co-all" data-copy="all" title="Copy all coordinates as a text block${masked ? " (real values)" : ""}">⧉ copy all</button></span>`;
   bar.hidden = false;
@@ -280,6 +348,7 @@ $("coords").addEventListener("click", async (e) => {
   if (e.target.closest("#co-reveal")) {
     coordReveal = !coordReveal;
     renderCoords();
+    refreshChips();
     return;
   }
   const el = e.target.closest("[data-copy]");

@@ -67,7 +67,11 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
   - Die Maskierung greift auch für die Quellpfade: Ordner werden maskiert
     (Benutzerprofil inkl. der `Users_<name>_…`-Ordner von MDM-Paketen,
     `\\server\share`, jede GUID, bekannte Host- und Tenant-Namen), der
-    Dateiname bleibt lesbar.
+    Dateiname bleibt lesbar. Seit 0.6.2 werden Teile, die nur aus einem
+    Dateinamen mit Identität gelernt sind, nur in Datei- und Ordnernamen
+    maskiert, nicht im Log-Text; App- und Installer-Namen in Meldungen
+    bleiben lesbar. Platzhalter erscheinen im HTML-Bericht und im Fenster als
+    kleine Chips; kopierter Text enthält weiter `<kind-N>`.
 - **Neu in 0.5.0:** ein aufgeräumteres Fenster.
   - **Koordinaten-Leiste** oben: Hostname, OS und Build, Benutzer (UPN),
     Tenant, Entra- und Intune-Geräte-ID, Zeitraum (UTC) und Paketname, jeder
@@ -76,7 +80,8 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     msinfo32, Enrollment-Registry und Event-Logs; fehlende Werte werden
     ausgeblendet. Bei aktiver Maskierung zeigt die Leiste Platzhalter
     (screenshot-sicher), die Kopier-Knöpfe kopieren aber die echten Werte;
-    «reveal» zeigt sie in der Leiste, bis man wieder zuklappt. Berichte und
+    «reveal» zeigt sie seit 0.6.2 in allen Ansichten des Fensters (vorher nur
+    in der Leiste), bis man wieder zuklappt. Berichte und
     Exporte bleiben maskiert.
   - **Overview** nach Schweregrad gegliedert: zuerst Fehler und fehlgeschlagene
     Abläufe, dann Warnungen; wiederholte Fehler, Lücken, Info und Noise sind
