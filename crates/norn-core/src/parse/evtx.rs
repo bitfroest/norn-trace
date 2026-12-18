@@ -99,7 +99,10 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         flatten(data, "", &mut parts);
         if !parts.is_empty() {
             msg.push_str(": ");
-            msg.push_str(&parts.join("; "));
+            msg.push_str(&crate::codes::resolve_param_refs(
+                &parts.join("; "),
+                &provider,
+            ));
         }
         let mut ev = Event::new(source, file, total, msg);
         ev.utc = Some(rec.timestamp);
@@ -164,7 +167,6 @@ pub(crate) fn flatten(v: &Value, prefix: &str, out: &mut Vec<String>) {
             };
             let s = s.trim();
             if !s.is_empty() {
-                let s = crate::codes::resolve_param_refs(s);
                 let s: String = s.chars().take(500).collect();
                 if prefix.is_empty() {
                     out.push(s);

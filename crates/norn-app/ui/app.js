@@ -1357,3 +1357,45 @@ document.addEventListener("mouseover", async (e) => {
   show("empty");
   if (h.startup) openPaths([h.startup]);
 })();
+
+// ---------- detail pane splitters (Logs, Event Logs): drag, arrow keys,
+// double click = default; the height is remembered per pane
+const DETAIL_H = 150, DETAIL_MIN = 60;
+function detailMax(pane) {
+  const view = pane.closest(".view");
+  return Math.max(DETAIL_MIN, (view ? view.clientHeight : window.innerHeight) - 160);
+}
+function setDetailH(pane, h, save) {
+  const v = Math.round(Math.max(DETAIL_MIN, Math.min(detailMax(pane), h)));
+  pane.style.height = v + "px";
+  if (save) localStorage.setItem("norn-detail-h-" + pane.id, String(v));
+  if (current === "logs") renderLogs();
+  if (current === "evlog") renderEv();
+}
+for (const sp of document.querySelectorAll(".hsplit")) {
+  const pane = $(sp.dataset.target);
+  const saved = Number(localStorage.getItem("norn-detail-h-" + pane.id));
+  if (saved) pane.style.height = saved + "px";
+  sp.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    sp.setPointerCapture(e.pointerId);
+    sp.classList.add("drag");
+    const y0 = e.clientY, h0 = pane.getBoundingClientRect().height;
+    const move = (m) => setDetailH(pane, h0 - (m.clientY - y0), false);
+    const up = () => {
+      sp.classList.remove("drag");
+      sp.removeEventListener("pointermove", move);
+      sp.removeEventListener("pointerup", up);
+      setDetailH(pane, pane.getBoundingClientRect().height, true);
+    };
+    sp.addEventListener("pointermove", move);
+    sp.addEventListener("pointerup", up);
+  });
+  sp.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 80 : 20;
+    const h = pane.getBoundingClientRect().height;
+    if (e.key === "ArrowUp") { e.preventDefault(); setDetailH(pane, h + step, true); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setDetailH(pane, h - step, true); }
+  });
+  sp.addEventListener("dblclick", () => setDetailH(pane, DETAIL_H, true));
+}

@@ -240,3 +240,8 @@ dd .path { font: 11px/1.4 var(--mono); color: var(--muted); word-break: break-al
 .ph { display: inline-block; padding: 0 5px; margin: 0 1px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); font-size: .85em; line-height: 1.3; white-space: nowrap; vertical-align: baseline; }
 span.ph > i { font-size: 0; font-style: normal; }
 .ph.revealed { color: var(--fg); border-color: var(--blocker); border-style: dashed; }
+/* horizontal splitter between a table and its detail pane */
+.hsplit { height: 6px; cursor: row-resize; touch-action: none; border-radius: 3px; flex: none; }
+.hsplit:hover, .hsplit:focus-visible, .hsplit.drag { background: var(--accent); opacity: .6; outline: none; }
+body:has(.hsplit.drag) { cursor: row-resize; user-select: none; }
+.log-detail { flex: none; border-top: 1px solid var(--line); }

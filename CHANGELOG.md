@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.4] - 2026-12-18
+
+### Fixed
+- `%%<n>` insertion strings are resolved per provider. 0.6.3 read every
+  `%%<n>` as a Win32 code, which is wrong for most providers (e.g.
+  Security-Auditing uses `msobjs.dll` strings: `%%1938` is a token elevation
+  type, not Win32 error 1938). Now: Service Control Manager → Win32 text;
+  Security-Auditing → a small table with sourced values only (token
+  elevation types `%%1936`–`%%1938` of event 4688); all others stay as they are.
+- Masking: event data user fields (`SubjectUserName`, `TargetUserName`,
+  `TargetOutboundUserName`, any `…UserName`, `AccountName`,
+  `SamAccountName`) are masked as users, also when the value is a number;
+  machine accounts (`…$`) as hosts. Well-known principals (SYSTEM, LOCAL
+  SERVICE, NETWORK SERVICE, ANONYMOUS LOGON, DWM-…, UMFD-…, `-`) stay
+  readable. Names found this way are masked everywhere in text.
+
+### Added
+- Window: the detail pane below the Logs and Event Logs tables is resizable
+  (drag the splitter, arrow keys on the focused splitter, double click =
+  default size); the height is remembered.
+
 ## [0.6.3] - 2026-12-18
 
 ### Added
@@ -17,6 +38,7 @@
   shown as `<n> (<text>)`, e.g. `%%1069` → `1069 (The service did not start
   due to a logon failure.)`, in every view and report. Unknown references
   stay as they are. Rendered message templates per event ID are not added.
+  (Applied to every provider; corrected in 0.6.4.)
 
 ## [0.6.2] - 2026-12-18
 

@@ -81,26 +81,63 @@ pub fn db() -> &'static CodeDb {
     DB.get_or_init(|| CodeDb::load(DB_YAML).expect("embedded error-code database is valid"))
 }
 
+/// Parameter message strings of `msobjs.dll` used by
+/// Microsoft-Windows-Security-Auditing. Only values with an exact public
+/// source: TokenElevationType of event 4688, see
+/// <https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4688>
+/// ("%%1936: Type 1 is a full token…", "%%1937: Type 2 is an elevated token…",
+/// "%%1938: Type 3 is a limited token…").
+const MSOBJS: &[(u32, &str)] = &[
+    (
+        1936,
+        "TokenElevationTypeDefault (1): full token, no privileges removed",
+    ),
+    (1937, "TokenElevationTypeFull (2): elevated token"),
+    (
+        1938,
+        "TokenElevationTypeLimited (3): limited token, admin privileges removed",
+    ),
+];
+
 /// Event log insertion strings "%%<n>" refer to message strings of the
-/// provider's parameter file; for system providers these are the Win32
-/// messages. A known Win32 code becomes "<n> (<text>)", others stay as they are.
-pub fn resolve_param_refs(s: &str) -> std::borrow::Cow<'_, str> {
+/// provider's parameter message file, which differs per provider. Resolved
+/// only where the meaning is known: Service Control Manager uses the Win32
+/// system messages; Security-Auditing uses `msobjs.dll` (small sourced table).
+/// Everything else stays as it is: wrong text is worse than none.
+pub fn resolve_param_refs<'a>(s: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
     static RE: OnceLock<Regex> = OnceLock::new();
+    enum Table {
+        Win32,
+        Msobjs,
+    }
+    let table = if provider.eq_ignore_ascii_case("Service Control Manager") {
+        Table::Win32
+    } else if provider.eq_ignore_ascii_case("Microsoft-Windows-Security-Auditing") {
+        Table::Msobjs
+    } else {
+        return std::borrow::Cow::Borrowed(s);
+    };
     if !s.contains("%%") {
         return std::borrow::Cow::Borrowed(s);
     }
     let re = RE.get_or_init(|| Regex::new(r"%%(\d{1,5})\b").unwrap());
     re.replace_all(s, |c: &regex::Captures| {
         let n: u32 = c[1].parse().unwrap_or(0);
-        let text = db()
-            .index
-            .get(&n)
-            .and_then(|ix| {
-                ix.iter()
-                    .map(|i| &db().entries[*i])
-                    .find(|e| e.category == "win32" && e.code == n)
-            })
-            .map(|e| e.text.trim().to_string());
+        let text = match table {
+            Table::Win32 => db()
+                .index
+                .get(&n)
+                .and_then(|ix| {
+                    ix.iter()
+                        .map(|i| &db().entries[*i])
+                        .find(|e| e.category == "win32" && e.code == n)
+                })
+                .map(|e| e.text.trim().to_string()),
+            Table::Msobjs => MSOBJS
+                .iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, t)| t.to_string()),
+        };
         match text {
             Some(t) if n != 0 && !t.is_empty() => format!("{n} ({t})"),
             _ => c[0].to_string(),
@@ -377,16 +414,26 @@ mod tests {
     }
 
     #[test]
-    fn event_param_refs_resolve_to_win32_text() {
+    fn event_param_refs_resolve_per_provider() {
+        const SCM: &str = "Service Control Manager";
+        const SEC: &str = "Microsoft-Windows-Security-Auditing";
         assert_eq!(
-            resolve_param_refs("param1=ExampleSvc; param2=%%1069"),
+            resolve_param_refs("param1=ExampleSvc; param2=%%1069", SCM),
             "param1=ExampleSvc; param2=1069 (The service did not start due to a logon failure.)"
         );
+        // Security-Auditing: msobjs strings, never Win32 codes
+        assert_eq!(
+            resolve_param_refs("TokenElevationType=%%1938", SEC),
+            "TokenElevationType=1938 (TokenElevationTypeLimited (3): limited token, admin privileges removed)"
+        );
+        assert_eq!(resolve_param_refs("x=%%1842", SEC), "x=%%1842");
+        // other providers: untouched
+        assert_eq!(resolve_param_refs("x=%%1069", "Some-Provider"), "x=%%1069");
         // unknown or zero: unchanged; no reference: borrowed as is
-        assert_eq!(resolve_param_refs("x=%%99999"), "x=%%99999");
-        assert_eq!(resolve_param_refs("x=%%0"), "x=%%0");
+        assert_eq!(resolve_param_refs("x=%%99999", SCM), "x=%%99999");
+        assert_eq!(resolve_param_refs("x=%%0", SCM), "x=%%0");
         assert!(matches!(
-            resolve_param_refs("plain"),
+            resolve_param_refs("plain", SCM),
             std::borrow::Cow::Borrowed(_)
         ));
     }

@@ -38,6 +38,7 @@ struct Patterns {
     diaglogs: Regex,
     device_hash: Regex,
     fqdn_dir: Regex,
+    evt_user: Regex,
 }
 
 const NAME: &str = r#"[^\\/"'\s<>:|?*]+"#;
@@ -84,6 +85,9 @@ fn pats() -> &'static Patterns {
         // "DeviceHash_<device>.csv"
         device_hash: Regex::new(r#"(?i)DeviceHash_([^._/\\]+)"#).unwrap(),
         // a folder named like a DNS name: "intra.contoso.example"
+        // event data "SubjectUserName=x", "TargetUserName=x", "AccountName=x",
+        // "SamAccountName=x" as rendered from EventData (key=value; key=value)
+        evt_user: Regex::new(r"(?i)\b([A-Za-z]*UserName|AccountName|SamAccountName)=([^;\r\n]+)").unwrap(),
         fqdn_dir: Regex::new(r#"(?i)(^|[/\\])([a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+\.([a-z]{2,10}))([/\\])"#).unwrap(),
     })
 }
@@ -212,6 +216,31 @@ fn split_ext(name: &str) -> (&str, &str) {
             name.split_at(i)
         }
         _ => (name, ""),
+    }
+}
+
+/// Value of an event data user field: `None` for well-known principals,
+/// `Some(("host", name))` for machine accounts ("PC-1$"), else a user.
+fn evt_user_value(v: &str) -> Option<(&'static str, &str)> {
+    let v = v.trim();
+    let u = v.to_ascii_uppercase();
+    if v.is_empty()
+        || v == "-"
+        || v.starts_with('<')
+        || matches!(
+            u.as_str(),
+            "SYSTEM" | "LOCAL SERVICE" | "NETWORK SERVICE" | "ANONYMOUS LOGON" | "LOCALSYSTEM"
+        )
+        || u.starts_with("DWM-")
+        || u.starts_with("UMFD-")
+        || u.starts_with("%%")
+    {
+        return None;
+    }
+    match v.strip_suffix('$') {
+        Some(h) if !h.is_empty() => Some(("host", h)),
+        Some(_) => None,
+        None => Some(("user", v)),
     }
 }
 
@@ -344,6 +373,11 @@ impl Masker {
             self.assign("account", &c[2]);
             if let Some((_, u)) = c[2].split_once('\\') {
                 self.assign("user", u);
+            }
+        }
+        for c in p.evt_user.captures_iter(t) {
+            if let Some((kind, v)) = evt_user_value(&c[2]) {
+                self.assign(kind, v);
             }
         }
         for c in p.serial.captures_iter(t) {
@@ -635,6 +669,24 @@ impl Masker {
             .domain_user
             .replace_all(&out, |c: &Captures| {
                 format!("{}{}", &c[1], self.get("account", &c[2]))
+            })
+            .into_owned();
+        out = p
+            .evt_user
+            .replace_all(&out, |c: &Captures| {
+                let raw = &c[2];
+                let lead = raw.len() - raw.trim_start().len();
+                let trail = raw.trim_end().len();
+                match evt_user_value(raw) {
+                    Some(("host", h)) => {
+                        format!("{}={}{}$", &c[1], &raw[..lead], self.get("host", h))
+                            + &raw[trail..]
+                    }
+                    Some((kind, v)) => {
+                        format!("{}={}{}", &c[1], &raw[..lead], self.get(kind, v)) + &raw[trail..]
+                    }
+                    None => c[0].to_string(),
+                }
             })
             .into_owned();
         out = p
@@ -1180,5 +1232,24 @@ mod tests {
         let t = "Enrollment UPN fooUser@zetacorp.example, user anna@zetacorp.example";
         let m = Masker::build([t], &[]);
         assert_eq!(m.mask(t), "Enrollment UPN fooUser@<domain-1>, user <upn-1>");
+    }
+
+    /// Event data user fields are users (machine accounts: hosts); well-known
+    /// principals stay readable.
+    #[test]
+    fn event_data_user_fields() {
+        let t = "SubjectUserSid=S-1-5-18; SubjectUserName=10012345; SubjectDomainName=EXAMPLE; TargetUserName=jdoe; TargetOutboundUserName=-; AccountName=PC-EXAMPLE-9$; SamAccountName=svc_example";
+        let w = "SubjectUserName=SYSTEM; TargetUserName=LOCAL SERVICE; AccountName=DWM-3; TargetUserName=ANONYMOUS LOGON";
+        let m = Masker::build([t, w], &[]);
+        let o = m.mask(t);
+        for leak in ["10012345", "jdoe", "PC-EXAMPLE-9", "svc_example"] {
+            assert!(!o.contains(leak), "{leak} in {o}");
+        }
+        assert!(o.contains("SubjectUserName=<user-1>"), "{o}");
+        assert!(o.contains("TargetOutboundUserName=-"), "{o}");
+        assert!(o.contains("AccountName=<host-1>$"), "{o}");
+        assert_eq!(m.mask(w), w);
+        // learned as literals: the same user elsewhere in text
+        assert_eq!(m.mask("logon by jdoe"), "logon by <user-2>");
     }
 }

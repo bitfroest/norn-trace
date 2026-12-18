@@ -189,6 +189,8 @@ pub fn read_file(bytes: &[u8], file_id: usize, file: &str, out: &mut EventLogs) 
         };
         let mut parts = Vec::new();
         crate::parse::evtx::flatten(data, "", &mut parts);
+        let message =
+            cut(crate::codes::resolve_param_refs(&parts.join("; "), &provider).into_owned());
         out.records.push(Record {
             file_id,
             file: file.to_string(),
@@ -198,7 +200,7 @@ pub fn read_file(bytes: &[u8], file_id: usize, file: &str, out: &mut EventLogs) 
             provider,
             channel,
             event_id,
-            message: cut(parts.join("; ")),
+            message,
             computer,
             user,
             task,
