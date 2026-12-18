@@ -1101,9 +1101,10 @@ for (const sp of document.querySelectorAll("#explorer .splitter")) {
 }
 
 // ---------- Event Logs view (every evtx record, filterable and sortable)
-let ev = { loaded: false, loading: null, total: 0, pages: new Map(), pending: new Set(), gen: 0, sel: null, sort: "time", desc: false, summary: null };
+// selection: ev.sel = focus/anchor row, ev.selSet = selected rows, ev.selAll = Ctrl+A
+let ev = { loaded: false, loading: null, total: 0, pages: new Map(), pending: new Set(), gen: 0, sel: null, selSet: new Set(), selAll: false, sort: "time", desc: false, summary: null };
 function evReset() {
-  ev = { ...ev, loaded: false, loading: null, total: 0, pages: new Map(), pending: new Set(), gen: ev.gen + 1, sel: null, summary: null };
+  ev = { ...ev, loaded: false, loading: null, total: 0, pages: new Map(), pending: new Set(), gen: ev.gen + 1, sel: null, selSet: new Set(), selAll: false, summary: null };
   $("ev-rows").innerHTML = ""; $("ev-detail").textContent = ""; $("ev-count").textContent = "";
 }
 async function evEnter() {
@@ -1182,11 +1183,12 @@ async function renderEv() {
   for (let i = first; i < Math.min(first + count, ev.total); i++) {
     const r = (ev.pages.get(Math.floor(i / PAGE)) || [])[i % PAGE];
     if (!r) continue;
-    out.push(`<div class="evr ${lv[r.level] || "info"} ${i === ev.sel ? "sel" : ""}" data-pos="${i}" title="${esc(r.file.split("/").pop())} #${r.record}"><span>${esc(r.time || "")}</span><span class="lvl">${esc(r.level_name)}</span><span>${r.event_id}</span><span>${esc(r.provider)}</span><span>${esc(r.channel)}</span><span>${withCodes(r.text)}</span></div>`);
+    out.push(`<div class="evr ${lv[r.level] || "info"} ${evIsSel(i) ? "sel" : ""}${i === ev.sel ? " focus" : ""}" data-pos="${i}" title="${esc(r.file.split("/").pop())} #${r.record}"><span>${esc(r.time || "")}</span><span class="lvl">${esc(r.level_name)}</span><span>${r.event_id}</span><span>${esc(r.provider)}</span><span>${esc(r.channel)}</span><span>${withCodes(r.text)}</span></div>`);
   }
   const box = $("ev-rows");
   box.style.transform = `translateY(${evScaled() ? sc.scrollTop : first * ROW_H}px)`;
   box.innerHTML = out.join("");
+  evCopyBtn();
 }
 $("ev-scroll").addEventListener("scroll", () => {
   if (evQueued) return;
@@ -1198,7 +1200,7 @@ let evTimer = null;
 function evChanged() {
   clearTimeout(evTimer);
   evTimer = setTimeout(() => {
-    ev.pages.clear(); ev.pending.clear(); ev.gen++; ev.sel = null; ev.total = 0;
+    ev.pages.clear(); ev.pending.clear(); ev.gen++; ev.sel = null; ev.selSet = new Set(); ev.selAll = false; ev.total = 0;
     $("ev-scroll").scrollTop = 0;
     $("ev-count").classList.remove("error");
     renderEv();
@@ -1218,9 +1220,28 @@ $("ev-head").addEventListener("click", (e) => {
   if (ev.sort === h.dataset.sort) ev.desc = !ev.desc; else { ev.sort = h.dataset.sort; ev.desc = false; }
   evChanged();
 });
-async function evSelect(pos) {
+function evIsSel(i) {
+  return ev.selAll ? i < ev.total : ev.selSet.has(i);
+}
+function evMarkSel() {
+  for (const r of document.querySelectorAll("#ev-rows .evr")) {
+    const p = Number(r.dataset.pos);
+    r.classList.toggle("sel", evIsSel(p));
+    r.classList.toggle("focus", p === ev.sel);
+  }
+  evCopyBtn();
+}
+function evCopyBtn() {
+  const n = ev.selAll ? ev.total : ev.selSet.size;
+  $("ev-copy").disabled = !n;
+  $("ev-copy-tsv").disabled = !n;
+  $("ev-copy").textContent = n > 1 ? `⧉ copy ${n}` : "⧉ copy";
+}
+// single selection (click, arrow keys): the detail pane follows
+async function evSelect(pos, keep) {
   ev.sel = pos;
-  for (const r of document.querySelectorAll("#ev-rows .evr")) r.classList.toggle("sel", Number(r.dataset.pos) === pos);
+  if (!keep) { ev.selAll = false; ev.selSet = new Set([pos]); }
+  evMarkSel();
   try {
     const text = await invoke("evlog_detail", { pos });
     const r = (ev.pages.get(Math.floor(pos / PAGE)) || [])[pos % PAGE];
@@ -1229,8 +1250,50 @@ async function evSelect(pos) {
 }
 $("ev-rows").addEventListener("click", (e) => {
   const r = e.target.closest(".evr");
-  if (r) evSelect(Number(r.dataset.pos));
+  if (!r) return;
+  const pos = Number(r.dataset.pos);
+  const add = e.ctrlKey || e.metaKey;
+  if (e.shiftKey && ev.sel != null) {
+    // range from the anchor; with Ctrl added to the selection
+    if (!add) { ev.selAll = false; ev.selSet = new Set(); }
+    const [a, b] = ev.sel < pos ? [ev.sel, pos] : [pos, ev.sel];
+    for (let i = a; i <= b; i++) ev.selSet.add(i);
+    evMarkSel();
+    window.getSelection()?.removeAllRanges();
+    return;
+  }
+  if (add) {
+    if (ev.selAll) { ev.selAll = false; ev.selSet = new Set(Array.from({ length: Math.min(ev.total, EV_COPY_MAX) }, (_, i) => i)); }
+    if (ev.selSet.has(pos)) ev.selSet.delete(pos); else ev.selSet.add(pos);
+    evSelect(pos, true);
+    return;
+  }
+  evSelect(pos);
 });
+
+// copy the selected rows: Event Viewer "Copy details as text" or TSV for Excel.
+// Mask on: masked values unless "reveal" shows the real ones.
+const EV_COPY_MAX = 5000;
+function evSelPositions() {
+  if (ev.selAll) return Array.from({ length: Math.min(ev.total, EV_COPY_MAX) }, (_, i) => i);
+  return [...ev.selSet].sort((a, b) => a - b).slice(0, EV_COPY_MAX);
+}
+async function evCopy(format) {
+  const positions = evSelPositions();
+  if (!positions.length) return;
+  const total = ev.selAll ? ev.total : ev.selSet.size;
+  const btn = $("ev-copy");
+  let ok = false;
+  try {
+    const text = await invoke("evlog_copy", { positions, format, real: revealOn() });
+    ok = await copyText(text);
+  } catch (e) { status("Copy failed: " + e, true); }
+  const old = btn.textContent;
+  btn.textContent = ok ? `✓ ${positions.length}${total > positions.length ? ` of ${total}` : ""} copied${format === "tsv" ? " (TSV)" : ""}` : "copy failed";
+  setTimeout(() => { btn.textContent = old; }, 1500);
+}
+$("ev-copy").addEventListener("click", (e) => evCopy(e.shiftKey ? "tsv" : "text"));
+$("ev-copy-tsv").addEventListener("click", () => evCopy("tsv"));
 $("ev-detail").addEventListener("click", async (e) => {
   const a = e.target.closest("[data-ev-file]");
   if (!a) return;
@@ -1245,6 +1308,21 @@ $("ev-detail").addEventListener("click", async (e) => {
   await openFile(id, rec);
 });
 $("ev-scroll").addEventListener("keydown", async (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && (e.key === "a" || e.key === "A")) {
+    e.preventDefault();
+    ev.selAll = true;
+    if (ev.sel == null) ev.sel = 0;
+    evMarkSel();
+    return;
+  }
+  if (mod && (e.key === "c" || e.key === "C")) {
+    const ts = window.getSelection();
+    if (ts && !ts.isCollapsed) return; // marked text: normal copy
+    e.preventDefault();
+    evCopy(e.shiftKey ? "tsv" : "text");
+    return;
+  }
   if (!["ArrowDown", "ArrowUp"].includes(e.key) || ev.sel == null) return;
   e.preventDefault();
   const np = Math.max(0, Math.min(ev.total - 1, ev.sel + (e.key === "ArrowDown" ? 1 : -1)));

@@ -97,7 +97,10 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
   - Fortschrittsbalken, während ein Paket geladen wird.
   - Neuer Reiter **Event Logs**: alle EVTX-Einträge in einer Tabelle, filterbar
     nach Level, Provider, Event-ID, Zeitraum und Volltext, nach Spalte
-    sortierbar, Fehler und Warnungen hervorgehoben.
+    sortierbar, Fehler und Warnungen hervorgehoben. Seit 0.6.3 lassen sich
+    Zeilen auswählen (Klick, Ctrl+Klick, Shift+Klick, Ctrl+A) und wie in der
+    Ereignisanzeige («Details als Text kopieren», Ctrl+C) oder als TSV für
+    Excel (Ctrl+Shift+C) kopieren.
 - **CLI** (Windows, Linux): `norn-trace analyze …` schreibt eigenständiges HTML
   (kein CDN, hell/dunkel, Schweregrad-Filter), Markdown (Tickettext) und JSON.
 - **Nichts verlässt den Rechner.** Der einzige Netzzugriff ist das ausdrücklich

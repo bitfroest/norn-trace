@@ -155,7 +155,9 @@ body:has(.splitter.drag) { cursor: col-resize; user-select: none; }
 .evr.warning { background: var(--row-warn); }
 .evr.warning .lvl { color: var(--warning); font-weight: 600; }
 .evr.verbose { color: var(--muted); }
-.evr.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+.evr.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
+.evr.focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+#ev-rows { user-select: none; }
 #ev-count.error { color: var(--blocker); }
 
 /* coordinates bar (key facts of the package, copyable) */

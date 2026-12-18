@@ -387,6 +387,49 @@ fn evlog_detail(state: State<'_, AppState>, pos: usize) -> Result<String, String
     Ok(if s.masked { a.masker.mask(&text) } else { text })
 }
 
+/// Most rows copied at once.
+const MAX_COPY: usize = 5000;
+
+/// Selected rows of the current Event Logs result as text: `format` "text" =
+/// Event Viewer "Copy details as text" (one block per event), "tsv" = tab
+/// separated with a header. With Mask on the values are masked unless the
+/// window shows real values ("reveal", `real`).
+#[tauri::command]
+fn evlog_copy(
+    state: State<'_, AppState>,
+    positions: Vec<usize>,
+    format: String,
+    real: bool,
+) -> Result<String, String> {
+    let s = lock(&state);
+    let l = s.evlog.as_ref().ok_or("Event logs not loaded")?;
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    let mut pos = positions;
+    pos.sort_unstable();
+    pos.dedup();
+    let recs: Vec<&eventlog::Record> = pos
+        .iter()
+        .filter_map(|p| s.ev_filtered.get(*p))
+        .take(MAX_COPY)
+        .map(|&i| &l.records[i])
+        .collect();
+    let text = if format == "tsv" {
+        let mut out = vec![eventlog::TSV_HEADER.to_string()];
+        out.extend(recs.iter().map(|r| eventlog::tsv_line(r)));
+        out.join("\n") + "\n"
+    } else {
+        recs.iter()
+            .map(|r| eventlog::details_text(r))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Ok(if s.masked && !real {
+        a.masker.mask(&text)
+    } else {
+        text
+    })
+}
+
 fn report_json(s: &Session) -> Result<serde_json::Value, String> {
     let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
     let r = report::build(a, s.masked);
@@ -761,6 +804,7 @@ fn main() {
             set_mask,
             coords_real,
             mask_map,
+            evlog_copy,
             log_query,
             log_locate,
             log_sources,

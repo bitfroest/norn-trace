@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.3] - 2026-12-18
+
+### Added
+- **Event Logs: select and copy rows like in Event Viewer.** Click selects,
+  Ctrl/Cmd+click toggles, Shift+click selects a range, Ctrl+A selects all
+  filtered rows. Ctrl+C or "⧉ copy" copies the selected events in the layout
+  of Event Viewer's "Copy details as text" (Log Name, Source, Date, Event ID,
+  Task Category, Level, Keywords, User, Computer, Description with the full
+  message), one block per event; Ctrl+Shift+C or "TSV" copies tab-separated
+  values with a header for Excel. At most 5000 rows per copy. With Mask on
+  the copy is masked unless "reveal" is on.
+
+### Changed
+- Event log insertion strings `%%<n>` that name a known Win32 message are
+  shown as `<n> (<text>)`, e.g. `%%1069` → `1069 (The service did not start
+  due to a logon failure.)`, in every view and report. Unknown references
+  stay as they are. Rendered message templates per event ID are not added.
+
 ## [0.6.2] - 2026-12-18
 
 ### Changed

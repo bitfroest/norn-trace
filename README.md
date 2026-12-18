@@ -102,7 +102,9 @@ Since 0.4.0 the window and the CLI are in English.
   - Progress bar while a package is loading.
   - New **Event Logs** tab: all EVTX entries in one table, filterable by
     level, provider, event ID, time range and full text, sortable by column,
-    errors and warnings highlighted.
+    errors and warnings highlighted. Since 0.6.3 rows can be selected
+    (click, Ctrl+click, Shift+click, Ctrl+A) and copied like Event Viewer's
+    "Copy details as text" (Ctrl+C) or as TSV for Excel (Ctrl+Shift+C).
 - **CLI** (Windows, Linux): `norn-trace analyze …` writes standalone HTML
   (no CDN, light/dark, severity filter), Markdown (ticket text) and JSON.
 - **Nothing leaves the machine.** The only network access is the explicit

@@ -18,7 +18,7 @@ pub const MAX_RECORDS: usize = 1_000_000;
 pub const MAX_MESSAGE: usize = 4000;
 
 /// One evtx record.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Record {
     /// Explorer tree id of the file.
     pub file_id: usize,
@@ -33,6 +33,62 @@ pub struct Record {
     pub channel: String,
     pub event_id: u64,
     pub message: String,
+    /// System fields for "copy details": computer, user SID, task, keywords.
+    #[serde(default)]
+    pub computer: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub task: u64,
+    #[serde(default)]
+    pub keywords: String,
+}
+
+/// One record in the layout of Event Viewer's "Copy details as text".
+/// The description is the full message (insertion strings one per line).
+pub fn details_text(r: &Record) -> String {
+    let na = |s: &str| {
+        if s.trim().is_empty() {
+            "N/A".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    format!(
+        "Log Name:      {}\nSource:        {}\nDate:          {}\nEvent ID:      {}\nTask Category: {}\nLevel:         {}\nKeywords:      {}\nUser:          {}\nComputer:      {}\nDescription:\n{}\n",
+        na(&r.channel),
+        na(&r.provider),
+        r.time
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string())
+            .unwrap_or_else(|| "N/A".into()),
+        r.event_id,
+        if r.task == 0 { "None".to_string() } else { r.task.to_string() },
+        level_name(r.level),
+        na(&r.keywords),
+        na(&r.user),
+        na(&r.computer),
+        r.message.replace("; ", "\n"),
+    )
+}
+
+/// Column header of `tsv_line`.
+pub const TSV_HEADER: &str = "Time (UTC)\tLevel\tEvent ID\tProvider\tChannel\tComputer\tMessage";
+
+/// One record as a tab-separated line (tabs and line breaks become blanks).
+pub fn tsv_line(r: &Record) -> String {
+    let c = |s: &str| s.replace(['\t', '\r', '\n'], " ");
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        r.time
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
+            .unwrap_or_default(),
+        level_name(r.level),
+        r.event_id,
+        c(&r.provider),
+        c(&r.channel),
+        c(&r.computer),
+        c(&r.message)
+    )
 }
 
 /// All records of the package.
@@ -113,6 +169,19 @@ pub fn read_file(bytes: &[u8], file_id: usize, file: &str, out: &mut EventLogs) 
             _ => 0,
         };
         let level = normalize_level(sys["Level"].as_u64().unwrap_or(4));
+        let text = |v: &Value| match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Object(o) => o
+                .get("#text")
+                .map(|t| t.to_string().trim_matches('"').to_string())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let computer = text(&sys["Computer"]);
+        let user = text(&sys["Security"]["#attributes"]["UserID"]);
+        let task = text(&sys["Task"]).parse().unwrap_or(0);
+        let keywords = text(&sys["Keywords"]);
         let data = if rec.data["Event"]["EventData"].is_null() {
             &rec.data["Event"]["UserData"]
         } else {
@@ -130,6 +199,10 @@ pub fn read_file(bytes: &[u8], file_id: usize, file: &str, out: &mut EventLogs) 
             channel,
             event_id,
             message: cut(parts.join("; ")),
+            computer,
+            user,
+            task,
+            keywords,
         });
     }
 }
@@ -335,6 +408,7 @@ mod tests {
             channel: "System".into(),
             event_id: id,
             message: msg.into(),
+            ..Default::default()
         }
     }
 
@@ -455,5 +529,27 @@ mod tests {
         assert_eq!(p[0].0, "Microsoft-Windows-AAD");
         assert_eq!(level_name(0), "Information");
         assert_eq!(level_name(1), "Critical");
+    }
+
+    #[test]
+    fn copy_details_and_tsv() {
+        let mut r = rec(
+            2,
+            "Service Control Manager",
+            7000,
+            3,
+            "param1=ExampleSvc; param2=1069 (x)",
+        );
+        r.computer = "PC-EXAMPLE-1".into();
+        r.keywords = "0x8080000000000000".into();
+        let d = details_text(&r);
+        assert!(d.starts_with("Log Name:      System\nSource:        Service Control Manager\nDate:          2026-12-01 10:03:00.000 UTC\nEvent ID:      7000\nTask Category: None\nLevel:         Error\n"), "{d}");
+        assert!(d.contains("User:          N/A\nComputer:      PC-EXAMPLE-1\nDescription:\nparam1=ExampleSvc\nparam2=1069 (x)\n"), "{d}");
+        let t = tsv_line(&r);
+        assert_eq!(t.split('\t').count(), TSV_HEADER.split('\t').count());
+        assert!(
+            t.starts_with("2026-12-01 10:03:00.000\tError\t7000\t"),
+            "{t}"
+        );
     }
 }

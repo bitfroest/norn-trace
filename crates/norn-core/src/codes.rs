@@ -81,6 +81,33 @@ pub fn db() -> &'static CodeDb {
     DB.get_or_init(|| CodeDb::load(DB_YAML).expect("embedded error-code database is valid"))
 }
 
+/// Event log insertion strings "%%<n>" refer to message strings of the
+/// provider's parameter file; for system providers these are the Win32
+/// messages. A known Win32 code becomes "<n> (<text>)", others stay as they are.
+pub fn resolve_param_refs(s: &str) -> std::borrow::Cow<'_, str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if !s.contains("%%") {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let re = RE.get_or_init(|| Regex::new(r"%%(\d{1,5})\b").unwrap());
+    re.replace_all(s, |c: &regex::Captures| {
+        let n: u32 = c[1].parse().unwrap_or(0);
+        let text = db()
+            .index
+            .get(&n)
+            .and_then(|ix| {
+                ix.iter()
+                    .map(|i| &db().entries[*i])
+                    .find(|e| e.category == "win32" && e.code == n)
+            })
+            .map(|e| e.text.trim().to_string());
+        match text {
+            Some(t) if n != 0 && !t.is_empty() => format!("{n} ({t})"),
+            _ => c[0].to_string(),
+        }
+    })
+}
+
 impl CodeDb {
     pub fn load(yaml: &str) -> Result<CodeDb, String> {
         let raw: RawDb = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
@@ -347,5 +374,20 @@ mod tests {
         assert!(extract_codes("lpExitCode 0").is_empty());
         let v = extract_codes("Installation completed with exit code [3010].");
         assert_eq!(v, vec![3010]);
+    }
+
+    #[test]
+    fn event_param_refs_resolve_to_win32_text() {
+        assert_eq!(
+            resolve_param_refs("param1=ExampleSvc; param2=%%1069"),
+            "param1=ExampleSvc; param2=1069 (The service did not start due to a logon failure.)"
+        );
+        // unknown or zero: unchanged; no reference: borrowed as is
+        assert_eq!(resolve_param_refs("x=%%99999"), "x=%%99999");
+        assert_eq!(resolve_param_refs("x=%%0"), "x=%%0");
+        assert!(matches!(
+            resolve_param_refs("plain"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }

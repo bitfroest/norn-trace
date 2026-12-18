@@ -164,6 +164,7 @@ pub(crate) fn flatten(v: &Value, prefix: &str, out: &mut Vec<String>) {
             };
             let s = s.trim();
             if !s.is_empty() {
+                let s = crate::codes::resolve_param_refs(s);
                 let s: String = s.chars().take(500).collect();
                 if prefix.is_empty() {
                     out.push(s);
