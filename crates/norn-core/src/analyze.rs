@@ -126,6 +126,10 @@ pub struct Analysis {
     pub spilled: (usize, u64),
     /// Schemas embedded in the ETL files (for decoding single files later).
     pub etl_pool: crate::etw::SchemaPool,
+    /// App deployment state (MDM/IME registry).
+    pub apps: Vec<crate::state::AppState>,
+    /// OS/patch facts.
+    pub os: Vec<crate::state::OsFact>,
 }
 
 impl Analysis {
@@ -220,6 +224,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
     let mut etl_agg = EtlAggregate::default();
+    let mut apps: Vec<crate::state::AppState> = Vec::new();
+    let mut os: Vec<crate::state::OsFact> = Vec::new();
 
     // Schemas embedded in merged traces apply to every ETL file of the bundle.
     let mut pool = crate::etw::SchemaPool::default();
@@ -293,6 +299,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             facts.extend(crate::coords::from_reg(&p.reg, &f.path));
         }
         facts.extend(p.facts.iter().cloned());
+        apps.extend(p.apps.iter().cloned());
+        os.extend(p.os.iter().cloned());
         inventory.extend(p.inventory.iter().cloned());
         jumps.extend(timeline::detect_jumps(&p.events));
         sources.push(SourceInfo {
@@ -438,7 +446,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &mut hits,
     );
     phase("detectors", &mut t);
-    link_followups(&rules, &events, &mut hits);
+    link_windows(&rules, &events, &mut hits);
     hits.sort_by_key(|h| {
         let d = &rules[h.rule].def;
         (
@@ -500,6 +508,13 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         });
     }
 
+    // product names of the MSI apps from the MsiInstaller events
+    let names_by_code = crate::state::msi_names(&events);
+    for a in apps.iter_mut() {
+        if let Some(n) = names_by_code.get(&crate::state::guid_key(&a.id)) {
+            a.name = n.clone();
+        }
+    }
     crate::progress::report(&opts.progress, "done", 1, 1);
     Ok(Analysis {
         inputs: opts
@@ -533,6 +548,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         held: bundle.held,
         spilled: bundle.spilled,
         etl_pool: pool,
+        apps,
+        os,
     })
 }
 
@@ -800,11 +817,18 @@ fn apply_rules(rules: &[Rule], events: &[Event], subject: &[Option<String>]) -> 
             if !rules[ri].matches(e) {
                 continue;
             }
-            let subj = subject
-                .get(e.idx)
-                .cloned()
-                .flatten()
-                .or_else(|| registry_subject(e));
+            let own = rules[ri]
+                .subject_re
+                .as_ref()
+                .and_then(|r| r.captures(&e.message))
+                .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+            let subj = own.or_else(|| {
+                subject
+                    .get(e.idx)
+                    .cloned()
+                    .flatten()
+                    .or_else(|| registry_subject(e))
+            });
             let h = map.entry((ri, subj.clone())).or_insert_with(|| Hit {
                 rule: ri,
                 subject: subj,
@@ -930,7 +954,6 @@ fn detectors(
             }
         }
     }
-    hotpatch_msi(events, &mut add);
     let by_pos: HashMap<(&str, usize), usize> = events
         .iter()
         .map(|e| ((e.file.as_str(), e.line), e.idx))
@@ -960,92 +983,71 @@ fn detectors(
 /// Hotpatch loader failure with STATUS_ALLOTTED_SPACE_EXCEEDED (known issue of
 /// the November 2026 hotpatch KB5132043), correlated with Windows Installer and
 /// MDM MSI failures from 2 minutes before to 15 minutes after it.
-/// Consequence rules and the root causes they usually follow: if a cause hit
-/// lies up to 3 hours before the consequence, the consequence names it.
-const FOLLOWUPS: &[(&str, &[&str])] = &[(
-    "ESP-POLICY-PROVIDERS-TIMEOUT",
-    &["HOTPATCH-MSI-C0000099", "MSI-EVENTLOG-ERROR"],
-)];
-
-fn link_followups(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
-    let idx = |id: &str| rules.iter().position(|r| r.def.id == id);
-    for (consequence, causes) in FOLLOWUPS {
-        let Some(ci) = idx(consequence) else { continue };
-        // earliest time of each cause
-        let cause_times: Vec<(&str, Vec<DateTime<Utc>>)> = causes
+/// Generic time-window mechanisms of the rules (`correlate`, `follows`).
+fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
+    use chrono::Duration;
+    // correlate: attach matching events around each hit as evidence
+    for h in hits.iter_mut() {
+        let r = &rules[h.rule];
+        let (Some(re), Some(c)) = (&r.correlate_re, &r.def.correlate) else {
+            continue;
+        };
+        let anchors: Vec<DateTime<Utc>> = h
+            .events
             .iter()
-            .filter_map(|c| {
-                let ri = idx(c)?;
-                let t: Vec<DateTime<Utc>> = hits
-                    .iter()
-                    .filter(|h| h.rule == ri)
-                    .flat_map(|h| h.events.iter())
-                    .filter_map(|&e| events.get(e).and_then(|e| e.utc))
-                    .collect();
-                (!t.is_empty()).then_some((*c, t))
-            })
+            .filter_map(|&i| events.get(i).and_then(|e| e.utc))
             .collect();
-        for h in hits
-            .iter_mut()
-            .filter(|h| h.rule == ci && h.subject.is_none())
-        {
-            let Some(first) = h
-                .events
-                .iter()
-                .filter_map(|&e| events.get(e).and_then(|e| e.utc))
-                .min()
-            else {
-                continue;
-            };
-            let from = first - chrono::Duration::hours(3);
-            if let Some((c, _)) = cause_times
-                .iter()
-                .find(|(_, ts)| ts.iter().any(|t| *t >= from && *t <= first))
-            {
-                h.subject = Some(format!("probably a consequence of {c}"));
+        let mut extra: Vec<usize> = Vec::new();
+        for e in events.iter().filter(|e| re.is_match(&e.message)) {
+            let Some(t) = e.utc else { continue };
+            let near = anchors.iter().any(|a| {
+                t >= *a - Duration::minutes(c.before) && t <= *a + Duration::minutes(c.after)
+            });
+            if near && !h.events.contains(&e.idx) {
+                extra.push(e.idx);
+                if extra.len() >= 30 {
+                    break;
+                }
             }
         }
+        h.events.extend(extra);
     }
-}
-
-type AddHit<'a> = dyn FnMut(&str, Option<String>, Vec<usize>) + 'a;
-
-fn hotpatch_msi(events: &[Event], add: &mut AddHit<'_>) {
-    static HOT: OnceLock<Regex> = OnceLock::new();
-    static FAIL: OnceLock<Regex> = OnceLock::new();
-    static PROC: OnceLock<Regex> = OnceLock::new();
-    let hot = HOT.get_or_init(|| {
-        Regex::new(r"(?is)Hotpatching failed.{0,600}?NtStatus:\s*0xc0000099").unwrap()
-    });
-    let fail = FAIL.get_or_init(|| {
-        Regex::new(
-            r"(?i)(\[EventID 11719\]|\bError 1719\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?:.*\b1603\b|\[EventID 11708\] MsiInstaller|\[EventID 1924\]|EnterpriseDesktopAppManagement.{0,200}\b(LastError|Status)\b\W{0,3}(0x8|-2|30\b|0x1e\b))",
-        )
-        .unwrap()
-    });
-    let proc_re = PROC.get_or_init(|| Regex::new(r"ProcessName:\s*([^\s,;]+)").unwrap());
-    let fails: Vec<&Event> = events
+    // follows: name an earlier root cause
+    let first_time = |h: &Hit| -> Option<DateTime<Utc>> {
+        h.events
+            .iter()
+            .filter_map(|&i| events.get(i).and_then(|e| e.utc))
+            .min()
+    };
+    let times: Vec<(String, Vec<DateTime<Utc>>)> = hits
         .iter()
-        .filter(|e| e.utc.is_some() && fail.is_match(&e.message))
+        .map(|h| {
+            let t: Vec<DateTime<Utc>> = h
+                .events
+                .iter()
+                .filter_map(|&i| events.get(i).and_then(|e| e.utc))
+                .collect();
+            (rules[h.rule].def.id.clone(), t)
+        })
         .collect();
-    for e in events.iter().filter(|e| hot.is_match(&e.message)) {
-        let process = proc_re
-            .captures(&e.message)
-            .map(|c| c[1].to_string())
-            .unwrap_or_else(|| "unknown process".into());
-        let mut ev = vec![e.idx];
-        if let Some(t) = e.utc {
-            let from = t - chrono::Duration::minutes(2);
-            let to = t + chrono::Duration::minutes(15);
-            ev.extend(
-                fails
-                    .iter()
-                    .filter(|f| f.utc.is_some_and(|u| u >= from && u <= to))
-                    .map(|f| f.idx)
-                    .take(20),
-            );
+    for h in hits.iter_mut() {
+        let Some(f) = rules[h.rule].def.follows.as_ref() else {
+            continue;
+        };
+        if h.subject.is_some() {
+            continue;
         }
-        add("hotpatch_msi_c0000099", Some(process), ev);
+        let Some(first) = first_time(h) else { continue };
+        let from = first - Duration::minutes(f.within);
+        let cause = f.rules.iter().find(|id| {
+            times
+                .iter()
+                .filter(|(rid, _)| rid == *id)
+                .any(|(_, ts)| ts.iter().any(|t| *t >= from && *t <= first))
+        });
+        if let Some(c) = cause {
+            h.subject = Some(format!("probably a consequence of {c}"));
+        }
     }
 }
 
@@ -1204,47 +1206,6 @@ mod tests {
         assert_eq!(fired(ev, &[], None), ["REBOOT-PENDING-3010"]);
     }
 
-    #[test]
-    fn detector_hotpatch_msi() {
-        let at = |msg: &str, src: &str, h: u32, m: u32| {
-            let mut e = Event::new(src, "Application.evtx", 0, msg.into());
-            e.local =
-                chrono::NaiveDate::from_ymd_opt(2026, 11, 20).and_then(|d| d.and_hms_opt(h, m, 0));
-            e.offset_min = Some(0);
-            e
-        };
-        let hot = "[EventID 153] Hotpatch-Loader: Data=Hotpatching failed. BaseAddress: 0x10000000, BaseCheckSum: 0x1234,                   ProcessName: MsiExec.exe, PID: 0x10, NtStatus: 0xc0000099, LoggingLocation: 0x4";
-        let ev = vec![
-            at(hot, "evtx:application", 10, 0),
-            at("[EventID 11719] MsiInstaller: Data=Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.", "evtx:application", 10, 1),
-            at("[EventID 11719] MsiInstaller: Data=Product: Other -- Error 1719.", "evtx:application", 12, 0),
-        ];
-        assert_eq!(fired(ev.clone(), &[], None), ["HOTPATCH-MSI-C0000099"]);
-        let mut events = ev;
-        timeline::resolve_utc(&mut events, Some(0));
-        for (i, e) in events.iter_mut().enumerate() {
-            e.idx = i;
-        }
-        let mut got = Vec::new();
-        hotpatch_msi(&events, &mut |d, s, v| got.push((d.to_string(), s, v)));
-        assert_eq!(
-            got,
-            vec![(
-                "hotpatch_msi_c0000099".to_string(),
-                Some("MsiExec.exe".to_string()),
-                vec![0, 1]
-            )]
-        );
-        // other NTSTATUS: no hit
-        let ev = vec![at(
-            &hot.replace("0xc0000099", "0xc0000005"),
-            "evtx:application",
-            10,
-            0,
-        )];
-        assert!(fired(ev, &[], None).is_empty());
-    }
-
     /// The ESP policy-provider timeout names the hotpatch/MSI failure before
     /// it, and the root cause is listed first among the blockers.
     #[test]
@@ -1273,7 +1234,7 @@ mod tests {
         let fr = flows::build(&events);
         let mut hits = apply_rules(&rules, &events, &fr.subject);
         detectors(&rules, &events, &fr, &[], None, &mut hits);
-        link_followups(&rules, &events, &mut hits);
+        link_windows(&rules, &events, &mut hits);
         hits.sort_by_key(|h| {
             let d = &rules[h.rule].def;
             (
@@ -1295,6 +1256,9 @@ mod tests {
             hits[1].subject.as_deref(),
             Some("probably a consequence of HOTPATCH-MSI-C0000099")
         );
+        // subject from the rule's own capture, correlated MSI failure attached
+        assert_eq!(hits[0].subject.as_deref(), Some("MsiExec.exe"));
+        assert_eq!(hits[0].events, vec![0, 1]);
     }
 
     #[test]

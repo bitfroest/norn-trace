@@ -10,6 +10,14 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
 - id: MY-RULE                 # unique; a rule in --rules DIR with the same id replaces the built-in one
   severity: blocker           # blocker | warning | context | noise
   rank: 0                     # optional: higher = listed first within the severity
+  subject: '(?i)Process:\s*(\S+)' # optional: capture group 1 names the affected thing in the title
+  correlate:                  # optional: attach events in a time window around each hit
+    regex: '(?i)...'           #   events matching this, any source
+    before: 5                  #   minutes before (default 5)
+    after: 15                  #   minutes after (default 15)
+  follows:                    # optional: mark as probable consequence of earlier rules
+    rules: [OTHER-RULE]        #   if one of them hit up to `within` minutes earlier
+    within: 180                #   minutes (default 180)
   reason: "..."              # required for context and noise: why it is not a problem
   title: "..."
   match:
@@ -162,7 +170,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)**
 
-- Detector: `hotpatch_msi_c0000099`
+- Match: `(?is)Hotpatching failed.{0,600}?NtStatus:\s*0xc0000099`
 - Cause: The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error.
 - Fix: Microsoft workaround for KB5132043: set HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix.
 - Ref: <https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update>

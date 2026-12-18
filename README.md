@@ -128,7 +128,7 @@ double-clicked. The window is for people, the CLI for scripts and tickets.
 
 ```text
 norn-trace <zip|folder|file>                 # drag & drop mode: report next to the input
-norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json]
+norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json,llm]
                    [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
                    [--keep-extracted DIR] [--etw-schemas FILE]
 norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id 1000-1010,!7036]
@@ -193,7 +193,7 @@ payloads. PSADT logs are linked to their app via the IMECache path.
 
 ## Rules
 
-55 YAML rules (23 blocker, 19 warning, 9 context, 4 noise) are embedded;
+59 YAML rules (26 blocker, 19 warning, 9 context, 5 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. Line rules carry their own test
 lines; detector rules (reboot pending after 3010, reboot during install, not
@@ -201,6 +201,29 @@ detected after success, time jump, dsregcmd not joined / no PRT / no MDM) are
 covered by unit tests. ETL rules (`ETL-*`, source `etl:*`) catch Windows Update
 install/scan/download failures with their result code, USO errors, Autopilot
 and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).
+Rules can name the affected thing (`subject`), pull related events of any
+source from a time window around each hit into the finding (`correlate`) and
+mark themselves as a probable consequence of an earlier rule (`follows`); the
+design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Report sections for the next step
+
+Besides findings, flows and the timeline the Markdown report and the
+`--format llm` export (`<name>.norn-trace.llm.md`, masked unless `--no-mask`,
+at most ~190 KB) contain:
+
+- **Unmatched errors**: event-log errors no rule covers, grouped by
+  provider + event ID (+ process or code), with count, first/last time and one
+  example, sorted by time distance to the nearest blocker, then by frequency;
+  at most 50 groups, the rest is counted, never silently dropped.
+- **App deployment state**: MDM `EnterpriseDesktopAppManagement` MSI apps and
+  IME Win32 apps from registry dumps: ProductCode/app ID, name (from
+  MsiInstaller events), status text, last error with code text, creation time.
+- **OS/patch level**: build and UBR, hotpatch-related values and policies,
+  KB numbers mentioned in the package.
+
+The `llm` export adds a short header for an assistant and every event of all
+sources within ±15 minutes of each blocker.
 
 ## Error codes
 

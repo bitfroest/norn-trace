@@ -27,7 +27,7 @@ enum Cmd {
         /// Output folder (default: next to the first input)
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Formats, comma-separated: html,md,json
+        /// Formats, comma-separated: html,md,json,llm (llm = Markdown for an AI assistant)
         #[arg(long, default_value = "html,md,json")]
         format: String,
         /// Do NOT mask personal data
@@ -385,6 +385,7 @@ fn run_analyze(
             "html" => ("html", render::html(&rep)),
             "md" | "markdown" => ("md", render::markdown(&rep)),
             "json" => ("json", report::to_json(&rep)),
+            "llm" => ("llm.md", render::llm(&rep)),
             "" => continue,
             other => {
                 eprintln!("Error: unknown format {other}");

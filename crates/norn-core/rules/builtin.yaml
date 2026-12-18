@@ -447,6 +447,9 @@
 - id: ESP-POLICY-PROVIDERS-TIMEOUT
   severity: blocker
   rank: 5
+  follows:
+    rules: [HOTPATCH-MSI-C0000099, MSI-EVENTLOG-ERROR]
+    within: 180
   title: "ESP device preparation: policy providers did not report in time"
   match:
     regex: '(?i)(PolicyProvidersInstallation_TimedOut|Timed out waiting for all policy providers)'
@@ -776,13 +779,22 @@
 - id: HOTPATCH-MSI-C0000099
   severity: blocker
   rank: 10
-  detector: hotpatch_msi_c0000099
+  match:
+    regex: '(?is)Hotpatching failed.{0,600}?NtStatus:\s*0xc0000099'
+  subject: 'ProcessName:\s*([^\s,;]+)'
+  correlate:
+    regex: '(?i)(\[EventID 11719\]|\bError 1719\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?:.*\b1603\b|\[EventID 11708\] MsiInstaller|\[EventID 1924\]|EnterpriseDesktopAppManagement.{0,200}\b(LastError|Status)\b\W{0,3}(0x8|-2|30\b|0x1e\b))'
+    before: 2
+    after: 15
   title: "Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)"
   cause: "The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error."
   fix: "Microsoft workaround for KB5132043: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix."
   refs:
     - https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update
     - https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates
+  tests:
+    match: ['[EventID 153] Hotpatch-Loader (Application): Data=Hotpatching failed. BaseAddress: 0x10000000, BaseCheckSum: 0x1234,      ProcessName: MsiExec.exe, PID: 0x10, NtStatus: 0xc0000099, LoggingLocation: 0x4']
+    no_match: ['[EventID 153] Hotpatch-Loader (Application): Data=Hotpatching failed. ProcessName: app.exe, NtStatus: 0xc0000005', '[EventID 153] Microsoft-Windows-Kernel-Boot: Status=0; EnableDisableReason=102']
 
 - id: REBOOT-DURING-INSTALL
   severity: blocker

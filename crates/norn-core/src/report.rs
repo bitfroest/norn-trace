@@ -72,6 +72,17 @@ pub struct Report {
     pub archives: Vec<(String, String, usize)>,
     pub timeline: Vec<TimelineRow>,
     pub timeline_truncated: bool,
+    /// Event-log errors no rule covers (grouped, nearest to a blocker first).
+    pub unmatched_errors: crate::handoff::Unmatched,
+    /// App deployment state (MDM EnterpriseDesktopAppManagement, IME Win32Apps).
+    pub apps: Vec<crate::state::AppState>,
+    /// OS/patch level facts.
+    pub os: Vec<crate::state::OsFact>,
+    /// KB numbers mentioned in the events: kb, count, first, last, example.
+    pub kbs: Vec<(String, usize, String, String, String)>,
+    /// Rows of all sources around each blocker (LLM export).
+    #[serde(skip)]
+    pub windows: Vec<crate::handoff::Window>,
 }
 
 pub fn fmt_time(a: &Analysis, idx: usize) -> Option<String> {
@@ -541,6 +552,42 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .collect(),
         timeline: rows,
         timeline_truncated: truncated,
+        unmatched_errors: {
+            let covered: std::collections::HashSet<usize> = a
+                .hits
+                .iter()
+                .flat_map(|h| h.events.iter().copied())
+                .collect();
+            crate::handoff::unmatched_errors(
+                &a.events,
+                &covered,
+                &crate::handoff::blocker_times(a),
+                &m,
+            )
+        },
+        apps: a
+            .apps
+            .iter()
+            .map(|x| crate::state::AppState {
+                key: mp(&x.key),
+                file: mp(&x.file),
+                name: m(&x.name),
+                ..x.clone()
+            })
+            .collect(),
+        os: a
+            .os
+            .iter()
+            .map(|o| crate::state::OsFact {
+                source: mp(&o.source),
+                ..o.clone()
+            })
+            .collect(),
+        kbs: crate::state::kb_mentions(&a.events)
+            .into_iter()
+            .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
+            .collect(),
+        windows: crate::handoff::blocker_windows(a, 15, 80, &m),
     }
 }
 

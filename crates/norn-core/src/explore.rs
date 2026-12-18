@@ -258,6 +258,7 @@ fn kind_of(k: &str) -> crate::input::FileKind {
         "etl" => FileKind::Etl,
         "reg" => FileKind::Reg,
         "results.xml" => FileKind::ResultsXml,
+        "data" => FileKind::Data,
         _ => FileKind::Log,
     }
 }

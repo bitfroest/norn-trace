@@ -133,6 +133,7 @@ pub fn markdown(r: &Report) -> String {
         }
         let _ = writeln!(o);
     }
+    md_state(&mut o, r);
     if !r.clusters.is_empty() {
         let _ = writeln!(o, "## Repeated error lines\n");
         for c in r.clusters.iter().take(10) {
@@ -164,6 +165,190 @@ pub fn markdown(r: &Report) -> String {
         for (k, v) in &r.device {
             let _ = writeln!(o, "- {}: {}", k, md_inline(v));
         }
+    }
+    o
+}
+
+/// Sections that do not depend on a rule: unmatched errors, app deployment
+/// state, OS/patch level.
+fn md_state(o: &mut String, r: &Report) {
+    let u = &r.unmatched_errors;
+    if !u.groups.is_empty() {
+        let _ = writeln!(
+            o,
+            "## Unmatched errors\n\nEvent-log entries with level Error/Critical that no rule covers ({} of {} error entries; {} covered by findings), grouped by provider and event ID, nearest to a blocker first.\n",
+            u.total_errors - u.covered,
+            u.total_errors,
+            u.covered
+        );
+        for g in &u.groups {
+            let _ = writeln!(
+                o,
+                "- **{}** event {}{} · {}× · {} to {}{} · `{}`\n  `{}`",
+                md_text(&g.provider),
+                if g.event_id.is_empty() {
+                    "?"
+                } else {
+                    &g.event_id
+                },
+                if g.detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", md_text(&g.detail))
+                },
+                g.count,
+                g.first,
+                g.last,
+                g.minutes_to_blocker
+                    .map(|m| format!(" · {m} min from a blocker"))
+                    .unwrap_or_default(),
+                md_inline(&g.source).replace('`', "'"),
+                md_inline(&g.example).replace('`', "'")
+            );
+        }
+        if u.omitted_groups > 0 {
+            let _ = writeln!(
+                o,
+                "- … {} more groups ({} entries) not listed (limit {}).",
+                u.omitted_groups,
+                u.omitted_entries,
+                crate::handoff::MAX_GROUPS
+            );
+        }
+        let _ = writeln!(o);
+    }
+    if !r.apps.is_empty() {
+        let _ = writeln!(
+            o,
+            "## App deployment state\n\nFrom the registry of the package (MDM EnterpriseDesktopAppManagement, IME Win32Apps). MSI status values: {}\n",
+            crate::state::EDAM_STATUS_REF
+        );
+        let _ = writeln!(
+            o,
+            "| Kind | ID | Name | Version | Status | Last error | Created | Package |\n|---|---|---|---|---|---|---|---|"
+        );
+        for a in &r.apps {
+            let _ = writeln!(
+                o,
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                a.kind,
+                md_inline(&a.id),
+                md_text(&a.name),
+                md_text(&a.version),
+                match (a.status, a.status_text.is_empty()) {
+                    (Some(v), false) => format!("{v} {}", a.status_text),
+                    (Some(v), true) => v.to_string(),
+                    _ => String::new(),
+                },
+                match a.last_error {
+                    Some(0) => "0".to_string(),
+                    Some(e) => format!("0x{e:08X} {}", md_text(&a.last_error_text)),
+                    None => String::new(),
+                },
+                a.created,
+                md_text(&a.package)
+            );
+        }
+        let _ = writeln!(o);
+    }
+    if !r.os.is_empty() || !r.kbs.is_empty() {
+        let _ = writeln!(o, "## OS/patch level\n");
+        for f in &r.os {
+            let _ = writeln!(
+                o,
+                "- {}: `{}` ({})",
+                md_text(&f.label),
+                md_inline(&f.value).replace('`', "'"),
+                md_text(crate::report::file_name(&f.source))
+            );
+        }
+        for (kb, n, first, last, ex) in &r.kbs {
+            let _ = writeln!(
+                o,
+                "- {kb}: mentioned {n}× ({first} to {last}), e.g. `{}`",
+                md_inline(ex).replace('`', "'")
+            );
+        }
+        let _ = writeln!(o);
+    }
+}
+
+/// Markdown for handing the package over to an LLM (`--format llm`): rule
+/// findings, unmatched errors, app state, OS/patch level and a compact
+/// timeline around each blocker. Size-limited, masked like the report.
+pub fn llm(r: &Report) -> String {
+    const LIMIT: usize = 190_000;
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "# norn-trace handoff: Intune/Windows diagnostics package\n\n\
+         > Instructions for the assistant: this is an offline analysis of a device diagnostics package by norn-trace {}. \
+         Findings come from rules with sources; \"Unmatched errors\" are event-log errors no rule explains, \
+         sorted by closeness in time to a blocker. Explain the most likely root cause and the order of events, \
+         name the evidence (file, event ID, time) for every claim, separate facts from assumptions, \
+         and propose concrete next steps. Personal data is {}.\n",
+        r.version,
+        if r.masked { "masked (placeholders like <user-1>)" } else { "NOT masked" }
+    );
+    let s = &r.summary;
+    let _ = writeln!(
+        o,
+        "- Result: {}\n- Period: {} to {}\n- Blockers {} · warnings {} · context {}\n",
+        s.verdict,
+        s.first.as_deref().unwrap_or("?"),
+        s.last.as_deref().unwrap_or("?"),
+        s.blockers,
+        s.warnings,
+        s.context
+    );
+    if !r.coords.is_empty() {
+        for c in &r.coords {
+            let _ = writeln!(o, "- {}: {}", c.label, md_inline(&c.value));
+        }
+        let _ = writeln!(o);
+    }
+    let _ = writeln!(o, "## Findings\n");
+    for f in r
+        .findings
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Blocker | Severity::Warning))
+    {
+        md_finding(&mut o, f);
+    }
+    md_state(&mut o, r);
+    if !r.windows.is_empty() {
+        let _ = writeln!(
+            o,
+            "## Timeline around each blocker (±15 min, all sources, UTC)\n"
+        );
+        for w in &r.windows {
+            let _ = writeln!(o, "### {}\n\n{} to {}\n\n```text", w.title, w.from, w.to);
+            for row in &w.rows {
+                let _ = writeln!(o, "{row}");
+            }
+            let _ = writeln!(o, "```");
+            if w.omitted > 0 {
+                let _ = writeln!(o, "\n({} more rows in this window not shown)", w.omitted);
+            }
+            let _ = writeln!(o);
+            if o.len() > LIMIT {
+                break;
+            }
+        }
+    }
+    if !r.gaps.is_empty() {
+        let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
+        for g in &r.gaps {
+            let _ = writeln!(o, "- {}: {}", md_inline(&g.what), md_inline(&g.why));
+        }
+    }
+    if o.len() > LIMIT {
+        let mut end = LIMIT;
+        while !o.is_char_boundary(end) {
+            end -= 1;
+        }
+        o.truncate(end);
+        o.push_str("\n\n[cut at the size limit of the LLM export]\n");
     }
     o
 }

@@ -48,10 +48,21 @@ pub fn parse(text: &str) -> Vec<RegValue> {
         let value = if let Some(s) = rest.strip_prefix('"') {
             let end = find_unescaped_quote(s).unwrap_or(s.len());
             unescape(&s[..end])
-        } else if let Some(d) = rest.strip_prefix("dword:") {
-            u32::from_str_radix(d.trim(), 16)
+        } else if let Some(d) = strip_ci(rest, "dword:") {
+            u32::from_str_radix(d.trim().trim_start_matches("0x"), 16)
                 .map(|v| v.to_string())
                 .unwrap_or_else(|_| d.to_string())
+        } else if let Some(d) = strip_ci(rest, "qword:") {
+            // MDM diagnostics dumps write QWORD:<hex>
+            u64::from_str_radix(d.trim().trim_start_matches("0x"), 16)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|_| d.to_string())
+        } else if let Some(d) = strip_ci(rest, "multi_sz:") {
+            // MDM diagnostics dumps write MULTI_SZ:"a","b"
+            d.split("\",\"")
+                .map(|x| x.trim_matches('"'))
+                .collect::<Vec<_>>()
+                .join("; ")
         } else if rest.starts_with("hex(2):") || rest.starts_with("hex(7):") {
             decode_hex_utf16(rest.split_once(':').map(|x| x.1).unwrap_or(""))
         } else if let Some(q) = rest.strip_prefix("hex(b):") {
@@ -74,6 +85,11 @@ pub fn parse(text: &str) -> Vec<RegValue> {
         });
     }
     out
+}
+
+fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    (s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix))
+        .then(|| &s[prefix.len()..])
 }
 
 fn find_unescaped_quote(s: &str) -> Option<usize> {
@@ -119,5 +135,15 @@ mod tests {
         assert_eq!(v[1].value, "10");
         assert_eq!(v[2].name, "(Default)");
         assert_eq!(v[3].value, "AB");
+    }
+
+    #[test]
+    fn reads_reg_export_variants() {
+        let t = "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Contoso]\n\"A\"=DWORD:0x0000001E\n\"B\"=qword:0000000100000000\n\"C\"=multi_sz:\"x\",\"y\"\n";
+        let v = parse(t);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0].value, "30");
+        assert_eq!(v[1].value, "4294967296");
+        assert_eq!(v[2].value, "x; y");
     }
 }

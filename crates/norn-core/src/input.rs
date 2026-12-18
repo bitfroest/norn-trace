@@ -83,6 +83,9 @@ pub enum FileKind {
     Reg,
     ResultsXml,
     Etl,
+    /// XML/JSON/HTML/CSV reports: no events, but state facts (OS version)
+    /// and the full-text search.
+    Data,
 }
 
 #[derive(Debug)]
@@ -115,6 +118,7 @@ pub fn kind_label(k: Option<FileKind>) -> &'static str {
         Some(FileKind::Etl) => "etl",
         Some(FileKind::Reg) => "reg",
         Some(FileKind::ResultsXml) => "results.xml",
+        Some(FileKind::Data) => "data",
         None => "other",
     }
 }
@@ -478,6 +482,12 @@ pub fn classify(name: &str) -> Option<FileKind> {
     }
     if base.ends_with(".log") || base.ends_with(".txt") || base.ends_with(".lo_") {
         return Some(FileKind::Log);
+    }
+    if [".xml", ".json", ".html", ".htm", ".csv"]
+        .iter()
+        .any(|x| base.ends_with(x))
+    {
+        return Some(FileKind::Data);
     }
     None
 }

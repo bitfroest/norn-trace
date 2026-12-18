@@ -122,7 +122,7 @@ CLI für Skripte und Tickets.
 
 ```text
 norn-trace <zip|folder|file>                 # drag & drop mode: report next to the input
-norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json]
+norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json,llm]
                    [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
                    [--keep-extracted DIR]
 norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id 1000-1010,!7036]
@@ -189,7 +189,7 @@ zugeordnet.
 
 ## Regeln
 
-55 YAML-Regeln (23 Blocker, 19 Warnungen, 9 Kontext, 4 Rauschen) sind eingebaut;
+59 YAML-Regeln (26 Blocker, 19 Warnungen, 9 Kontext, 5 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
 Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen.
 Zeilenregeln bringen ihre eigenen Testzeilen mit; Detektorregeln (Neustart
@@ -199,6 +199,30 @@ Unit-Tests abgedeckt. ETL-Regeln (`ETL-*`, Quelle `etl:*`) erkennen
 Installations-, Such- und Download-Fehler von Windows Update mit ihrem
 Ergebniscode, USO-Fehler, Autopilot- und MDM-Fehler, fehlgeschlagene
 CSP-Befehle und beim Tracing verlorene Ereignisse. Siehe [docs/RULES.md](docs/RULES.md).
+Regeln können das betroffene Objekt benennen (`subject`), zeitnahe Ereignisse
+aus allen Quellen an den Befund hängen (`correlate`) und sich als
+wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`); die
+Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Berichtsabschnitte für den nächsten Schritt
+
+Der Markdown-Bericht und der Export `--format llm`
+(`<name>.norn-trace.llm.md`, maskiert ausser mit `--no-mask`, höchstens etwa
+190 KB) enthalten zusätzlich:
+
+- **Unmatched errors**: Ereignisprotokoll-Fehler, die keine Regel abdeckt,
+  gruppiert nach Provider + Event-ID (+ Prozess oder Code), mit Anzahl,
+  erster/letzter Zeit und einem Beispiel, sortiert nach zeitlichem Abstand zum
+  nächsten Blocker, dann nach Häufigkeit; höchstens 50 Gruppen, der Rest wird
+  gezählt, nie stillschweigend abgeschnitten.
+- **App deployment state**: MSI-Apps aus `EnterpriseDesktopAppManagement` und
+  IME-Win32-Apps aus Registry-Dumps mit ProductCode/App-ID, Name, Statustext,
+  letztem Fehler mit Codetext und Erstellzeit.
+- **OS/patch level**: Build und UBR, Hotpatch-Werte und -Richtlinien,
+  erwähnte KB-Nummern.
+
+Der `llm`-Export ergänzt einen kurzen Kopf für einen Assistenten und alle
+Ereignisse aller Quellen ±15 Minuten um jeden Blocker.
 
 ## Fehlercodes
 

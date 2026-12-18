@@ -834,3 +834,45 @@ fn search_all_files_of_sample() {
             .is_empty()
     );
 }
+
+/// LLM handoff over a synthetic package: findings, app deployment state from
+/// an MDM registry dump, OS/patch level and the size limit.
+#[test]
+fn llm_handoff_has_state_sections() {
+    let reg = "Windows Registry Editor Version 5.00\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\EnterpriseDesktopAppManagement\\S-0-0\\MSI\\{12345678-9abc-def0-1234-56789abcdef0}]\r\n\
+\"ProductVersion\"=\"1.2.3\"\r\n\"Status\"=dword:0000003c\r\n\"LastError\"=dword:80070643\r\n\
+\"DownloadUrlList\"=\"https://cdn.example.invalid/x/Contoso.msi\"\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion]\r\n\
+\"CurrentBuild\"=\"26200\"\r\n\"UBR\"=dword:000026af\r\n";
+    let dir = tmp("llm");
+    let p = dir.join("pkg.zip");
+    std::fs::write(
+        &p,
+        zip_with(&[
+            ("logs/agent.etl", synthetic_etl()),
+            ("MdmDiagReport_RegistryDump.reg", reg.as_bytes().to_vec()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let out = crate::render::llm(&r);
+    assert!(out.len() < 200 * 1024);
+    for s in [
+        "## Findings",
+        "## App deployment state",
+        "## OS/patch level",
+        "{12345678-9abc-def0-1234-56789abcdef0}",
+        "Enforcement Failed",
+        "0x80070643",
+        "UBR",
+        "9903",
+    ] {
+        assert!(out.contains(s), "missing {s}:\n{out}");
+    }
+}

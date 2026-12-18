@@ -42,6 +42,10 @@ pub struct Parsed {
     pub etl: Option<crate::etw::FileStats>,
     /// Key facts for the coordinates bar (host name, OS, ...).
     pub facts: Vec<crate::coords::Fact>,
+    /// App deployment state (registry exports).
+    pub apps: Vec<crate::state::AppState>,
+    /// OS/patch facts.
+    pub os: Vec<crate::state::OsFact>,
 }
 
 fn etl_note(r: &etl::EtlResult) -> String {
@@ -121,6 +125,7 @@ pub fn source_name(path: &str, kind: FileKind) -> String {
         }
         FileKind::Reg => "registry".into(),
         FileKind::ResultsXml => "results".into(),
+        FileKind::Data => "data".into(),
         FileKind::Etl => format!("etl:{}", etl_source(&lower)),
         FileKind::Log => {
             if lower.contains("/(") && lower.contains(") command ")
@@ -216,6 +221,14 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
             let text = crate::text::decode(&f.data);
             p.reg = reg::parse(&text);
             p.note = format!("{} values", p.reg.len());
+            p.apps = crate::state::apps_from_reg(&p.reg, &f.path);
+            p.os = crate::state::os_from_reg(&p.reg, &f.path);
+        }
+        FileKind::Data => {
+            p.kind = "data".into();
+            let text = crate::text::decode(&f.data);
+            p.os = crate::state::os_from_text(&text, &f.path);
+            p.note = "report file (no events; searchable)".into();
         }
         FileKind::ResultsXml => {
             p.kind = "results.xml".into();

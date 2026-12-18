@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.6.1] - 2026-12-18
+
+### Added
+- **Report sections for the next step** (Markdown report and the new
+  `--format llm`):
+  - *Unmatched errors*: event-log errors no rule covers, grouped by
+    provider + event ID (+ process or code), with count, first/last time and
+    an example, sorted by time distance to the nearest blocker, then by
+    frequency; at most 50 groups, the rest is counted.
+  - *App deployment state*: MDM `EnterpriseDesktopAppManagement` MSI apps and
+    IME Win32 apps from registry dumps (ProductCode/app ID, name from
+    MsiInstaller events, status text per the EnterpriseDesktopAppManagement
+    CSP, last error with code text, creation time).
+  - *OS/patch level*: build/UBR, hotpatch values and policies, mentioned KBs.
+- `--format llm` writes `<name>.norn-trace.llm.md`: assistant header,
+  findings, the sections above and every event of all sources within ±15
+  minutes of each blocker; masked by default, at most ~190 KB.
+- Generic rule fields `subject` (capture names the affected thing),
+  `correlate` (attach events of any source from a time window around each
+  hit) and `follows` (mark as probable consequence of earlier rules).
+  `docs/DESIGN.md` describes the design principles.
+- XML/JSON/HTML/CSV files are read as data files (OS facts from MDM
+  diagnostics reports) and searchable.
+- Registry dumps with `DWORD:`/`QWORD:`/`MULTI_SZ:` values (MDM diagnostics
+  format) are read.
+
+### Changed
+- `HOTPATCH-MSI-C0000099` is a plain regex rule using `subject` and
+  `correlate`; the special detector is gone. `ESP-POLICY-PROVIDERS-TIMEOUT`
+  names its cause via `follows`.
+- Code text of an app's last error prefers the general meaning
+  (Win32/HRESULT/NTSTATUS) over component-specific tables.
+
+### Fixed
+- Masking no longer replaces common file-name parts such as `device` or
+  `policy` and date-stamped parts of file names.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

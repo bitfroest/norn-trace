@@ -57,6 +57,44 @@ pub struct RuleDef {
     /// their consequences), then by hit count. Default 0.
     #[serde(default)]
     pub rank: i32,
+    /// Regex whose first capture group names the subject of a hit
+    /// (e.g. the process); hits with different subjects stay apart.
+    pub subject: Option<String>,
+    /// Attach the events matching `regex` within a time window around each
+    /// hit as evidence (e.g. the failures that follow a root cause).
+    pub correlate: Option<Correlate>,
+    /// Root causes this rule usually follows: if a hit of one of these rules
+    /// lies within `within` minutes before, the finding names it.
+    pub follows: Option<Follows>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Correlate {
+    pub regex: String,
+    /// Minutes before the hit.
+    #[serde(default = "default_before")]
+    pub before: i64,
+    /// Minutes after the hit.
+    #[serde(default = "default_after")]
+    pub after: i64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Follows {
+    pub rules: Vec<String>,
+    /// Minutes before the first hit of this rule.
+    #[serde(default = "default_within")]
+    pub within: i64,
+}
+
+fn default_before() -> i64 {
+    5
+}
+fn default_after() -> i64 {
+    15
+}
+fn default_within() -> i64 {
+    180
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +105,8 @@ pub struct Rule {
     source_re: Option<Regex>,
     component_re: Option<Regex>,
     min_level: Level,
+    pub subject_re: Option<Regex>,
+    pub correlate_re: Option<Regex>,
 }
 
 pub const DETECTORS: &[&str] = &[
@@ -77,7 +117,6 @@ pub const DETECTORS: &[&str] = &[
     "dsreg_not_joined",
     "dsreg_no_prt",
     "dsreg_no_mdm",
-    "hotpatch_msi_c0000099",
 ];
 
 impl Rule {
@@ -133,6 +172,18 @@ impl Rule {
             Some("warning") => Level::Warning,
             _ => Level::Info,
         };
+        let subject_re = def
+            .subject
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .map_err(ctx)?;
+        let correlate_re = def
+            .correlate
+            .as_ref()
+            .map(|c| Regex::new(&c.regex))
+            .transpose()
+            .map_err(ctx)?;
         Ok(Rule {
             def,
             re,
@@ -140,6 +191,8 @@ impl Rule {
             source_re,
             component_re,
             min_level,
+            subject_re,
+            correlate_re,
         })
     }
 

@@ -157,6 +157,12 @@ const STD_NAME_PARTS: &[&str] = &[
     "bak",
     "backup",
     "current",
+    "device",
+    "devicelink",
+    "policy",
+    "policies",
+    "settings",
+    "hardware",
 ];
 
 /// Public mail domains that are not the customer's.
@@ -400,8 +406,11 @@ impl Masker {
             if part.len() < 3
                 || STD_NAME_PARTS.contains(&lower.as_str())
                 || part
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b'.')
+                    .all(|b| b.is_ascii_digit() || b == b'-')
                 || pats().any_guid.is_match(&part)
                 || part.contains('@')
                 || self.mask_literals(&part) != part
