@@ -12,6 +12,7 @@
     <button data-view="findings" class="active" title="Errors, warnings and info of the package">Overview</button>
     <button data-view="explorer">Explorer</button>
     <button data-view="flows">Flows</button>
+    <button data-view="remediations" title="Intune Remediations (HealthScripts) per policy">Remediations</button>
     <button data-view="timeline">Timeline</button>
     <button data-view="sources">Sources &amp; gaps</button>
     <button data-view="logs">Logs</button>
@@ -33,6 +34,7 @@
       <button id="more-btn" title="More options">⋯</button>
       <div class="menu-items" id="more-menu" hidden>
         <label class="toggle menu-row" title="Keep every log line and every ETL event (like --full; slower). Applies to the next open; an open package is analysed again."><input type="checkbox" id="full"> All lines (slower)</label>
+        <button id="names-btn" title="Load names for GUIDs (CSV id,name or JSON, e.g. Graph export of deviceHealthScripts with id and displayName). Applies to the open and to later packages.">Load names (CSV/JSON)…</button>
         <button id="update-btn" title="Check GitHub for a new version">Check for updates</button>
         <button id="theme-btn" title="Light/dark">Light / dark theme</button>
       </div>
@@ -95,6 +97,11 @@
   <section id="flows" class="view" hidden>
     <div class="view-tools"><span class="muted" id="flow-note"></span><span class="fold-btns"><button data-fold="1">Expand all</button><button data-fold="0">Collapse all</button></span></div>
     <div id="flow-list"></div>
+  </section>
+
+  <section id="remediations" class="view" hidden>
+    <div class="view-tools"><span class="muted" id="rem-note"></span></div>
+    <div id="rem-list"></div>
   </section>
 
   <section id="timeline" class="view" hidden>

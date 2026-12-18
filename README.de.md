@@ -195,6 +195,36 @@ Installation → Exit-Code → Zuordnung → Erkennung) und pro Skript/Remediati
 auf Namen abgebildet werden. PSADT-Logs werden über den IMECache-Pfad ihrer App
 zugeordnet.
 
+### Remediations
+
+Der Abschnitt «Remediations» listet jede Intune-Remediation (Proactive
+Remediation, IME «HealthScripts») aus dem Paket, fehlschlagende zuerst: Zustand,
+Erkennungsergebnis vor und nach der Behebung, ob das Behebungsskript lief und
+mit welchem Exit-Code, letzter Ausgabe-/Fehlertext jedes Skripts,
+Fehler/Timeouts, Ausführungskontext, Versionen, Anzahl Läufe und letzter Lauf.
+Quellen: `HealthScripts.log`, der Registry-Schlüssel
+`HKLM\SOFTWARE\Microsoft\IntuneManagementExtension\SideCarPolicies\Scripts\Reports\<user>\<policy>\Result`
+(Teil des Intune-Diagnose-ZIPs) und, falls vorhanden,
+`IMECache\HealthScripts\<policy>_<ver>\*.ps1` (erste Zeilen und SHA-256).
+
+Das Gerät speichert den Anzeigenamen einer Remediation nicht, nur ihre GUID.
+Für Namen einmal exportieren und mit `--names DATEI` übergeben (Fenster:
+«⋯ → Load names (CSV/JSON)…»):
+
+- Graph Explorer (oder `Invoke-MgGraphRequest`), Berechtigung
+  `DeviceManagementConfiguration.Read.All`:
+  `GET https://graph.microsoft.com/beta/deviceManagement/deviceHealthScripts?$select=id,displayName`
+  → die JSON-Antwort unverändert speichern (bei mehreren Seiten `@odata.nextLink` folgen).
+- Oder eine beliebige CSV mit einer ID- und einer Namensspalte (`id,displayName`,
+  `;`- oder Tab-getrennt), z. B. aus dem Intune Admin Center (Geräte → Skripts und
+  Wartungen; die ID steht in der URL einer Remediation) oder aus
+  `GET …/deviceAppManagement/mobileApps?$select=id,displayName` für Apps und
+  `GET …/deviceManagement/deviceManagementScripts?$select=id,displayName` für
+  Plattform-Skripts.
+
+Namen sind Katalognamen des Admins (wie App-Namen); mit Mask werden sie wie
+App-Namen maskiert.
+
 ## Regeln
 
 59 YAML-Regeln (26 Blocker, 19 Warnungen, 9 Kontext, 5 Rauschen) sind eingebaut;

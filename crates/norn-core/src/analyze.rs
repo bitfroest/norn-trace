@@ -43,6 +43,9 @@ pub struct Options {
     /// for providers whose schema is neither embedded nor built in. Default:
     /// the paths in `NORN_TRACE_ETW_SCHEMAS` (separated like PATH).
     pub etw_schemas: Vec<PathBuf>,
+    /// Names files (CSV/JSON id,name, e.g. a Graph export of
+    /// deviceHealthScripts) for GUIDs whose name is not in the package.
+    pub names: Vec<PathBuf>,
 }
 
 /// Default memory budget (MB), overridable with `NORN_TRACE_MEM_LIMIT_MB`.
@@ -69,6 +72,7 @@ impl Default for Options {
             etw_schemas: std::env::var_os("NORN_TRACE_ETW_SCHEMAS")
                 .map(|v| std::env::split_paths(&v).collect())
                 .unwrap_or_default(),
+            names: Vec::new(),
         }
     }
 }
@@ -130,6 +134,8 @@ pub struct Analysis {
     pub apps: Vec<crate::state::AppState>,
     /// OS/patch facts.
     pub os: Vec<crate::state::OsFact>,
+    /// Intune Remediations (HealthScripts) per policy GUID.
+    pub remediations: Vec<crate::remediations::Remediation>,
 }
 
 impl Analysis {
@@ -142,8 +148,24 @@ impl Analysis {
     pub fn subject_label(&self, id: &str) -> String {
         match self.names.get(id) {
             Some(n) => format!("{n} ({id})"),
-            None => id.to_string(),
+            None => match self.remediations.iter().find(|r| r.id == id) {
+                Some(r) => format!("{} ({id})", r.label()),
+                None => id.to_string(),
+            },
         }
+    }
+    /// Apply a names file (id → name) to apps, flows and remediations; names
+    /// from the file win over names found in the logs.
+    pub fn apply_names(&mut self, names: &BTreeMap<String, String>) {
+        for (k, v) in names {
+            self.names.insert(k.clone(), v.clone());
+        }
+        for f in self.flows.iter_mut() {
+            if let Some(n) = names.get(&f.id) {
+                f.name = Some(n.clone());
+            }
+        }
+        crate::remediations::apply_names(&mut self.remediations, names);
     }
     pub fn count_severity(&self, s: Severity) -> usize {
         self.hits
@@ -226,6 +248,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut etl_agg = EtlAggregate::default();
     let mut apps: Vec<crate::state::AppState> = Vec::new();
     let mut os: Vec<crate::state::OsFact> = Vec::new();
+    let mut sidecar: Vec<parse::reg::RegValue> = Vec::new();
+    // names files are read first: a wrong path fails before the long parse
+    let mut names_file: BTreeMap<String, String> = BTreeMap::new();
+    for p in &opts.names {
+        names_file.extend(crate::remediations::load_names(p)?);
+    }
 
     // Schemas embedded in merged traces apply to every ETL file of the bundle.
     let mut pool = crate::etw::SchemaPool::default();
@@ -295,6 +323,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             dsreg_state = Some(ds);
         }
         if !p.reg.is_empty() {
+            sidecar.extend(
+                p.reg
+                    .iter()
+                    .filter(|v| v.key.contains("SideCarPolicies"))
+                    .cloned(),
+            );
             registry_facts(&p.reg, &f.path, &mut all, &mut installed);
             facts.extend(crate::coords::from_reg(&p.reg, &f.path));
         }
@@ -515,8 +549,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             a.name = n.clone();
         }
     }
+    let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
     crate::progress::report(&opts.progress, "done", 1, 1);
-    Ok(Analysis {
+    let mut analysis = Analysis {
         inputs: opts
             .inputs
             .iter()
@@ -550,7 +585,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         etl_pool: pool,
         apps,
         os,
-    })
+        remediations,
+    };
+    if !names_file.is_empty() {
+        analysis.apply_names(&names_file);
+    }
+    Ok(analysis)
 }
 
 /// Events, files, first and last time of one undecoded provider.

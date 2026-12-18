@@ -61,6 +61,11 @@ enum Cmd {
         /// decodes manifest events whose schema is neither embedded nor built in
         #[arg(long, value_name = "FILE")]
         etw_schemas: Vec<PathBuf>,
+        /// Names for GUIDs (repeatable): CSV id,name or JSON, e.g. a Graph export of
+        /// deviceHealthScripts (id, displayName) or mobileApps; shown for remediations,
+        /// apps and scripts whose name is not in the package
+        #[arg(long, value_name = "FILE")]
+        names: Vec<PathBuf>,
     },
     /// List the records of all event logs (.evtx) of a package, filtered and sorted
     Events {
@@ -194,6 +199,7 @@ fn main() -> ExitCode {
             full,
             quiet,
             etw_schemas,
+            names,
         } => {
             let tz = match tz.as_deref().map(timeline::parse_tz) {
                 Some(None) => {
@@ -218,6 +224,7 @@ fn main() -> ExitCode {
                 } else {
                     etw_schemas
                 },
+                names,
                 ..Default::default()
             };
             run_analyze(&opts, out, &format, !no_mask, quiet)
@@ -406,6 +413,19 @@ fn run_analyze(
             "Blockers {} · warnings {} · context {} · noise {} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
             s.blockers, s.warnings, s.context, s.noise, s.flows, s.flows_failed, rep.gaps.len(), s.events, s.files, s.duration_ms
         );
+        for x in rep
+            .remediations
+            .iter()
+            .filter(|x| norn_core::remediations::state_rank(&x.state) < 2)
+        {
+            println!(
+                "  Remediation {}: {} ({}) – {}",
+                x.state,
+                x.label(),
+                x.id,
+                x.reason
+            );
+        }
         for f in rep
             .findings
             .iter()

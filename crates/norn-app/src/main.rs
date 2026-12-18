@@ -36,6 +36,9 @@ struct Session {
     ev_filtered: Vec<usize>,
     /// Decoded evtx/ETL rows for the search over all files (built on first use).
     search_index: Option<std::sync::Arc<search::Index>>,
+    /// Names loaded from a names file (id → name); applied to every package
+    /// opened in this session.
+    names: std::collections::BTreeMap<String, String>,
 }
 
 struct AppState {
@@ -124,6 +127,10 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
     if s.analysis.is_none() {
         s.masked = true;
     }
+    let mut a = a;
+    if !s.names.is_empty() {
+        a.apply_names(&s.names);
+    }
     // the previous analysis (its in-memory contents and spill folder) is dropped here
     s.analysis = Some(a);
     s.filter_key.clear();
@@ -134,6 +141,37 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
     s.ev_filtered.clear();
     s.search_index = None;
     report_json(&s)
+}
+
+/// Load a names file (CSV/JSON id,name, e.g. a Graph export of
+/// deviceHealthScripts) and apply it to the open package and every package
+/// opened later in this session. Returns the report, or null when cancelled.
+#[tauri::command]
+fn load_names(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let Some(path) = app
+        .dialog()
+        .file()
+        .add_filter("Names (CSV/JSON)", &["csv", "json", "txt", "tsv"])
+        .blocking_pick_file()
+        .and_then(|p| p.into_path().ok())
+    else {
+        return Ok(serde_json::Value::Null);
+    };
+    let names = norn_core::remediations::load_names(&path)?;
+    let state = app.state::<AppState>();
+    let mut s = lock(&state);
+    let n = names.len();
+    s.names.extend(names.clone());
+    if let Some(a) = s.analysis.as_mut() {
+        a.apply_names(&names);
+    }
+    let mut v = if s.analysis.is_some() {
+        report_json(&s)?
+    } else {
+        serde_json::json!({})
+    };
+    v["names_loaded"] = serde_json::json!(n);
+    Ok(v)
 }
 
 #[tauri::command]
@@ -800,6 +838,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             hello,
             pick_input,
+            load_names,
             open_paths,
             set_mask,
             coords_real,

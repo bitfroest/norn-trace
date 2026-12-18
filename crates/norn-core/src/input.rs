@@ -14,6 +14,8 @@ use std::sync::{Arc, OnceLock};
 
 /// Files larger than this are not read (reported as gap).
 pub const MAX_FILE: u64 = 400 * 1024 * 1024;
+/// Largest cached remediation script kept for the report.
+const MAX_SCRIPT: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 4;
 
 /// Memory budget for the unpacked package (Explorer contents).
@@ -362,6 +364,9 @@ pub struct Bundle {
     pub read_etl: bool,
     /// Every file of the unpacked package.
     pub tree: Vec<TreeEntry>,
+    /// Cached remediation scripts (`IMECache\\HealthScripts\\<id>_<ver>\\*.ps1`),
+    /// kept even when the Explorer contents are not.
+    pub scripts: Vec<(String, Vec<u8>)>,
     /// `--keep-extracted` folder: every member is written there.
     pub workdir: Option<WorkDir>,
     /// Keep the contents of the members for the Explorer at all.
@@ -381,6 +386,12 @@ impl Bundle {
     /// Whether the bytes of an irrelevant member should be read at all.
     fn wants_contents(&self) -> bool {
         self.keep_contents || self.workdir.is_some()
+    }
+
+    /// Whether the bytes of an irrelevant member should be read: Explorer
+    /// contents wanted, or a cached remediation script (small, always read).
+    fn wants_member(&self, name: &str) -> bool {
+        self.wants_contents() || crate::remediations::is_script_path(name)
     }
 
     /// Where the bytes of a member are kept: `--keep-extracted` folder, memory
@@ -422,6 +433,11 @@ impl Bundle {
         data: Option<Arc<Vec<u8>>>,
         size: u64,
     ) {
+        if let Some(d) = &data {
+            if d.len() <= MAX_SCRIPT && crate::remediations::is_script_path(logical) {
+                self.scripts.push((logical.to_string(), d.to_vec()));
+            }
+        }
         let content = match data {
             Some(d) => self.store(logical, d),
             None => Content::None,
@@ -434,6 +450,11 @@ impl Bundle {
         });
     }
     fn record_on_disk(&mut self, logical: &str, kind: Option<FileKind>, p: &Path, size: u64) {
+        if size as usize <= MAX_SCRIPT && crate::remediations::is_script_path(logical) {
+            if let Ok(d) = std::fs::read(p) {
+                self.scripts.push((logical.to_string(), d));
+            }
+        }
         self.tree.push(TreeEntry {
             path: logical.to_string(),
             size,
@@ -715,7 +736,7 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
         let nested = is_zip(&name) || is_cab(&name);
         let Some(kind) = classify(&name).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
-            if b.wants_contents() && f.size() <= MAX_FILE {
+            if b.wants_member(&member) && f.size() <= MAX_FILE {
                 let mut data = Vec::with_capacity(f.size() as usize);
                 if f.read_to_end(&mut data).is_ok() {
                     let n = data.len() as u64;
@@ -774,7 +795,7 @@ fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         let nested = is_zip(&clean) || is_cab(&clean);
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
-            if b.wants_contents() && (m.size as u64) <= MAX_FILE {
+            if b.wants_member(&member) && (m.size as u64) <= MAX_FILE {
                 extra.push((i, member));
             } else {
                 b.record(&member, None, None, m.size as u64);
@@ -886,7 +907,7 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
             b.skipped += 1;
             let mut buf = Vec::new();
-            let ok = b.wants_contents()
+            let ok = b.wants_member(&member)
                 && (size as u64) <= MAX_FILE
                 && cab
                     .read_file(&name)

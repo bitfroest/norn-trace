@@ -376,6 +376,7 @@ function renderAll() {
   renderSummary();
   renderFindings();
   renderFlows();
+  renderRemediations();
   renderTimeline();
   renderSources();
 }
@@ -542,6 +543,55 @@ function renderFlows() {
   $("flow-list").innerHTML = (group("grp:flows-failed", "Failed", "b", "did not finish successfully", true, failed) +
     group("grp:flows-other", "Succeeded / other", "", "installed, detected, running or unknown", false, rest)) || '<p class="muted">No flows detected.</p>';
 }
+// ---------- remediations (one row per policy GUID, failing first)
+const REM_BAD = { error: "b", failing: "b", issue: "w" };
+function remCells(x) {
+  const yn = (b) => b == null ? "–" : (b ? "compliant" : "not compliant");
+  const ex = (c) => c == null ? "" : ` · exit ${c}`;
+  return [yn(x.pre_detect) + ex(x.detect_exit), x.remediation_ran ? "ran" + ex(x.remediate_exit) : "not run", yn(x.post_detect) + ex(x.post_exit)];
+}
+function remHtml(x, i) {
+  const label = x.name || `Remediation ${x.id.slice(0, 8)}`;
+  const [d, r, p] = remCells(x);
+  const texts = [["Detection output", x.detect_output], ["Detection error", x.detect_error], ["Remediation output", x.remediate_output], ["Remediation error", x.remediate_error], ["Detection after remediation output", x.post_output], ["Detection after remediation error", x.post_error]]
+    .filter(([, v]) => v).map(([k, v]) => `<div><b>${k}</b><pre class="mono">${esc(v)}</pre></div>`).join("");
+  const scripts = (x.scripts || []).map((s) => `<div><b>Script ${esc(s.role)} v${esc(s.version || "")}</b> <span class="muted mono">${esc(s.path)} · ${s.size} bytes · SHA-256 ${esc(s.sha256)}</span><pre class="mono">${esc(s.head.join("\n"))}</pre></div>`).join("");
+  const reg = (x.registry || []).map(([k, v]) => `<div class="muted mono">${esc(k)} = ${esc(v)}</div>`).join("");
+  const errs = (x.errors || []).map((e) => `<div class="mono bad">${withCodes(e)}</div>`).join("");
+  const body = `<div class="steps">
+    <div>${esc(x.reason)}</div>
+    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${x.context ? " · " + esc(x.context) + " context" : ""} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
+    <table class="grid"><tbody><tr><td>Detection</td><td>${esc(d)}</td></tr><tr><td>Remediation</td><td>${esc(r)}</td></tr><tr><td>Detection afterwards</td><td>${esc(p)}</td></tr></tbody></table>
+    ${texts}${errs}${scripts}${reg}
+    <div><button class="rem-tl" data-rem-i="${i}" title="Show the timeline lines of this remediation">Timeline (${x.events.length} lines)</button>${x.last_event != null ? ` <button class="rem-log" data-event="${x.last_event}" title="Open the start of the last run in the Logs view">Last run in Logs</button>` : ""}</div>
+  </div>`;
+  return fold("rem:" + x.id, REM_BAD[x.state] === "b", `<span class="badge ${REM_BAD[x.state] || ""}">${esc(x.state)}</span><b>${esc(label)}</b><span class="muted">${esc(d)} → ${esc(r)} → ${esc(p)}${x.last_run ? " · last " + esc(x.last_run) : ""}</span>`, body, "flow");
+}
+function renderRemediations() {
+  const list = report.remediations || [];
+  const bad = list.filter((x) => REM_BAD[x.state] === "b").length;
+  $("rem-note").textContent = list.length ? `${list.length} remediations, ${bad} failing or with errors. The display name is not stored on the device; load a names file (⋯ → Load names) to see it.` : "";
+  $("rem-list").innerHTML = list.map(remHtml).join("") || '<p class="muted">No Intune Remediations (HealthScripts) in this package.</p>';
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".rem-tl");
+  if (!b) return;
+  const x = report.remediations[Number(b.dataset.remI)];
+  $("tl-search").value = x.id;
+  renderTimeline();
+  show("timeline");
+});
+$("names-btn").onclick = async () => {
+  $("more-menu").hidden = true;
+  try {
+    const r = await invoke("load_names");
+    if (r == null) return;
+    const n = r.names_loaded;
+    if (r.summary) { report = r; renderAll(); }
+    status(`${n} names loaded` + (r.summary ? "" : "; applied to the next package"));
+  } catch (e) { status("Names file: " + e, true); }
+};
+
 function openFlow(i) {
   show("flows");
   const el = document.querySelector(`#flow-list [data-flow-i="${i}"]`);

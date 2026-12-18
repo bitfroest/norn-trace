@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.6.5] - 2026-12-18
+
+### Added
+- **Remediations section** (HTML, Markdown, LLM export, JSON, window tab
+  "Remediations"): one row per Intune Remediation (IME HealthScripts) policy
+  GUID with name (if known), version(s), run context (system/user), number of
+  runs, first/last run, detection result before remediation (compliant / not
+  compliant, exit code), whether the remediation script ran and its exit
+  code, the detection result afterwards, the latest `std output`/`err output`
+  of each script (max. 600 characters), errors and timeouts and an overall
+  state (`error`, `failing`, `issue`, `unknown`, `remediated`, `ok`), failing
+  first. Sources: `HealthScripts.log` (`[HS]` lines), the registry result the
+  IME reports (`SideCarPolicies\Scripts\Reports\<user>\<policy>\Result`:
+  `PreRemediationDetectScriptOutput/Error`, `RemediationScriptErrorDetails`,
+  `PostRemediationDetectScriptOutput/Error`, exit codes) and cached scripts in
+  `IMECache\HealthScripts\<policy>_<ver>\` (first lines and SHA-256). Each
+  row links to its timeline lines; the CLI prints failing remediations.
+- Timeline rows, findings and flows of a remediation carry a label: its name,
+  or `Remediation 1a2b3c4d (<guid>)` when the name is unknown.
+- **Names for GUIDs**: `analyze --names FILE` (repeatable) and in the window
+  "⋯ → Load names (CSV/JSON)…" read CSV (`id,name`, any header like
+  `id,displayName`, `;`/tab separated, or two columns without header) or
+  JSON (Graph export `{"value":[{"id":…,"displayName":…}]}`, arrays,
+  `{guid: name}` maps). The names apply to remediations, apps and scripts;
+  the name of a remediation is not stored on the device.
+
 ## [0.6.4] - 2026-12-18
 
 ### Fixed

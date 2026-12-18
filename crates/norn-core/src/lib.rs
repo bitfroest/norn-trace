@@ -16,6 +16,7 @@ pub mod mask;
 pub mod model;
 pub mod parse;
 pub mod progress;
+pub mod remediations;
 pub mod render;
 pub mod report;
 pub mod rules;

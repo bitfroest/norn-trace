@@ -169,9 +169,119 @@ pub fn markdown(r: &Report) -> String {
     o
 }
 
+fn yes_no(b: Option<bool>) -> &'static str {
+    match b {
+        Some(true) => "compliant",
+        Some(false) => "not compliant",
+        None => "–",
+    }
+}
+
+fn exit_txt(c: Option<i64>) -> String {
+    c.map(|c| format!("exit {c}")).unwrap_or_default()
+}
+
+/// Detection/remediation/post columns of one remediation as short texts.
+pub fn remediation_cells(x: &crate::remediations::Remediation) -> (String, String, String) {
+    let det = format!("{} {}", yes_no(x.pre_detect), exit_txt(x.detect_exit))
+        .trim()
+        .to_string();
+    let rem = if x.remediation_ran {
+        format!("ran {}", exit_txt(x.remediate_exit))
+            .trim()
+            .to_string()
+    } else {
+        "not run".to_string()
+    };
+    let post = format!("{} {}", yes_no(x.post_detect), exit_txt(x.post_exit))
+        .trim()
+        .to_string();
+    (det, rem, post)
+}
+
+/// Output/error texts of one remediation: (label, text).
+pub fn remediation_texts(x: &crate::remediations::Remediation) -> Vec<(&'static str, &str)> {
+    [
+        ("Detection output", &x.detect_output),
+        ("Detection error", &x.detect_error),
+        ("Remediation output", &x.remediate_output),
+        ("Remediation error", &x.remediate_error),
+        ("Detection after remediation output", &x.post_output),
+        ("Detection after remediation error", &x.post_error),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.as_deref().map(|v| (k, v)))
+    .collect()
+}
+
+fn md_remediations(o: &mut String, r: &Report) {
+    if r.remediations.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        o,
+        "## Remediations ({})
+",
+        r.remediations.len()
+    );
+    let _ = writeln!(
+        o,
+        "| State | Remediation | Version | Context | Runs | Last run | Detection | Remediation | After |\n|---|---|---|---|---|---|---|---|---|"
+    );
+    for x in &r.remediations {
+        let (d, m, p) = remediation_cells(x);
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            x.state,
+            md_inline(&format!("{} ({})", x.label(), x.id)),
+            x.versions.join(", "),
+            x.context.as_deref().unwrap_or(""),
+            x.runs,
+            x.last_run.as_deref().unwrap_or(""),
+            d,
+            m,
+            p
+        );
+    }
+    let _ = writeln!(o);
+    for x in r
+        .remediations
+        .iter()
+        .filter(|x| crate::remediations::state_rank(&x.state) < 3)
+    {
+        let _ = writeln!(
+            o,
+            "### {} – {}
+",
+            md_inline(&x.label()),
+            x.state
+        );
+        let _ = writeln!(o, "- Policy: `{}` · {}", x.id, md_inline(&x.reason));
+        for (k, v) in remediation_texts(x) {
+            let _ = writeln!(o, "- {k}: `{}`", md_inline(v).replace('`', "'"));
+        }
+        for e in &x.errors {
+            let _ = writeln!(o, "- Error: `{}`", md_inline(e).replace('`', "'"));
+        }
+        for sf in &x.scripts {
+            let _ = writeln!(
+                o,
+                "- Script {} ({} bytes, SHA-256 {}): `{}`",
+                sf.role,
+                sf.size,
+                sf.sha256,
+                md_inline(sf.head.first().map(|s| s.as_str()).unwrap_or("")).replace('`', "'")
+            );
+        }
+        let _ = writeln!(o);
+    }
+}
+
 /// Sections that do not depend on a rule: unmatched errors, app deployment
 /// state, OS/patch level.
 fn md_state(o: &mut String, r: &Report) {
+    md_remediations(o, r);
     let u = &r.unmatched_errors;
     if !u.groups.is_empty() {
         let _ = writeln!(
@@ -634,6 +744,7 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</table>");
     }
 
+    html_remediations(&mut o, r);
     let _ = write!(o, "<h2>Flows ({})</h2>", r.flows.len());
     let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
     for f in &r.flows {
@@ -700,7 +811,8 @@ pub fn html(r: &Report) -> String {
     for row in &r.timeline {
         let _ = write!(
             o,
-            "<tr data-sev=\"{}\"><td class=\"muted\">{}</td><td><span class=\"sev {}\">{}</span>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+            "<tr id=\"ev-{}\" data-sev=\"{}\"><td class=\"muted\">{}</td><td><span class=\"sev {}\">{}</span>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+            row.event,
             esc(&row.severity),
             esc(row.time.as_deref().unwrap_or("")),
             esc(&row.severity),
@@ -805,6 +917,94 @@ pub fn chip_placeholders(html: &str) -> String {
         rest = &rest[end..];
     }
     out
+}
+
+fn html_remediations(o: &mut String, r: &Report) {
+    if r.remediations.is_empty() {
+        return;
+    }
+    let in_tl: std::collections::HashSet<usize> = r.timeline.iter().map(|t| t.event).collect();
+    let _ = write!(
+        o,
+        "<h2>Remediations ({})</h2><p class=\"muted\">Intune Remediations (IME HealthScripts) per policy, failing first. The name is not stored on the device: it comes from a log line or a names file (--names), otherwise the short GUID is shown.</p><table><tr><th>State</th><th>Remediation</th><th>Version</th><th>Context</th><th>Runs</th><th>Last run</th><th>Detection</th><th>Remediation</th><th>After</th></tr>",
+        r.remediations.len()
+    );
+    for x in &r.remediations {
+        let (d, m, p) = remediation_cells(x);
+        let bad = crate::remediations::state_rank(&x.state) < 2;
+        let mut more = String::new();
+        let _ = write!(more, "<div>{}</div>", esc(&x.reason));
+        for (k, v) in remediation_texts(x) {
+            let _ = write!(
+                more,
+                "<div><b>{}</b><pre class=\"mono\">{}</pre></div>",
+                esc(k),
+                esc(v)
+            );
+        }
+        for e in &x.errors {
+            let _ = write!(more, "<div class=\"bad mono\">{}</div>", esc(e));
+        }
+        if let Some(sc) = &x.schedule {
+            let _ = write!(more, "<div class=\"muted mono\">schedule {}</div>", esc(sc));
+        }
+        for (k, v) in &x.registry {
+            let _ = write!(
+                more,
+                "<div class=\"muted mono\">{} = {}</div>",
+                esc(k),
+                esc(v)
+            );
+        }
+        for sf in &x.scripts {
+            let _ = write!(
+                more,
+                "<div><b>Script {} v{}</b> <span class=\"muted mono\">{} · {} bytes · SHA-256 {}</span><pre class=\"mono\">{}</pre></div>",
+                esc(&sf.role),
+                esc(sf.version.as_deref().unwrap_or("")),
+                esc(&sf.path),
+                sf.size,
+                esc(&sf.sha256),
+                esc(&sf.head.join("\n"))
+            );
+        }
+        let shown: Vec<usize> = x
+            .events
+            .iter()
+            .copied()
+            .filter(|i| in_tl.contains(i))
+            .collect();
+        let links: Vec<String> = shown[shown.len().saturating_sub(12)..]
+            .iter()
+            .map(|i| format!("<a href=\"#ev-{i}\">#{i}</a>"))
+            .collect();
+        if !links.is_empty() {
+            let _ = write!(
+                more,
+                "<div class=\"muted\">Timeline ({} lines, last {}): {}</div>",
+                x.events.len(),
+                links.len(),
+                links.join(" ")
+            );
+        }
+        let _ = write!(
+            o,
+            "<tr><td class=\"{}\">{}</td><td>{}<div class=\"muted mono\">{}</div><details><summary>details</summary>{}</details></td><td>{}</td><td>{}</td><td>{}</td><td class=\"muted\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            if bad { "bad" } else { "" },
+            esc(&x.state),
+            esc(&x.label()),
+            esc(&x.id),
+            more,
+            esc(&x.versions.join(", ")),
+            esc(x.context.as_deref().unwrap_or("")),
+            x.runs,
+            esc(x.last_run.as_deref().unwrap_or("")),
+            esc(&d),
+            esc(&m),
+            esc(&p)
+        );
+    }
+    let _ = write!(o, "</table>");
 }
 
 fn html_finding(o: &mut String, f: &Finding) {

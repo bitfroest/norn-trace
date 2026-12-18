@@ -137,7 +137,7 @@ double-clicked. The window is for people, the CLI for scripts and tickets.
 norn-trace <zip|folder|file>                 # drag & drop mode: report next to the input
 norn-trace analyze <zip|dir|file...> [--out DIR] [--format html,md,json,llm]
                    [--no-mask] [--last-run] [--rules DIR] [--tz +01:00] [--no-etl] [--full]
-                   [--keep-extracted DIR] [--etw-schemas FILE]
+                   [--keep-extracted DIR] [--etw-schemas FILE] [--names FILE]
 norn-trace events <zip|dir|file...> [--level error,warning] [--provider X] [--id 1000-1010,!7036]
                   [--from 2026-12-01] [--to "2026-12-02 18:00"] [--grep TEXT]
                   [--sort time|level|provider|event_id|channel|file] [--desc] [--limit N] [--json]
@@ -197,6 +197,36 @@ Flows are grouped per Win32/WinGet app (policy → download → hash → install
 exit code → mapping → detection) and per script/remediation (detection →
 remediation → post-detection), with GUIDs mapped to names from the IME policy
 payloads. PSADT logs are linked to their app via the IMECache path.
+
+### Remediations
+
+The "Remediations" section lists every Intune Remediation (proactive
+remediation, IME "HealthScripts") the package shows, failing first: state,
+detection result before and after, whether the remediation script ran and
+its exit code, the last output/error text of each script, errors/timeouts,
+run context, versions, number of runs and the last run. Sources:
+`HealthScripts.log`, the registry key
+`HKLM\SOFTWARE\Microsoft\IntuneManagementExtension\SideCarPolicies\Scripts\Reports\<user>\<policy>\Result`
+(part of the Intune diagnostics ZIP) and, when present,
+`IMECache\HealthScripts\<policy>_<ver>\*.ps1` (first lines and SHA-256).
+
+The device does not store the display name of a remediation, only its GUID.
+To see names, export them once and pass the file with `--names FILE` (window:
+"⋯ → Load names (CSV/JSON)…"):
+
+- Graph Explorer (or `Invoke-MgGraphRequest`), permission
+  `DeviceManagementConfiguration.Read.All`:
+  `GET https://graph.microsoft.com/beta/deviceManagement/deviceHealthScripts?$select=id,displayName`
+  → save the JSON response as is (follow `@odata.nextLink` for more than one page).
+- Or any CSV with an id and a name column (`id,displayName`, `;` or tab
+  separated), e.g. built from the Intune admin center (Devices → Scripts and
+  remediations; the id is in the URL of a remediation) or from
+  `GET …/deviceAppManagement/mobileApps?$select=id,displayName` for apps and
+  `GET …/deviceManagement/deviceManagementScripts?$select=id,displayName` for
+  platform scripts.
+
+Names are admin catalog names (like app names); with Mask on they are masked
+like app names.
 
 ## Rules
 

@@ -78,6 +78,8 @@ pub struct Report {
     pub apps: Vec<crate::state::AppState>,
     /// OS/patch level facts.
     pub os: Vec<crate::state::OsFact>,
+    /// Intune Remediations per policy GUID, failing first.
+    pub remediations: Vec<crate::remediations::Remediation>,
     /// KB numbers mentioned in the events: kb, count, first, last, example.
     pub kbs: Vec<(String, usize, String, String, String)>,
     /// Rows of all sources around each blocker (LLM export).
@@ -581,6 +583,37 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .map(|o| crate::state::OsFact {
                 source: mp(&o.source),
                 ..o.clone()
+            })
+            .collect(),
+        remediations: a
+            .remediations
+            .iter()
+            .map(|x| {
+                let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
+                crate::remediations::Remediation {
+                    name: mo(&x.name),
+                    first_run: x.first_event.and_then(|i| fmt_time(a, i)),
+                    last_run: x.last_event.and_then(|i| fmt_time(a, i)),
+                    detect_output: mo(&x.detect_output),
+                    detect_error: mo(&x.detect_error),
+                    remediate_output: mo(&x.remediate_output),
+                    remediate_error: mo(&x.remediate_error),
+                    post_output: mo(&x.post_output),
+                    post_error: mo(&x.post_error),
+                    reason: m(&x.reason),
+                    errors: x.errors.iter().map(|v| m(v)).collect(),
+                    registry: x.registry.iter().map(|(k, v)| (k.clone(), m(v))).collect(),
+                    scripts: x
+                        .scripts
+                        .iter()
+                        .map(|sf| crate::remediations::ScriptFile {
+                            path: mp(&sf.path),
+                            head: sf.head.iter().map(|l| m(l)).collect(),
+                            ..sf.clone()
+                        })
+                        .collect(),
+                    ..x.clone()
+                }
             })
             .collect(),
         kbs: crate::state::kb_mentions(&a.events)
