@@ -1,6 +1,6 @@
 //! Markdown and self-contained HTML output.
 
-use crate::model::{Finding, Severity, SourceRef};
+use crate::model::{Finding, Flow, Severity, SourceRef};
 use crate::report::Report;
 use std::fmt::Write;
 
@@ -122,14 +122,15 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o, "## Failed flows\n");
         let _ = writeln!(
             o,
-            "| Kind | App/script | Outcome | Last exit code | Last attempt |\n|---|---|---|---|---|"
+            "| Kind | App/script | Context | Outcome | Last exit code | Last attempt |\n|---|---|---|---|---|---|"
         );
         for f in failed {
             let _ = writeln!(
                 o,
-                "| {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} |",
                 f.kind,
                 md_inline(&f.name.clone().unwrap_or_else(|| f.id.clone())),
+                flow_context(f),
                 f.outcome,
                 f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
                 f.history
@@ -1037,6 +1038,11 @@ fn html_badge(s: &SourceRef, loc: bool) -> String {
     )
 }
 
+/// The account a flow ran with ("" if nothing ran).
+pub fn flow_context(f: &Flow) -> &'static str {
+    f.execution.as_ref().map_or("", |x| x.account.as_str())
+}
+
 pub fn flow_failed(o: &str) -> bool {
     crate::flows::failed_outcome(o)
 }
@@ -1227,7 +1233,7 @@ pub fn html(r: &Report) -> String {
     html_pmpc(&mut o, r);
     html_apps(&mut o, r);
     let _ = write!(o, "<h2>Flows ({})</h2>", r.flows.len());
-    let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
+    let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Context</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
     for f in &r.flows {
         let bad = flow_failed(&f.outcome);
         let mut steps = String::new();
@@ -1263,10 +1269,11 @@ pub fn html(r: &Report) -> String {
         }
         let _ = write!(
             o,
-            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
+            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td>{}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
             esc(&f.kind),
             esc(f.name.as_deref().unwrap_or("(name not in the logs)")),
             esc(&f.id),
+            flow_context(f),
             if bad { "bad" } else { "" },
             esc(&f.outcome),
             f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),

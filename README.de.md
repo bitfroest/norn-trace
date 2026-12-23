@@ -209,7 +209,8 @@ Abläufe werden pro Win32-/WinGet-App gruppiert (Policy → Download → Hash �
 Installation → Exit-Code → Zuordnung → Erkennung) und pro Skript/Remediation
 (Erkennung → Behebung → Nach-Erkennung), wobei GUIDs anhand der IME-Policy-Payloads
 auf Namen abgebildet werden. PSADT-Logs werden über den IMECache-Pfad ihrer App
-zugeordnet.
+zugeordnet. «Context» nennt das Konto, mit dem der letzte Versuch lief (System
+oder Benutzer), soweit das Log es nennt.
 
 ### Remediations
 
