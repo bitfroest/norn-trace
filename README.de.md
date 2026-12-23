@@ -235,7 +235,7 @@ Für Namen einmal exportieren und mit `--names DATEI` übergeben (Fenster:
 «⋯ → Load names (CSV/JSON)…»):
 
 - Graph Explorer (oder `Invoke-MgGraphRequest`), Berechtigung
-  `DeviceManagementConfiguration.Read.All`:
+  `DeviceManagementScripts.Read.All`:
   `GET https://graph.microsoft.com/beta/deviceManagement/deviceHealthScripts?$select=id,displayName`
   → die JSON-Antwort unverändert speichern (bei mehreren Seiten `@odata.nextLink` folgen).
 - Oder eine beliebige CSV mit einer ID- und einer Namensspalte (`id,displayName`,
