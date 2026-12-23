@@ -4,7 +4,8 @@
 //! to be there and is not in the logs makes the attempt `unknown`; nothing is
 //! filled in.
 
-use crate::model::{AppAttempt, AttemptState, Event, ExecContext, Stage};
+use crate::model::{AppAttempt, AttemptState, Event, ExecContext, Flow, Stage, StoredState};
+use crate::state::AppState;
 use std::collections::BTreeMap;
 
 pub const DETECTION: &str = "Detection";
@@ -517,10 +518,60 @@ pub fn build(noted: &[Noted], events: &[Event], local_only: bool, who: Who) -> V
         .collect()
 }
 
+/// "Not detected after a successful installation", as the agent stores it.
+const NOT_DETECTED: u32 = 0x87D1_041C;
+
+/// Whether a stored state can be the report of this attempt: revision, session
+/// and error code have to be known on both sides and agree.
+fn reports(a: &AppAttempt, x: &AppState) -> bool {
+    let Some(code) = x.last_error else {
+        return false;
+    };
+    if a.revision.is_empty() || a.revision != x.version {
+        return false;
+    }
+    if a.session.is_empty() || !a.session.eq_ignore_ascii_case(&x.context) {
+        return false;
+    }
+    let stage = |n: &str| a.stages.iter().find(|s| s.name == n);
+    let exit = stage(EXIT_CODE).and_then(|s| s.state.parse::<i64>().ok());
+    let exit = exit.map(|c| c as u32);
+    let missing = stage(AFTERWARDS).is_some_and(|s| s.state == "NotDetected");
+    match code {
+        NOT_DETECTED => a.state == AttemptState::Failed && missing && exit == Some(0),
+        0 => a.state != AttemptState::Failed && (exit == Some(0) || a.error == Some(0)),
+        // the exit code itself or as HRESULT_FROM_WIN32
+        _ => {
+            a.error == Some(code)
+                || exit == Some(code)
+                || code >> 16 == 0x8007 && exit == Some(code & 0xFFFF)
+        }
+    }
+}
+
+/// Connect the enforcement states of the registry with the attempts they
+/// report: the last one that fits. A state without one stays alone.
+pub fn join_stored(flows: &mut [Flow], apps: &mut [AppState]) {
+    for x in apps.iter_mut() {
+        let id = crate::state::guid_key(&x.id);
+        let Some(f) = flows.iter_mut().find(|f| f.id == id) else {
+            continue;
+        };
+        let n = f.attempts.len();
+        if let Some(i) = f.attempts.iter().rposition(|a| reports(a, x)) {
+            f.attempts[i].stored = Some(StoredState {
+                state: x.status,
+                error: x.last_error,
+            });
+            x.attempt = format!("{} of {n}", i + 1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Account, Flow};
+    use crate::model::Account;
     use crate::parse::cmtrace;
     use AttemptState::*;
 
@@ -1047,5 +1098,153 @@ mod tests {
         let f = steps("NotApplicable", ["", ""]);
         assert!(f.attempts.is_empty());
         assert_eq!(f.history[1].state, "NotApplicable (RequiredFreespace)");
+    }
+
+    const NEEDED: &str = "11111111-aaaa-4bbb-8ccc-000000000002";
+    const OLDER: &str = "11111111-aaaa-4bbb-8ccc-000000000003";
+
+    fn policies(relations: &str) -> String {
+        format!("Get policies = [{{\"Id\":\"{APP}\",\"Name\":\"Contoso Widget\",\"Version\":2,\"Intent\":3,\"FlatDependencies\":{relations}}},{{\"Id\":\"{NEEDED}\",\"Name\":\"Contoso Runtime\",\"Version\":1,\"Intent\":0,\"FlatDependencies\":null}}]")
+    }
+
+    #[test]
+    fn relations_come_from_the_last_policy() {
+        let one = |action: u32, child: &str, kind: u32| {
+            format!("{{\"Action\":{action},\"AppId\":\"{APP}\",\"ChildId\":\"{child}\",\"Type\":{kind},\"Level\":0}}")
+        };
+        let list = |x: &[String]| policies(&format!("[{}]", x.join(",")));
+        let last = [
+            one(10, NEEDED, 0),
+            one(100, OLDER, 1),
+            one(0, OLDER, 0),
+            one(110, OLDER, 1),
+            one(7, OLDER, 9),
+        ];
+        let f = agent(
+            5,
+            &cat(&[vec![list(&[one(0, NEEDED, 0)]), list(&last)], check()]),
+        );
+        let got: Vec<(&str, &str, &str, Option<&str>)> = f
+            .relations
+            .iter()
+            .map(|r| {
+                (
+                    r.kind.as_str(),
+                    r.rule.as_str(),
+                    r.app.as_str(),
+                    r.name.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "dependency",
+                    "installed first",
+                    NEEDED,
+                    Some("Contoso Runtime")
+                ),
+                ("supersedence", "update", OLDER, None),
+                ("dependency", "has to be there", OLDER, None),
+                // what is not known stays a number
+                ("supersedence", "action 110", OLDER, None),
+                ("type 9", "action 7", OLDER, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dependency_that_blocks_is_a_stage() {
+        let blocked = |id: &str| {
+            vec![
+            format!("[Win32App][ActionProcessor] Marking app with id: {APP} as executed to prevent execution attempts in this processing cycle since child dependency app with id: {id} has failed processing."),
+            format!("[Win32App][ActionProcessor] App with id: {APP} to install is blocked on dependency app with id: {id}. The app will not be enforced."),
+        ]
+        };
+        let f = agent(5, &cat(&[vec![policies("null")], check(), blocked(NEEDED)]));
+        let last = |f: &Flow| {
+            let n = f.history.len();
+            format!("{}={}", f.history[n - 2].name, f.history[n - 2].state)
+        };
+        assert_eq!(last(&f), "Dependency=blocked by Contoso Runtime");
+        assert!(f.attempts.is_empty());
+        assert_eq!(f.outcome, "Not detected");
+        assert_eq!(f.steps.last().unwrap().detail, format!("by app {NEEDED}"));
+
+        // an attempt that came later is not blocked any more
+        let f = agent(
+            5,
+            &cat(&[
+                check(),
+                blocked(NEEDED),
+                check(),
+                start("Install"),
+                exit(0, "Success"),
+                vec![detection("Detected")],
+            ]),
+        );
+        assert_eq!(last(&f), "Detection afterwards=Detected");
+        assert_eq!(states(&f), [(Succeeded, "")]);
+    }
+
+    #[test]
+    fn the_stored_state_belongs_to_the_attempt_it_reports() {
+        let run = |code: i64, meaning: &str, found: &str| {
+            cat(&[
+                check(),
+                start("Install"),
+                exit(code, meaning),
+                end("Success"),
+                vec![detection(found)],
+            ])
+        };
+        let mut flows = vec![agent(
+            5,
+            &cat(&[
+                session(KIM),
+                run(1603, "Failed", "NotDetected"),
+                run(0, "Success", "NotDetected"),
+                run(0, "Success", "Detected"),
+            ]),
+        )];
+        assert_eq!(
+            states(&flows[0]),
+            [(Failed, ""), (Failed, ""), (Succeeded, "")]
+        );
+        let stored =
+            |user: &str, version: &str, status: i64, error: Option<i64>| crate::state::AppState {
+                kind: "Win32 (IME)",
+                id: APP.into(),
+                version: version.into(),
+                status: Some(status),
+                last_error: error.map(|e| e as i32 as u32),
+                context: user.into(),
+                ..Default::default()
+            };
+        let kim = format!("user {KIM}");
+        for (user, version, status, error, want) in [
+            // as HRESULT and as the plain exit code
+            (kim.as_str(), "2", 5000, Some(-2147023293), Some(0)),
+            (&kim, "2", 5000, Some(1603), Some(0)),
+            // not detected after the installation
+            (&kim, "2", 5000, Some(-2016345060), Some(1)),
+            (&kim, "2", 1000, Some(0), Some(2)),
+            // another user, revision or code; no code at all
+            ("device", "2", 1000, Some(0), None),
+            (&kim, "1", 1000, Some(0), None),
+            (&kim, "2", 5000, Some(1618), None),
+            (&kim, "2", 1000, None, None),
+        ] {
+            let mut apps = vec![stored(user, version, status, error)];
+            for a in flows[0].attempts.iter_mut() {
+                a.stored = None;
+            }
+            join_stored(&mut flows, &mut apps);
+            let got = flows[0].attempts.iter().position(|a| a.stored.is_some());
+            assert_eq!(got, want, "{user} {version} {status} {error:?}");
+            let text = want.map_or(String::new(), |i| format!("{} of 3", i + 1));
+            assert_eq!(apps[0].attempt, text);
+        }
     }
 }

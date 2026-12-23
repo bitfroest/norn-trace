@@ -3,7 +3,7 @@
 //! last id seen on the same thread of the same file.
 
 use crate::attempts::{self, Noted, Signal};
-use crate::model::{Account, Elevated, Event, ExecContext, Flow, FlowStep, Stage};
+use crate::model::{Account, AppRelation, Elevated, Event, ExecContext, Flow, FlowStep, Stage};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
@@ -51,6 +51,8 @@ struct Re {
     intent: Regex,
     error_code: Regex,
     agent_step: Regex,
+    relation: Regex,
+    blocked: Regex,
     targeted: Regex,
     by_rule: Regex,
     requirement: Regex,
@@ -106,6 +108,8 @@ fn re() -> &'static Re {
             revision: r(r"Handler invoked (?:with execution type: \w+ )?for policy with id: GUID and version: (\d+)|(?i:IMECache\\+GUID)_(\d+)"),
             intent: r(r"===Step=== InstallBehavior \w+, Intent (\d+)"),
             error_code: r(r#""EnforcementErrorCode":\{"OldValue":[^,]*,"NewValue":(-?\d+)|Set EnforcementStateMessage\.ErrorCode (-?\d+)"#),
+            relation: r(r#"\{"Action":(\d+),"AppId":"GUID","ChildId":"GUID","Type":(\d+)"#),
+            blocked: r(r"^\[Win32App\]\[ActionProcessor\] (?:App with id: GUID to \w+ is (blocked) on dependency app with id: GUID|Marking app with id: GUID as executed\b.*? since child dependency app with id: GUID has (failed))"),
             agent_step: r(r"^\[Win32App\] ===Step=== (.+)"),
             targeted: r(r"\[Win32App\] ExecManager: processing targeted app \(.*\bid='GUID'\)(?: with intent=(\d+))?|===Step=== Start to \w+ app GUID"),
             by_rule: r(r"^\[Win32App\] Completed detectionManager (\w+), applicationDetectedByCurrentRule: (True|False)"),
@@ -298,11 +302,13 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
 
     // last assignment per app: revision, intent, time
     let mut assigned: HashMap<String, Stage> = HashMap::new();
+    let mut relations: HashMap<String, Vec<AppRelation>> = HashMap::new();
     for e in events
         .iter()
         .filter(|e| is_app_source(&e.source) && e.message.starts_with("Get policies = ["))
     {
         for c in r.policy.captures_iter(&e.message) {
+            relations.remove(&c[1].to_lowercase());
             assigned.insert(
                 c[1].to_lowercase(),
                 Stage {
@@ -311,6 +317,13 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                     time: e.time_text(local_only),
                 },
             );
+        }
+        for c in r.relation.captures_iter(&e.message) {
+            let x = relation(&c[4], &c[1], c[3].to_lowercase(), &names);
+            let list = relations.entry(c[2].to_lowercase()).or_default();
+            if !list.contains(&x) {
+                list.push(x);
+            }
         }
     }
 
@@ -683,6 +696,15 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             step(&mut flows, &id, "win32", e, "download", &c[1], "");
         } else if let Some(c) = r.exec_result.captures(m) {
             step(&mut flows, &id, "win32", e, "execute-result", &c[1], "");
+        } else if let Some(c) = r.blocked.captures(m) {
+            // (app, state, dependency) of the one or the other line
+            let i = if c.get(1).is_some() { 2 } else { 4 };
+            let (what, by) = match i {
+                2 => (&c[2], &c[3]),
+                _ => (&c[6], &c[5]),
+            };
+            let by = format!("by app {}", by.to_lowercase());
+            step(&mut flows, &id, "win32", e, "dependency", what, &by);
         } else if let Some(c) = r.state_delta.captures(m) {
             step(
                 &mut flows,
@@ -728,7 +750,8 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
         f.outcome = outcome(f);
         if is_app(f) {
-            history(f, assigned.get(&f.id));
+            f.relations = relations.remove(&f.id).unwrap_or_default();
+            history(f, assigned.get(&f.id), &names);
         }
     }
     out.retain(|f| !f.steps.is_empty());
@@ -764,6 +787,7 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         execution: None,
         history: Vec::new(),
         attempts: Vec::new(),
+        relations: Vec::new(),
         earlier: String::new(),
         steps: Vec::new(),
     }
@@ -832,9 +856,41 @@ pub fn success_after(f: &Flow, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
     }
 }
 
+/// The last step of the app itself; a dependency that blocks it is none.
+pub fn last_result(f: &Flow) -> Option<&FlowStep> {
+    f.steps.iter().rev().find(|s| s.kind != "dependency")
+}
+
+/// A relation as the policy writes it. The numbers are those seen in logs
+/// next to what the agent did with them, others stay as they are.
+fn relation(
+    kind: &str,
+    action: &str,
+    app: String,
+    names: &BTreeMap<String, String>,
+) -> AppRelation {
+    let kind = match kind {
+        "0" => "dependency".to_string(),
+        "1" => "supersedence".to_string(),
+        n => format!("type {n}"),
+    };
+    let rule = match (kind.as_str(), action) {
+        ("dependency", "0") => "has to be there".to_string(),
+        ("dependency", "10") => "installed first".to_string(),
+        ("supersedence", "100") => "update".to_string(),
+        (_, n) => format!("action {n}"),
+    };
+    AppRelation {
+        kind,
+        rule,
+        name: names.get(&app).cloned(),
+        app,
+    }
+}
+
 /// The stages of the last attempt (of the last check if there was none), and
 /// the failures before a later success.
-fn history(f: &mut Flow, assigned: Option<&Stage>) {
+fn history(f: &mut Flow, assigned: Option<&Stage>, names: &BTreeMap<String, String>) {
     let steps = &f.steps;
     let mut out: Vec<Stage> = assigned.cloned().into_iter().collect();
     match f.attempts.last() {
@@ -854,7 +910,19 @@ fn history(f: &mut Flow, assigned: Option<&Stage>) {
             }
         }
     }
-    if let Some(l) = steps.last() {
+    // a dependency that stands in the way since then
+    let since = f.attempts.last().map_or(0, |a| a.last);
+    if let Some(s) = steps.iter().rev().find(|s| s.kind == "dependency") {
+        if s.event > since || f.attempts.is_empty() {
+            let id = s.detail.split_whitespace().nth(2).unwrap_or_default();
+            out.push(Stage {
+                name: "Dependency".into(),
+                state: format!("blocked by {}", names.get(id).map_or(id, |n| n.as_str())),
+                time: s.time.clone(),
+            });
+        }
+    }
+    if let Some(l) = last_result(f) {
         out.push(Stage {
             name: "Final state".into(),
             state: f.outcome.clone(),
@@ -973,7 +1041,12 @@ fn dedupe_steps(f: &mut Flow) {
         if let Some(last) = out.last_mut() {
             if matches!(
                 s.kind.as_str(),
-                "detection" | "applicability" | "pre-detect" | "detect-exit" | "start"
+                "detection"
+                    | "applicability"
+                    | "dependency"
+                    | "pre-detect"
+                    | "detect-exit"
+                    | "start"
             ) && last.kind == s.kind
                 && last.status == s.status
                 && last.detail.split(" (×").next() == Some(s.detail.as_str())
@@ -1136,6 +1209,7 @@ mod tests {
             execution: None,
             history: Vec::new(),
             attempts: Vec::new(),
+            relations: Vec::new(),
             earlier: String::new(),
             steps: vec![st("1603")],
         };

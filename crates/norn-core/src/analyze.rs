@@ -219,6 +219,11 @@ impl Analysis {
             if let Some(n) = names.get(&f.id) {
                 f.name = Some(n.clone());
             }
+            for x in f.relations.iter_mut() {
+                if let Some(n) = names.get(&x.app) {
+                    x.name = Some(n.clone());
+                }
+            }
         }
         crate::remediations::apply_names(&mut self.remediations, names);
     }
@@ -707,10 +712,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             a.name = fr.names.get(&id).cloned().unwrap_or_default();
         }
         if let Some(f) = fr.flows.iter().find(|f| f.id == id) {
-            let last = f.steps.last().and_then(|s| s.time.as_deref());
+            let last = flows::last_result(f).and_then(|s| s.time.as_deref());
             a.log_state = format!("{} ({})", f.outcome, last.unwrap_or("no time"));
         }
     }
+    crate::attempts::join_stored(&mut fr.flows, &mut apps);
     crate::progress::report(&opts.progress, "done", 1, 1);
     let no_secrets = |t: &input::TreeEntry| match &t.content {
         input::Content::Mem(d) => clean.contains(&std::sync::Arc::as_ptr(d)),

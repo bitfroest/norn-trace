@@ -425,6 +425,9 @@ pub struct Flow {
     /// Every attempt of an app in order, the last one at the end.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attempts: Vec<AppAttempt>,
+    /// Apps it depends on or supersedes, from the last policy in the logs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<AppRelation>,
     /// Attempts that failed before a later success ("" if none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub earlier: String,
@@ -478,6 +481,17 @@ pub struct AppAttempt {
     pub first: usize,
     pub last: usize,
     pub stages: Vec<Stage>,
+}
+
+/// Another app the policy of an app names.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AppRelation {
+    /// "dependency" | "supersedence", "type N" if the number is not known.
+    pub kind: String,
+    /// What the agent does with it; "action N" if the number is not known.
+    pub rule: String,
+    pub app: String,
+    pub name: Option<String>,
 }
 
 /// Enforcement state of the registry.

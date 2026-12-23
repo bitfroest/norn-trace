@@ -3205,6 +3205,7 @@ fn tokens_stay_visible_in_rendered_markdown() {
         file: t(),
         context: t(),
         log_state: t(),
+        attempt: String::new(),
     }];
     r.os = vec![crate::state::OsFact {
         label: t(),
