@@ -119,12 +119,27 @@ fn narrow_run(bytes: &[u8], le: bool) -> Option<(usize, usize)> {
         let len = pairs()
             .take_while(|p| p.iter().all(|b| printable(*b)))
             .count();
-        if len * 2 >= RUN && foreign(&bytes[at..at + len * 2], le) {
+        let run = &bytes[at..at + len * 2];
+        // an odd number of signs: the LF stands behind the last pair
+        let odd = bytes.get(at..=at + len * 2);
+        let row = row_of_signs(run) || odd.is_some_and(row_of_signs);
+        if len * 2 >= RUN && (foreign(run, le) || row) {
             return Some((at, at + narrow_end(&bytes[at..], le)));
         }
         at += (len + 1) * 2;
     }
     None
+}
+
+/// A row of one sign (`-----`) that ends with a line break in 8-bit text. Of its
+/// different bytes there are too few for [`foreign`], but UTF-16 has no CR
+/// right before a LF.
+fn row_of_signs(run: &[u8]) -> bool {
+    let mut other = run.iter().filter(|b| !matches!(b, b'\r' | b'\n'));
+    let Some(sign) = other.next().filter(|b| b"-=*_#~+.".contains(b)) else {
+        return false;
+    };
+    other.all(|b| b == sign) && run.windows(2).any(|w| w == b"\r\n")
 }
 
 /// Does the file begin with a line of 8-bit text? A longer part in UTF-16 behind
@@ -133,7 +148,22 @@ fn begins_narrow(bytes: &[u8], le: bool) -> bool {
     let near = &bytes[..bytes.len().min(512)];
     let head = &near[..narrow_end(near, le)];
     let ascii = head.iter().filter(|b| printable(**b)).count();
-    head.len() >= RUN && ascii * 4 >= head.len() * 3 && foreign(head, le)
+    head.len() >= RUN && (ascii * 4 >= head.len() * 3 && foreign(head, le) || is_utf8(head))
+}
+
+/// UTF-8 with several characters outside of ASCII and nothing that is no text:
+/// the bytes of UTF-16 do not form that by chance.
+fn is_utf8(bytes: &[u8]) -> bool {
+    let valid = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        // the last character is cut
+        Err(e) if e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return false,
+    };
+    let control = |c: char| c.is_control() && !matches!(c, '\t' | '\r' | '\n');
+    valid.chars().filter(|c| !c.is_ascii()).count() >= 3 && !valid.chars().any(control)
 }
 
 /// Is this 8-bit text and not UTF-16 whose bytes all look like ASCII?
@@ -189,7 +219,7 @@ fn wide_run(bytes: &[u8]) -> Option<Wide> {
         // text when the pairs are big endian (`\n\0A\0B`)
         let le = pairs_len(&bytes[first..], true);
         let be = pairs_len(&bytes[nul..], false);
-        let marked = |mark: [u8; 2], i: usize| bytes[at..i].ends_with(&mark);
+        let marked = |mark: [u8; 2], i: usize| bytes[..i].ends_with(&mark);
         // UTF-16 seldom begins with a line feed of its own
         let behind_line = first < nul && bytes[first] == b'\n';
         let ends = nul + be * 2 == bytes.len();
@@ -201,10 +231,23 @@ fn wide_run(bytes: &[u8]) -> Option<Wide> {
         } else {
             None
         };
-        if let Some((text, units, le)) = found {
+        // else a line break tells it: a line without Latin characters, or a short one
+        let line = || {
+            let of = |at: usize, le: bool| {
+                let start = bytes[at..].starts_with(line_break(le));
+                let text = start.then(|| line_start(bytes, at, le)).flatten()?;
+                Some((text, (at - text) / 2 + 2, le))
+            };
+            of(first, true).or_else(|| of(nul, false))
+        };
+        if let Some((text, units, le)) = found.or_else(line) {
+            // what stands before the first Latin character of the line
+            let text =
+                line_start(bytes, text, le).map_or((text, units), |t| (t, units + (text - t) / 2));
+            let (text, units) = text;
             let mark = if le { [0xFF, 0xFE] } else { [0xFE, 0xFF] };
             let start = text - if marked(mark, text) { 2 } else { 0 };
-            let end = text + wide_len(&bytes[text..], units, le) * 2;
+            let end = wide_end(bytes, text + units * 2, le);
             return Some(Wide {
                 start,
                 text,
@@ -214,6 +257,78 @@ fn wide_run(bytes: &[u8]) -> Option<Wide> {
         }
         at = nul + 1;
     }
+}
+
+/// CR and LF in UTF-16.
+fn line_break(le: bool) -> &'static [u8] {
+    if le {
+        b"\r\0\n\0"
+    } else {
+        b"\0\r\0\n"
+    }
+}
+
+/// Start of the UTF-16 text that goes on at `at`: behind the last line of the
+/// 8-bit text (and a byte order mark), when all of it up to `at` can be UTF-16.
+/// None when nothing stands between them.
+fn line_start(bytes: &[u8], at: usize, le: bool) -> Option<usize> {
+    let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+    // a LF may be half of a character as well: the longest text counts
+    let breaks = (0..at).rev().take(LINE).filter(|i| bytes[*i] == b'\n');
+    let starts = breaks
+        .take(8)
+        .map(|i| i + 1)
+        .chain((at <= LINE).then_some(0));
+    starts
+        .filter(|p| p + 2 <= at && (at - p) % 2 == 0)
+        .map(|p| p + if bytes[p..at].starts_with(mark) { 2 } else { 0 })
+        .filter(|p| *p < at && can_be_wide(&bytes[*p..at], le))
+        .last()
+}
+
+/// Longest line in bytes that is looked at as a whole.
+const LINE: usize = 4096;
+
+/// End of the UTF-16 text whose Latin part goes up to `end`: further lines, and
+/// a last one without a line break, count when they can be UTF-16.
+fn wide_end(bytes: &[u8], mut end: usize, le: bool) -> usize {
+    loop {
+        end += wide_len(&bytes[end..], 0, le) * 2;
+        let rest = &bytes[end..];
+        let near = &rest[..rest.len().min(LINE)];
+        let to_break = near
+            .chunks_exact(2)
+            .zip(near.chunks_exact(2).skip(1))
+            .position(|(a, b)| [a, b].concat() == line_break(le))
+            .map(|n| n * 2);
+        match to_break {
+            Some(n) if n > 0 && can_be_wide(&rest[..n], le) => end += n + 4,
+            None if rest.len() > 1 && rest.len() <= LINE => {
+                let whole = rest.len() - rest.len() % 2;
+                let last = can_be_wide(&rest[..whole], le);
+                return end + if last { whole } else { 0 };
+            }
+            _ => return end,
+        }
+    }
+}
+
+/// Can this part of a line be UTF-16? Only letters and signs of living scripts,
+/// and it is no 8-bit text: neither UTF-8 nor, as ANSI, half of it small letters
+/// and blanks.
+fn can_be_wide(bytes: &[u8], le: bool) -> bool {
+    let small = bytes.iter().filter(|b| matches!(b, b'a'..=b'z' | b' '));
+    // a control character is no text in 8 bits (a dash in UTF-16 is 13 20)
+    let control = |b: &u8| b.is_ascii_control() && *b != b'\t';
+    let narrow = !bytes.iter().any(control)
+        && (std::str::from_utf8(bytes).is_ok() || small.count() * 2 >= bytes.len());
+    let letters = |c: char| {
+        matches!(c, '\t' | ' '..='~' | '\u{A0}'..='\u{6FF}' | '\u{900}'..='\u{E7F}'
+            | '\u{1E00}'..='\u{27BF}' | '\u{3000}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7A3}' | '\u{FF00}'..='\u{FFEF}' | '\u{1F000}'..='\u{1FAFF}')
+    };
+    let units = bytes.chunks_exact(2).map(|p| unit(p, le));
+    !narrow && char::decode_utf16(units).all(|c| c.is_ok_and(letters))
 }
 
 /// Number of Latin characters in UTF-16 at the start of `bytes`: pairs of one
@@ -455,6 +570,123 @@ mod tests {
         );
         for le in [true, false] {
             assert_eq!(decode_counted(&wide(&s, le)), (s.clone(), 0), "{le}");
+        }
+    }
+
+    /// What tells the place where the encoding changes (#7): lines without Latin
+    /// characters, a part that begins with another character, short lines.
+    #[test]
+    fn seams_between_two_encodings() {
+        let head = "2026-12-20 10:00:00 Start\r\n";
+        let chinese = "\u{5B89}\u{88C5}\u{5931}\u{8D25}\u{4E0A}\u{4E0B}\u{6587}";
+        let japanese = "\u{30A4}\u{30F3}\u{30B9}\u{30C8}\u{30FC}\u{30EB}\u{5931}\u{6557}\u{3002}";
+        for le in [true, false] {
+            let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+            for tail in [
+                format!("{chinese}\r\n"),
+                format!("{japanese}\r\n{chinese}\r\n2026-12-20 10:00:01 ok\r\n{japanese}"),
+                // one to three other characters first
+                "\u{2013} the next step\r\n".into(),
+                "\u{2713}\u{2713} passed all of them\r\n".into(),
+                "\u{201E}\u{4E2D}\u{201C} is a name\r\n".into(),
+                // short lines
+                "ok\r\n".into(),
+                "ok\r\nno\r\n".into(),
+            ] {
+                for with_mark in [&[], mark] {
+                    let bytes = [head.as_bytes(), with_mark, &wide(&tail, le)].concat();
+                    let want = (format!("{head}{tail}"), 0);
+                    assert_eq!(decode_counted(&bytes), want, "{le}, {with_mark:?}");
+                }
+            }
+            // 8-bit text behind it is read again
+            let there = [
+                head.as_bytes(),
+                &wide(&format!("{chinese}\r\n"), le),
+                head.as_bytes(),
+            ];
+            assert_eq!(
+                decode(&there.concat()),
+                format!("{head}{chinese}\r\n{head}")
+            );
+            // a row of one sign appended to UTF-16
+            for row in ["------------\r\n", "=========\r\n"] {
+                let bytes = [mark, &wide(head, le), row.as_bytes()].concat();
+                assert_eq!(decode_counted(&bytes), (format!("{head}{row}"), 0), "{le}");
+            }
+            // a first line in UTF-8 with few ASCII characters
+            let first = "\u{41E}\u{448}\u{438}\u{431}\u{43A}\u{430} \u{444}\u{430}\u{439}\u{43B}\u{430}\r\n";
+            let tail = "2026-12-20 10:00:02 a long line of text behind it\r\n".repeat(12);
+            let bytes = [first.as_bytes(), &wide(&tail, le)].concat();
+            assert_eq!(
+                decode_counted(&bytes),
+                (format!("{first}{tail}"), 0),
+                "{le}"
+            );
+        }
+    }
+
+    /// UTF-16 throughout, in random words of many scripts and without a mark: no
+    /// part of it is taken for 8-bit text.
+    #[test]
+    fn utf16_of_many_scripts_stays() {
+        let scripts = [
+            0x61..=0x7A,
+            0xC0..=0xFF,
+            0x391..=0x3C9,
+            0x410..=0x44F,
+            0x5D0..=0x5EA,
+            0x621..=0x64A,
+            0x905..=0x939,
+            0xE01..=0xE2E,
+            0x3041..=0x3096,
+            0x30A1..=0x30FA,
+            0x4E00..=0x9FA5,
+            0xAC00..=0xD7A3u32,
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as u32 % n
+        };
+        for i in 0..20_000 {
+            let of = scripts[i % scripts.len()].clone();
+            let mut s = "2026-12-20 10:00:00 the file is told by its start. ".repeat(6);
+            for _ in 0..1 + next(4) {
+                s += "\r\n";
+                for _ in 0..1 + next(5) {
+                    for _ in 0..1 + next(8) {
+                        s.extend(char::from_u32(of.start() + next(of.end() - of.start() + 1)));
+                    }
+                    s += [" ", ": ", ", ", ""][next(4) as usize];
+                }
+            }
+            for le in [true, false] {
+                let bytes = wide(&s, le);
+                assert_eq!(decode_counted(&bytes), (s.clone(), 0), "{i}, {le}");
+            }
+        }
+    }
+
+    /// 8-bit text next to NULs and UTF-16 is not taken for UTF-16.
+    #[test]
+    fn eight_bit_lines_stay_at_a_seam() {
+        let ansi = |s: &str| encoding_rs::WINDOWS_1252.encode(s).0.into_owned();
+        let tail = "2026-12-20 10:00:02 next\r\n";
+        for le in [true, false] {
+            for line in [
+                "f\u{FC}r alle",
+                "Gr\u{F6}\u{DF}e: ",
+                "Done",
+                "abcdef",
+                "\u{A9} 2026 Contoso ",
+            ] {
+                // the last 8-bit line has no line break of its own
+                let bytes = [ansi("Start\r\n"), ansi(line), wide(tail, le)].concat();
+                assert_eq!(decode(&bytes), format!("Start\r\n{line}{tail}"), "{le}");
+            }
         }
     }
 

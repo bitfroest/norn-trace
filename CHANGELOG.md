@@ -131,6 +131,10 @@
   `REMEDIATION-SCRIPT-ERROR`, `REMEDIATION-FAILED` and, for output from before
   the good run, `REMEDIATION-FAILED-BEFORE` of the same policy. The error output
   stays there as evidence; the count is still the number of runs (#68).
+- Text appended in another encoding: lines without Latin characters (Chinese,
+  Japanese), short lines, a part that begins with another character or a byte
+  order mark, and a row of one sign are read in their own encoding, and a first
+  line in UTF-8 with few ASCII characters is no longer read as UTF-16 (#7).
 - A missing source is told by the name of the source, no longer by a word
   anywhere in the path of another file (#44). The System event log counted as
   there with any other event log in a folder like `System32`, the IME logs with
