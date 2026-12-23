@@ -93,6 +93,9 @@
   to it "reveal" or "redact", without the eye and monkey icons (#76).
 
 ### Fixed
+- The window shows the source of a finding in its head again, also while the
+  finding is folded (#2). Since 0.7.0 it stood only inside. Files of one kind are
+  one badge.
 - Lines without an app id right after the rotation of an agent log are assigned
   to the app of their thread; an exit code there was lost (#39).
 - The assessment of a finding, the KB list and the timelines around the blockers

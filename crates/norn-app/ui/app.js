@@ -433,6 +433,18 @@ function srcBadge(src, loc) {
   const text = loc ? srcLoc(src) : (src.count > 1 ? `${src.label} ×${src.count}` : src.label);
   return `<span class="src ${esc(src.kind)}" title="${esc(srcTip(src))}">${esc(text)}</span>`;
 }
+// Where a finding comes from, for its head: visible while the card is folded. Files of
+// one kind are one badge; all files stand in the details.
+function headSources(f) {
+  const max = 2;
+  const groups = f.source_groups || [];
+  if ((f.sources || []).length === 1) return `<span class="srcs">${srcBadge(f.sources[0], false)}</span>`;
+  if (!groups.length) return "";
+  const badge = (g) => `<span class="src ${esc(g.kind)}" title="${esc(`${g.files} ${g.files === 1 ? "file" : "files"} · ${g.count} hits`)}">${esc(g.count > 1 ? `${g.label} ×${g.count}` : g.label)}</span>`;
+  const rest = groups.slice(max);
+  const more = rest.length ? `<span class="src more" title="${esc(rest.map((g) => g.label).join("\n"))}">+${rest.length}</span>` : "";
+  return `<span class="srcs">${groups.slice(0, max).map(badge).join("")}${more}</span>`;
+}
 // text block of a finding for the clipboard (values as shown, i.e. masked with Mask on)
 function findingFacts(f) {
   const l = [`${sevLabel(f.severity)}: ${f.title}${f.subject ? " – " + f.subject : ""}`,
@@ -469,7 +481,7 @@ function linkRules(html) {
 }
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}`;
-  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span>${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
+  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${headSources(f)}${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
   const details = `<dl>
       ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
       <dt>Rule</dt><dd>${esc(f.rule_id)}</dd>
