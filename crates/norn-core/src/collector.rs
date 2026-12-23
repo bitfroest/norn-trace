@@ -37,8 +37,13 @@ pub fn roots(files: &[crate::input::BundleFile]) -> Vec<String> {
     files
         .iter()
         .filter(|f| is_log(&f.path) && read(&crate::text::decode(&f.data)).is_some())
-        .map(|f| f.path[..f.path.len() - LOG_NAME.len()].to_string())
+        .map(|f| root(&f.path).to_string())
         .collect()
+}
+
+/// The folder of a package, from the path of its log.
+pub fn root(log: &str) -> &str {
+    &log[..log.len() - LOG_NAME.len()]
 }
 
 /// The facts file of the package in `root`.

@@ -443,7 +443,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
             let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
             gaps.extend(crate::collector::gaps(&text));
-            stated.extend(crate::collector::offset(&text));
+            let at = crate::collector::offset(&text);
+            stated.extend(at.map(|(local, offset_min)| timeline::Stated {
+                root: crate::collector::root(&f.path).to_string(),
+                local,
+                offset_min,
+            }));
         }
     }
     if bundle.skipped > 0 {
