@@ -2257,139 +2257,6 @@ fn the_user_of_a_remediation_is_masked_in_its_context() {
     }
 }
 
-/// A rule can ask who ran it: only lines of an attempt or a run whose account
-/// the log states count, the others are told as a gap.
-#[test]
-fn a_rule_can_ask_for_the_account() {
-    let id = |n: u32| format!("55555555-aaaa-4bbb-8ccc-{n:012}");
-    let mut log = String::new();
-    let mut i = 0;
-    let mut add = |log: &mut String, m: &str| {
-        *log += &cm_record(m, i, 1);
-        i += 1;
-    };
-    let exit = "[Win32App] lpExitCode 1603";
-    let attempt = |n: u32, session: &str| {
-        [
-            format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n)),
-            format!("[Win32App] Launch Win32AppInstaller{session}"),
-            exit.into(),
-            "[Win32App][ExecutionActionHandler] Handler completed with action status: Failed.".into(),
-        ]
-    };
-    for (n, session) in [
-        (1, " in machine session"),
-        (2, " in user session"),
-        (3, ""),
-        // the same app with both: each attempt stands for itself
-        (4, " in user session"),
-        (4, " in machine session"),
-    ] {
-        for m in attempt(n, session) {
-            add(&mut log, &m);
-        }
-    }
-    // behind the attempt nothing says who ran it
-    for m in attempt(5, " in user session") {
-        add(&mut log, &m);
-    }
-    add(&mut log, exit);
-    // an attempt that was cut off ends with the next check of the app, or
-    // with the next start of the agent
-    for m in &attempt(8, " in user session")[..2] {
-        add(&mut log, m);
-    }
-    add(&mut log, &format!("[Win32App] Detection for policy with id: {} resulted in action status: Success and detection state: NotDetected.", id(8)));
-    add(&mut log, exit);
-    let mut agent = String::new();
-    for m in &attempt(9, " in user session")[..2] {
-        add(&mut log, m);
-    }
-    add(&mut agent, "Agent Started in OnStart");
-    add(&mut log, exit);
-
-    let mut hs = String::new();
-    for (n, account) in [(6, "System"), (7, "User")] {
-        for m in [
-            format!("[HS] ProcessScript PolicyId: {} PolicyType: 6", id(n)),
-            format!("[HS] Processing policy with id = {}", id(n)),
-            format!("[HS] The policy needs be run as {account}"),
-            "[HS] exit code of the script is 1".into(),
-            format!(
-                "[HS] the pre-remdiation detection script compliance result for {} is False",
-                id(n)
-            ),
-        ] {
-            add(&mut hs, &m);
-        }
-    }
-
-    let dir = tmp("rule-context");
-    let rules = dir.join("rules");
-    std::fs::create_dir_all(&rules).unwrap();
-    let rule = |name: &str, context: &str| {
-        format!("- id: {name}\n  severity: warning\n  title: T\n  cause: C\n  fix: F\n  match:\n    regex: 'lpExitCode 1603|exit code of the script is 1'\n    context: {context}\n")
-    };
-    std::fs::write(
-        rules.join("x.yaml"),
-        ["user", "system", "elevated", "not-elevated"]
-            .map(|c| rule(&format!("ASK-{}", c.to_uppercase()), c))
-            .concat(),
-    )
-    .unwrap();
-    let input = dir.join("d.zip");
-    std::fs::write(
-        &input,
-        zip_with(&[
-            ("Logs/IME/AppWorkload.log", log.into_bytes()),
-            ("Logs/IME/HealthScripts.log", hs.into_bytes()),
-            ("Logs/IME/IntuneManagementExtension.log", agent.into_bytes()),
-        ]),
-    )
-    .unwrap();
-    let a = analyze::run(&Options {
-        inputs: vec![input],
-        rules_dir: Some(rules),
-        ..Default::default()
-    })
-    .unwrap();
-    let hits = |rule: &str| -> Vec<(String, usize)> {
-        let mut v: Vec<_> = a
-            .hits
-            .iter()
-            .filter(|h| a.rules[h.rule].def.id == rule)
-            .map(|h| (h.subject.clone().unwrap_or_default(), h.count))
-            .collect();
-        v.sort();
-        v
-    };
-    let want = |l: &[u32]| l.iter().map(|n| (id(*n), 1)).collect::<Vec<_>>();
-    assert_eq!(hits("ASK-USER"), want(&[2, 4, 5, 7]));
-    assert_eq!(hits("ASK-SYSTEM"), want(&[1, 4, 6]));
-    // SYSTEM has full rights; for a user the logs do not tell
-    assert_eq!(hits("ASK-ELEVATED"), want(&[1, 4, 6]));
-    assert_eq!(hits("ASK-NOT-ELEVATED"), want(&[]));
-    let gap = |rule: &str| {
-        a.gaps
-            .iter()
-            .find(|g| g.what.contains(rule))
-            .unwrap_or_else(|| panic!("no gap for {rule}"))
-            .what
-            .clone()
-    };
-    assert!(
-        gap("ASK-USER").starts_with("4 lines"),
-        "{}",
-        gap("ASK-USER")
-    );
-    assert!(gap("ASK-NOT-ELEVATED").starts_with("8 lines"));
-    let of_rules = a.gaps.iter().filter(|g| g.what.contains("ASK-"));
-    assert!(of_rules
-        .clone()
-        .all(|g| g.kind == crate::model::GapKind::Other && g.sources.is_empty()));
-    assert!(of_rules.count() > 0);
-}
-
 /// A PSADT log names the account of every session; an app flow takes it where
 /// the agent does not say who ran the installer (#45).
 #[test]
@@ -2531,6 +2398,139 @@ fn psadt_sessions_name_their_account() {
         .map(|h| h.count)
         .sum();
     assert_eq!(hits, 5);
+}
+
+/// A rule can ask who ran it: only lines of an attempt or a run whose account
+/// the log states count, the others are told as a gap.
+#[test]
+fn a_rule_can_ask_for_the_account() {
+    let id = |n: u32| format!("55555555-aaaa-4bbb-8ccc-{n:012}");
+    let mut log = String::new();
+    let mut i = 0;
+    let mut add = |log: &mut String, m: &str| {
+        *log += &cm_record(m, i, 1);
+        i += 1;
+    };
+    let exit = "[Win32App] lpExitCode 1603";
+    let attempt = |n: u32, session: &str| {
+        [
+            format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n)),
+            format!("[Win32App] Launch Win32AppInstaller{session}"),
+            exit.into(),
+            "[Win32App][ExecutionActionHandler] Handler completed with action status: Failed.".into(),
+        ]
+    };
+    for (n, session) in [
+        (1, " in machine session"),
+        (2, " in user session"),
+        (3, ""),
+        // the same app with both: each attempt stands for itself
+        (4, " in user session"),
+        (4, " in machine session"),
+    ] {
+        for m in attempt(n, session) {
+            add(&mut log, &m);
+        }
+    }
+    // behind the attempt nothing says who ran it
+    for m in attempt(5, " in user session") {
+        add(&mut log, &m);
+    }
+    add(&mut log, exit);
+    // an attempt that was cut off ends with the next check of the app, or
+    // with the next start of the agent
+    for m in &attempt(8, " in user session")[..2] {
+        add(&mut log, m);
+    }
+    add(&mut log, &format!("[Win32App] Detection for policy with id: {} resulted in action status: Success and detection state: NotDetected.", id(8)));
+    add(&mut log, exit);
+    let mut agent = String::new();
+    for m in &attempt(9, " in user session")[..2] {
+        add(&mut log, m);
+    }
+    add(&mut agent, "Agent Started in OnStart");
+    add(&mut log, exit);
+
+    let mut hs = String::new();
+    for (n, account) in [(6, "System"), (7, "User")] {
+        for m in [
+            format!("[HS] ProcessScript PolicyId: {} PolicyType: 6", id(n)),
+            format!("[HS] Processing policy with id = {}", id(n)),
+            format!("[HS] The policy needs be run as {account}"),
+            "[HS] exit code of the script is 1".into(),
+            format!(
+                "[HS] the pre-remdiation detection script compliance result for {} is False",
+                id(n)
+            ),
+        ] {
+            add(&mut hs, &m);
+        }
+    }
+
+    let dir = tmp("rule-context");
+    let rules = dir.join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    let rule = |name: &str, context: &str| {
+        format!("- id: {name}\n  severity: warning\n  title: T\n  cause: C\n  fix: F\n  match:\n    regex: 'lpExitCode 1603|exit code of the script is 1'\n    context: {context}\n")
+    };
+    std::fs::write(
+        rules.join("x.yaml"),
+        ["user", "system", "elevated", "not-elevated"]
+            .map(|c| rule(&format!("ASK-{}", c.to_uppercase()), c))
+            .concat(),
+    )
+    .unwrap();
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/AppWorkload.log", log.into_bytes()),
+            ("Logs/IME/HealthScripts.log", hs.into_bytes()),
+            ("Logs/IME/IntuneManagementExtension.log", agent.into_bytes()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        rules_dir: Some(rules),
+        ..Default::default()
+    })
+    .unwrap();
+    let hits = |rule: &str| -> Vec<(String, usize)> {
+        let mut v: Vec<_> = a
+            .hits
+            .iter()
+            .filter(|h| a.rules[h.rule].def.id == rule)
+            .map(|h| (h.subject.clone().unwrap_or_default(), h.count))
+            .collect();
+        v.sort();
+        v
+    };
+    let want = |l: &[u32]| l.iter().map(|n| (id(*n), 1)).collect::<Vec<_>>();
+    assert_eq!(hits("ASK-USER"), want(&[2, 4, 5, 7]));
+    assert_eq!(hits("ASK-SYSTEM"), want(&[1, 4, 6]));
+    // SYSTEM has full rights; for a user the logs do not tell
+    assert_eq!(hits("ASK-ELEVATED"), want(&[1, 4, 6]));
+    assert_eq!(hits("ASK-NOT-ELEVATED"), want(&[]));
+    let gap = |rule: &str| {
+        a.gaps
+            .iter()
+            .find(|g| g.what.contains(rule))
+            .unwrap_or_else(|| panic!("no gap for {rule}"))
+            .what
+            .clone()
+    };
+    assert!(
+        gap("ASK-USER").starts_with("4 lines"),
+        "{}",
+        gap("ASK-USER")
+    );
+    assert!(gap("ASK-NOT-ELEVATED").starts_with("8 lines"));
+    let of_rules = a.gaps.iter().filter(|g| g.what.contains("ASK-"));
+    assert!(of_rules
+        .clone()
+        .all(|g| g.kind == crate::model::GapKind::Other && g.sources.is_empty()));
+    assert!(of_rules.count() > 0);
 }
 
 /// An event log whose only record cannot be read. There is no writer for

@@ -3,10 +3,6 @@
 ## [Unreleased]
 
 ### Added
-- The log of a PSAppDeployToolkit package says who ran the installation, session
-  by session, and whether administrator rights were missing. An app flow takes
-  it where the agent does not name the account, and rules with `context:` see
-  the lines of these logs (#45).
 - **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
   not decoded, not read, time, collector. The reports and the window list the
   gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`
@@ -25,6 +21,10 @@
   session in its steps. JSON: `execution` per flow, remediation and run with
   `account`, `elevated`, `user_id` and `evidence` (the event that says so).
   `context` of remediations stays as it was.
+- The log of a PSAppDeployToolkit package says who ran the installation, session
+  by session, and whether administrator rights were missing. An app flow takes
+  it where the agent does not name the account, and rules with `context:` see
+  the lines of these logs (#45).
 - **Rules can ask who ran it** (#45): `context: system | user | elevated |
   not-elevated` under `match`. It holds for the lines of an app attempt or a
   remediation run. Lines whose account the package does not state are no hits;
