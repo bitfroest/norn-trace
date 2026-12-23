@@ -672,6 +672,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &events,
         &fr.flows,
         package_period(&events).1,
+        tz.local_only,
         &mut hits,
     );
     hits.sort_by_key(|h| {
@@ -1448,7 +1449,7 @@ pub(crate) fn judged(
     detectors(&rules, &events, &fr, &[], ds, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let end = package_period(&events).1;
-    assess::assess(&rules, &events, &fr.flows, end, &mut hits);
+    assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
     (rules, events, hits)
 }
 
@@ -1463,7 +1464,14 @@ pub(crate) fn judged_with_remediations(
     let list = crate::remediations::build(&events, &[], &[], &BTreeMap::new());
     let mut hits = Vec::new();
     remediation_hits(&rules, &events, &list, &mut hits);
-    assess::assess(&rules, &events, &[], package_period(&events).1, &mut hits);
+    assess::assess(
+        &rules,
+        &events,
+        &[],
+        package_period(&events).1,
+        false,
+        &mut hits,
+    );
     (rules, events, hits)
 }
 

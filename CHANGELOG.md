@@ -76,6 +76,9 @@
 ### Fixed
 - Lines without an app id right after the rotation of an agent log are assigned
   to the app of their thread; an exit code there was lost (#39).
+- The assessment of a finding, the KB list and the timelines around the blockers
+  call the times of a package without any time zone "local", like the rest of
+  the report; they said "UTC" (#83).
 - Every time in the reports names its zone. Missing were the column "App log" of
   the app tables, the steps, stages and earlier attempts of the flows (JSON:
   `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the

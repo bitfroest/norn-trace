@@ -311,7 +311,11 @@ pub fn os_from_text(text: &str, file: &str) -> Vec<OsFact> {
 }
 
 /// KB numbers mentioned in the events: (KB, count, first, last, example).
-pub fn kb_mentions(events: &[Event]) -> Vec<(String, usize, String, String, String)> {
+/// `local_only`: no source states a time zone (see [`crate::model::instant_text`]).
+pub fn kb_mentions(
+    events: &[Event],
+    local_only: bool,
+) -> Vec<(String, usize, String, String, String)> {
     static R: OnceLock<Regex> = OnceLock::new();
     let re = R.get_or_init(|| Regex::new(r"\bKB\d{6,8}\b").unwrap());
     let mut m: BTreeMap<String, (usize, Option<usize>, Option<usize>)> = BTreeMap::new();
@@ -331,7 +335,7 @@ pub fn kb_mentions(events: &[Event]) -> Vec<(String, usize, String, String, Stri
     let fmt = |i: Option<usize>| {
         i.and_then(|i| events.get(i))
             .and_then(|e| e.utc)
-            .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+            .map(|t| crate::model::instant_text(t, local_only))
             .unwrap_or_default()
     };
     let mut v: Vec<_> = m

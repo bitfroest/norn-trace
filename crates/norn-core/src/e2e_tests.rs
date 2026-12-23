@@ -3027,6 +3027,53 @@ fn times_of_the_report_name_their_zone() {
     assert_eq!(collected(&run("zones-none", "T1.zip", false)), None);
 }
 
+/// A package without any zone: the assessment, the KB list and the timelines
+/// around the blockers call its times local, too (#83). With `--tz` they are UTC.
+#[test]
+fn local_times_are_never_called_utc() {
+    const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let ime = [
+        ("10:00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1.")),
+        ("10:01:00", "[Win32App] lpExitCode 1603".to_string()),
+        ("10:01:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected.")),
+        ("10:02:00", "Update KB5099999 was requested".to_string()),
+    ]
+    .iter()
+    .map(|(t, m)| ime_at(t, "AppWorkload", m))
+    .collect::<String>();
+    let input = tmp("local-only").join("T1.zip");
+    let files = [("Logs/IME/AppWorkload.log", ime.into_bytes())];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let run = |tz: Option<i32>| {
+        let a = analyze::run(&Options {
+            inputs: vec![input.clone()],
+            tz,
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, false)
+    };
+    let re = regex::Regex::new(r"2026-12-20 \d\d:\d\d:\d\d UTC").unwrap();
+    for (tz, seen, kb, from) in [
+        (None, "10:01:00 local", "10:02:00 local", "09:46:00 local"),
+        (Some(60), "09:01:00 UTC", "09:02:00 UTC", "08:46:00 UTC"),
+    ] {
+        let r = run(tz);
+        assert_eq!(r.summary.local_time, tz.is_none());
+        let day = |t: &str| format!("2026-12-20 {t}");
+        let json = crate::report::to_json(&r);
+        // assess.rs, state.rs, handoff.rs
+        assert!(json.contains(&format!("last seen {}", day(seen))), "{json}");
+        assert_eq!((&r.kbs[0].2, &r.kbs[0].3), (&day(kb), &day(kb)));
+        assert_eq!(r.windows[0].from, day(from));
+        if tz.is_none() {
+            let llm = crate::render::llm(&r);
+            let found = re.find(&llm).map(|m| m.as_str());
+            assert_eq!(found, None, "{llm}");
+        }
+    }
+}
+
 /// Text of a Markdown file outside of code: what a viewer reads as Markdown and
 /// HTML. A blank line ends a code span, a lone CR is a line end.
 fn outside_code(md: &str) -> String {

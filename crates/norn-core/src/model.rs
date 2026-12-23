@@ -91,6 +91,14 @@ pub struct Event {
     pub raw_message: Option<String>,
 }
 
+/// A point in time with its zone, for texts that stand for no single entry.
+/// `local_only`: no source of the package states a zone, so `t` is the local
+/// time of the device (the wording of [`Event::time_text`]).
+pub fn instant_text(t: DateTime<Utc>, local_only: bool) -> String {
+    let zone = if local_only { "local" } else { "UTC" };
+    format!("{} {zone}", t.format("%Y-%m-%d %H:%M:%S"))
+}
+
 impl Event {
     pub fn new(source: &str, file: &str, line: usize, message: String) -> Self {
         Event {

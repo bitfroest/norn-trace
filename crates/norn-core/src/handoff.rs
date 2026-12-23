@@ -5,7 +5,7 @@
 
 use crate::analyze::Analysis;
 use crate::assess::{Standing, HISTORICAL_DAYS};
-use crate::model::{first_line, Event, Level, Severity};
+use crate::model::{first_line, instant_text, Event, Level, Severity};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
@@ -52,9 +52,9 @@ pub struct Unmatched {
     pub covered: usize,
 }
 
+/// For entries of event logs, which state UTC.
 fn fmt(t: Option<DateTime<Utc>>) -> String {
-    t.map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_default()
+    t.map(|t| instant_text(t, false)).unwrap_or_default()
 }
 
 fn re_id() -> &'static Regex {
@@ -380,8 +380,8 @@ pub fn blocker_windows(
                 Some(s) => format!("{} – {}", r.def.title, mask(s)),
                 None => r.def.title.clone(),
             },
-            from: fmt(Some(from)),
-            to: fmt(Some(to)),
+            from: instant_text(from, a.tz.local_only),
+            to: instant_text(to, a.tz.local_only),
             rows,
             omitted,
         });
