@@ -158,6 +158,7 @@ pub fn markdown(r: &Report) -> String {
         }
         let _ = writeln!(o);
     }
+    md_attempts(&mut o, r);
     md_state(&mut o, r);
     if !r.clusters.is_empty() {
         let _ = writeln!(o, "## Repeated error lines\n");
@@ -771,7 +772,7 @@ fn md_state(o: &mut String, r: &Report) {
                 md_text(&app_error(a)),
                 a.created,
                 md_text(&a.package),
-                md_text(&a.log_state)
+                md_text(&app_log(a))
             );
         }
         let _ = writeln!(o);
@@ -845,6 +846,7 @@ pub fn llm(r: &Report) -> String {
     {
         md_finding(&mut o, f);
     }
+    md_attempts(&mut o, r);
     md_state(&mut o, r);
     if !r.windows.is_empty() {
         let _ = writeln!(
@@ -930,7 +932,7 @@ fn html_apps(o: &mut String, r: &Report) {
             esc(&a.version),
             esc(&app_status(a)),
             esc(&app_error(a)),
-            esc(if a.log_state.is_empty() { "–" } else { &a.log_state })
+            esc(&if a.log_state.is_empty() { "–".to_string() } else { app_log(a) })
         );
     }
     let _ = write!(o, "</table>");
@@ -1068,6 +1070,128 @@ fn html_badge(s: &SourceRef, loc: bool) -> String {
 /// The account a flow ran with ("" if nothing ran).
 pub fn flow_context(f: &Flow) -> &'static str {
     f.execution.as_ref().map_or("", |x| x.account.as_str())
+}
+
+/// Attempts of one app a Markdown report lists; the others are counted.
+const MAX_ATTEMPTS: usize = 10;
+
+/// One attempt in words, without its stages.
+pub fn attempt_text(f: &Flow, i: usize) -> String {
+    let a = &f.attempts[i];
+    let mut o = format!(
+        "Attempt {} of {}: {}",
+        i + 1,
+        f.attempts.len(),
+        a.state.as_str()
+    );
+    if !a.missing.is_empty() {
+        let _ = write!(o, ", not in the logs: {}", a.missing);
+    }
+    if !a.revision.is_empty() {
+        let _ = write!(o, " · revision {}", a.revision);
+    }
+    if !a.session.is_empty() {
+        let _ = write!(o, " · for {}", a.session);
+    }
+    if let Some(x) = &a.execution {
+        let _ = write!(o, " · context {}", x.account.as_str());
+    }
+    if let Some(s) = &a.stored {
+        let state = s.state.map_or("?".to_string(), |v| v.to_string());
+        let _ = write!(o, " · registry: state {state}");
+        if let Some(e) = s.error {
+            let _ = write!(o, ", error 0x{e:08X}");
+        }
+    }
+    o
+}
+
+/// The other apps the policy names, one text each.
+pub fn relation_texts(f: &Flow) -> Vec<String> {
+    f.relations
+        .iter()
+        .map(|x| {
+            let name = x.name.as_deref().unwrap_or(&x.app);
+            format!("{}: {name} ({})", x.kind, x.rule)
+        })
+        .collect()
+}
+
+/// Every app with an attempt, a relation or a dependency in its way.
+fn md_attempts(o: &mut String, r: &Report) {
+    let apps: Vec<&Flow> = r
+        .flows
+        .iter()
+        .filter(|f| !f.attempts.is_empty() || !f.relations.is_empty())
+        .collect();
+    if apps.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        o,
+        "## App attempts\n\nEvery attempt to install or uninstall an app, oldest first. `unknown` means that a stage is not in the logs; it does not mean failed.\n"
+    );
+    for f in apps {
+        let _ = writeln!(
+            o,
+            "- **{}** `{}`: {}",
+            md_text(f.name.as_deref().unwrap_or("(name not in the logs)")),
+            f.id,
+            md_text(&f.outcome)
+        );
+        for x in relation_texts(f) {
+            let _ = writeln!(o, "  - {}", md_text(&x));
+        }
+        if let Some(d) = f.history.iter().find(|s| s.name == "Dependency") {
+            let at = d.time.as_deref().unwrap_or("no time");
+            let _ = writeln!(o, "  - {} ({at})", md_text(&d.state));
+        }
+        let skip = f.attempts.len().saturating_sub(MAX_ATTEMPTS);
+        if skip > 0 {
+            let _ = writeln!(o, "  - … {skip} earlier attempts not listed");
+        }
+        for (i, a) in f.attempts.iter().enumerate().skip(skip) {
+            let stages: Vec<String> = a
+                .stages
+                .iter()
+                .map(|g| format!("{}: {}", g.name, md_text(&g.state)))
+                .collect();
+            let at = a.stages.first().and_then(|g| g.time.as_deref());
+            let _ = writeln!(
+                o,
+                "  - {} ({}): {}",
+                md_text(&attempt_text(f, i)),
+                at.unwrap_or("no time"),
+                stages.join(" → ")
+            );
+        }
+    }
+    let _ = writeln!(o);
+}
+
+/// The stored state names the attempt it reports.
+fn app_log(a: &crate::state::AppState) -> String {
+    match a.attempt.is_empty() {
+        true => a.log_state.clone(),
+        false => format!("{}, reports attempt {}", a.log_state, a.attempt),
+    }
+}
+
+fn html_stages(stages: &[crate::model::Stage]) -> String {
+    let mut o = String::new();
+    for g in stages {
+        let _ = write!(
+            o,
+            "<span title=\"{}\"><i>{}</i> {}</span>",
+            esc(g.time.as_deref().unwrap_or("no time")),
+            esc(&g.name),
+            esc(&g.state)
+        );
+    }
+    match o.is_empty() {
+        true => o,
+        false => format!("<div class=\"stages\">{o}</div>"),
+    }
 }
 
 /// The gaps of each kind, in the order of the report.
@@ -1288,18 +1412,34 @@ pub fn html(r: &Report) -> String {
             );
         }
         let mut past = String::new();
-        for g in &f.history {
+        for x in relation_texts(f) {
+            let _ = write!(past, "<div class=\"muted\">{}</div>", esc(&x));
+        }
+        // the last attempt is open, the ones before it are folded
+        if let Some(last) = f.attempts.len().checked_sub(1) {
+            if last > 0 {
+                let s = if last == 1 { "" } else { "s" };
+                let _ = write!(
+                    past,
+                    "<details><summary>{last} earlier attempt{s}</summary>"
+                );
+                for (i, a) in f.attempts[..last].iter().enumerate() {
+                    let _ = write!(
+                        past,
+                        "<div class=\"muted\">{}</div>{}",
+                        esc(&attempt_text(f, i)),
+                        html_stages(&a.stages)
+                    );
+                }
+                let _ = write!(past, "</details>");
+            }
             let _ = write!(
                 past,
-                "<span title=\"{}\"><i>{}</i> {}</span>",
-                esc(g.time.as_deref().unwrap_or("no time")),
-                esc(&g.name),
-                esc(&g.state)
+                "<div class=\"muted\">{}</div>",
+                esc(&attempt_text(f, last))
             );
         }
-        if !past.is_empty() {
-            past = format!("<div class=\"stages\">{past}</div>");
-        }
+        past += &html_stages(&f.history);
         if !f.earlier.is_empty() {
             let _ = write!(
                 past,

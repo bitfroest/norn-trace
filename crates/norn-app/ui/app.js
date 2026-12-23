@@ -540,10 +540,27 @@ function revealFinding(i) {
 
 // the account it ran with; nothing if nothing ran
 const flowContext = (f) => f.execution ? ` · ${f.execution.account === "unknown" ? "context unknown" : esc(f.execution.account) + " context"}` : "";
+const stagesHtml = (list) => (list || []).length ? `<div class="stages">${list.map((s) => `<div class="line"><b>${esc(s.name)}</b> ${esc(s.state)} <span class="muted">${esc(s.time || "")}</span></div>`).join("")}</div>` : "";
+// one attempt in words, as in the reports (render.rs, attempt_text)
+function attemptText(f, i) {
+  const a = f.attempts[i];
+  const hex = (e) => "0x" + e.toString(16).toUpperCase().padStart(8, "0");
+  return [`Attempt ${i + 1} of ${f.attempts.length}: ${a.state}${a.missing ? ", not in the logs: " + a.missing : ""}`,
+    a.revision && `revision ${a.revision}`, a.session && `for ${a.session}`, a.execution && `context ${a.execution.account}`,
+    a.stored && `registry: state ${a.stored.state ?? "?"}${a.stored.error == null ? "" : ", error " + hex(a.stored.error)}`].filter(Boolean).join(" · ");
+}
+// relations, earlier attempts folded, the last one open
+function attemptsHtml(f, key) {
+  const n = (f.attempts || []).length;
+  const rel = (f.relations || []).map((x) => `<div class="muted">${esc(`${x.kind}: ${x.name || x.app} (${x.rule})`)}</div>`).join("");
+  const head = (i) => `<div class="line" data-event="${f.attempts[i].first}">${withCodes(attemptText(f, i))}</div>`;
+  const older = n > 1 ? fold(key, false, `${n - 1} earlier attempt${n > 2 ? "s" : ""}`, f.attempts.slice(0, -1).map((a, i) => head(i) + stagesHtml(a.stages)).join("")) : "";
+  return rel + older + (n ? head(n - 1) : "") + stagesHtml(f.history);
+}
 function flowHtml(f, i) {
   return fold("fl:" + f.id, false,
     `<span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
-    `<div class="steps">${(f.history || []).length ? `<div class="stages">${f.history.map((s) => `<div class="line"><b>${esc(s.name)}</b> ${esc(s.state)} <span class="muted">${esc(s.time || "")}</span></div>`).join("")}</div>` : ""}<table class="grid"><tbody>
+    `<div class="steps">${attemptsHtml(f, "at:" + f.id)}<table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
       </tbody></table></div>`,
     `flow ${failedOutcome(f.outcome) ? "failed" : ""}" data-flow-i="${i}`);
