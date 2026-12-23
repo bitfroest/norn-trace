@@ -87,7 +87,8 @@ fn re() -> &'static Re {
             policy: r(r#""Id":"GUID","Name":"[^"]*","Version":(\d+),"Intent":(\d+)"#),
             agent_start: r(r"Agent Started in OnStart|Agent StartWork"),
             psadt_exit: r(r"(?i)\b(?:installation|uninstallation|repair|install|uninstall)\s+(?:failed|completed)(?:\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?\d+)\]"),
-            psadt_divider: r(r"(?:^|\s)\*{20,}\s*$"),
+            // stars in 3.x, dashes in 4.1
+            psadt_divider: r(r"(?:^|\s)(?:\*{20,}|-{20,})\s*$"),
             // 3.x and 4.x; "The active logged on user is" names somebody else
             psadt_user: r(r"\bCurrent User is \[([^\]]+)\]"),
             psadt_no_admin: r(r"so as to require Administrator rights for the toolkit to function|the current user is not an Administrator, or PowerShell is not elevated"),
@@ -121,7 +122,9 @@ impl Accounts {
     }
 }
 
-/// Reading position in the log of a package (PSAppDeployToolkit).
+/// Reading position in the log of a package (PSAppDeployToolkit), one per
+/// process: the thread field holds the process id, and two installations can
+/// write to one file at the same time.
 #[derive(Default)]
 struct PackageLog {
     /// Index into `Accounts::list`.
@@ -267,7 +270,7 @@ pub fn build(events: &[Event]) -> FlowResult {
         }
     }
 
-    let mut packages: HashMap<&str, PackageLog> = HashMap::new();
+    let mut packages: HashMap<(&str, &str), PackageLog> = HashMap::new();
 
     for e in events {
         let m = e.first_line();
@@ -281,7 +284,8 @@ pub fn build(events: &[Event]) -> FlowResult {
         let is_hs = src == "healthscripts";
         let is_ime = src == "intunemanagementextension";
         if src == "psadt" {
-            let log = packages.entry(e.file.as_str()).or_default();
+            let process = (e.file.as_str(), e.thread.as_str());
+            let log = packages.entry(process).or_default();
             let session = log.read(e, &mut accounts).map(|i| &accounts.list[i]);
             if let Some(id) = psadt_app.get(&e.file).cloned() {
                 subject[e.idx] = Some(id.clone());

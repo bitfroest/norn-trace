@@ -2400,6 +2400,87 @@ fn psadt_sessions_name_their_account() {
     assert_eq!(hits, 5);
 }
 
+/// Every session of a PSADT log keeps its own account: 4.1 divides them by
+/// dashes, and two processes can write to one file at the same time (#45).
+/// The reports show no name of the account when they are masked.
+#[test]
+fn psadt_sessions_are_not_mixed() {
+    use crate::model::Account::{self, System, Unknown, User};
+    let app = "77777777-aaaa-4bbb-8ccc-000000000001";
+    for divider in ["*", "-"] {
+        let line = divider.repeat(79);
+        // (process, text, account of the line)
+        let steps: Vec<(u32, String, Option<Account>)> = vec![
+            (1, line.clone(), None),
+            (
+                1,
+                format!("The folder is C:\\Windows\\IMECache\\{app}_1"),
+                Some(System),
+            ),
+            (
+                1,
+                "Current User is [NT AUTHORITY\\SYSTEM]".into(),
+                Some(System),
+            ),
+            (2, line.clone(), None),
+            (2, "early, second process".into(), Some(User)),
+            (1, "first process".into(), Some(System)),
+            (2, "Current User is [FABRIKAM\\kimdoe]".into(), Some(User)),
+            (1, "first process again".into(), Some(System)),
+            (
+                2,
+                "Installation completed with exit code [1603].".into(),
+                Some(User),
+            ),
+            (2, line.clone(), None),
+            // the next one names no account, the id of the process is used again
+            (2, line.clone(), None),
+            (2, "no account".into(), Some(Unknown)),
+        ];
+        let log: String = steps
+            .iter()
+            .enumerate()
+            .map(|(i, (process, m, _))| {
+                cm_record(m, i, 3).replace("thread=\"5\"", &format!("thread=\"{process}\""))
+            })
+            .collect();
+        let dir = tmp("psadt-mixed");
+        let rules = dir.join("rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(
+            rules.join("x.yaml"),
+            "- id: SHOW\n  severity: warning\n  title: T\n  cause: C\n  fix: F\n  match:\n    source: '^psadt$'\n    regex: 'Current User'\n",
+        )
+        .unwrap();
+        let input = dir.join("d.zip");
+        let name = "Logs/App_PSAppDeployToolkit_Install.log";
+        std::fs::write(&input, zip_with(&[(name, log.into_bytes())])).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            rules_dir: Some(rules),
+            ..Default::default()
+        })
+        .unwrap();
+        let accounts = crate::flows::build(&a.events).accounts;
+        for (_, m, want) in steps.iter().filter(|s| s.2.is_some()) {
+            let e = a.events.iter().find(|e| e.message == *m).unwrap();
+            assert_eq!(accounts.get(e.idx).map(|x| x.account), *want, "{m}");
+        }
+        for masked in [false, true] {
+            let r = crate::report::build(&a, masked);
+            for text in [
+                crate::report::to_json(&r),
+                crate::render::markdown(&r),
+                crate::render::html(&r),
+                crate::render::llm(&r),
+            ] {
+                assert_eq!(text.contains("kimdoe"), !masked);
+                assert_eq!(text.contains("FABRIKAM"), !masked);
+            }
+        }
+    }
+}
+
 /// A rule can ask who ran it: only lines of an attempt or a run whose account
 /// the log states count, the others are told as a gap.
 #[test]
