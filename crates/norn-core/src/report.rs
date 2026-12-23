@@ -666,13 +666,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         time_note.push_str(&format!(
             "{} entries without time zone: offset taken from {} (seen: {}); {}. ",
             tz.inferred_events,
-            if tz.from_collector {
-                "the log of the collector that built the package"
-            } else {
-                "the package's PSADT/ConfigMgr timestamps"
+            match (tz.from_logs, tz.from_collector) {
+                (true, true) => {
+                    "the package's PSADT/ConfigMgr timestamps or the log of the collector that built the package, whichever is nearer in time"
+                }
+                (false, true) => "the log of the collector that built the package",
+                _ => "the package's PSADT/ConfigMgr timestamps",
             },
             tz.offsets_seen.iter().map(|o| format!("UTC{:+03}:{:02}", o / 60, (o % 60).abs())).collect::<Vec<_>>().join(", "),
-            if !tz.from_collector {
+            if tz.from_logs || !tz.from_collector {
                 "uncertain by ±1 h around DST changes"
             } else if tz.inferred_days {
                 "it is the one of the day of collection, entries from before a DST change are 1 h off"

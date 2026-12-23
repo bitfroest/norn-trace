@@ -1124,6 +1124,45 @@ fn facts_of_the_collector_are_masked_everywhere() {
     }
 }
 
+/// The time note names every source an offset was taken from (#61).
+#[test]
+fn time_note_names_both_sources() {
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let line = |m: &str, day: &str, bias: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:00.000{bias}\" date=\"{day}\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+    };
+    let note = |name: &str, ccm: bool, days: &[&str]| {
+        let ime: String = days.iter().map(|d| line("entry", d, "0000")).collect();
+        let mut files = vec![
+            ("collector-log.json", log.to_string().into_bytes()),
+            ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+        ];
+        if ccm {
+            // of other logs only warnings and errors are kept
+            let l = line("scan", "10-19-2026", "-120").replace("type=\"1\"", "type=\"3\"");
+            files.push(("Logs/CCM/WUAHandler.log", l.into_bytes()));
+        }
+        let input = tmp(name).join("T1.zip");
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, false).summary.time_note
+    };
+    let (logs, collector) = ("PSADT/ConfigMgr timestamps", "log of the collector");
+    let both = note("note-both", true, &["10-20-2026", "12-19-2026"]);
+    assert!(both.contains(logs) && both.contains(collector), "{both}");
+    assert!(both.contains("uncertain by ±1 h"), "{both}");
+    let near = note("note-logs", true, &["10-20-2026"]);
+    assert!(near.contains(logs) && !near.contains(collector), "{near}");
+    let only = note("note-collector", false, &["12-19-2026"]);
+    assert!(!only.contains(logs) && only.contains(collector), "{only}");
+}
+
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]
