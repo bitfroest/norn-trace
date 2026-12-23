@@ -2517,6 +2517,30 @@ fn psadt_sessions_name_their_account() {
             _ => assert!(line.unwrap().contains("Current User is"), "{line:?}"),
         }
     }
+    // every view says it in the same words
+    let r = crate::report::build(&a, false);
+    let (md, llm) = (crate::render::markdown(&r), crate::render::llm(&r));
+    let html = crate::render::html(&r);
+    for (n, want) in [
+        (1, "system"),
+        (2, "user"),
+        (4, "unknown"),
+        (5, "user, not elevated"),
+        (7, "user, not elevated"),
+    ] {
+        for (view, text) in [("markdown", &md), ("llm", &llm)] {
+            let table = text.split("## Failed flows").nth(1).expect(view);
+            let row = table.lines().find(|l| l.contains(&id(n))).expect(view);
+            assert!(row.contains(&format!("| {want} |")), "{view}: {row}");
+        }
+        let flows = html.split("<h2>Flows").nth(1).unwrap();
+        let row = flows.split("<tr class").find(|l| l.contains(&id(n)));
+        let row = row.unwrap_or_default();
+        assert!(
+            row.contains(&format!("<td>{want}</td>")),
+            "app {n}: {row:.600}"
+        );
+    }
     // a rule can ask for it, also in the lines before the account is named
     let hits: usize = a
         .hits
@@ -2716,6 +2740,18 @@ fn a_rule_can_ask_for_the_account() {
     };
     let want = |l: &[u32]| l.iter().map(|n| (id(*n), 1)).collect::<Vec<_>>();
     assert_eq!(hits("ASK-USER"), want(&[2, 4, 5, 7]));
+    // the table of the remediations says it like the flows do
+    let r = crate::report::build(&a, false);
+    let html = crate::render::html(&r);
+    for (n, account) in [(6, "system"), (7, "user")] {
+        for text in [crate::render::markdown(&r), crate::render::llm(&r)] {
+            let table = text.split("| State | Problem present |").nth(1).unwrap();
+            let row = table.lines().find(|l| l.contains(&id(n))).unwrap();
+            assert!(row.contains(&format!("| {account} |")), "{row}");
+        }
+        let cell = format!("<td data-l=\"Context\">{account}</td>");
+        assert!(html.contains(&cell), "{account}");
+    }
     assert_eq!(hits("ASK-SYSTEM"), want(&[1, 4, 6]));
     // SYSTEM has full rights; for a user the logs do not tell
     assert_eq!(hits("ASK-ELEVATED"), want(&[1, 4, 6]));
