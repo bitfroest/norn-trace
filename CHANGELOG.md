@@ -2,10 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+- The coordinates take host name, OS, build, model, serial number (new), user,
+  join type and tenant from the `system.json` of norn-collect where `dsregcmd`,
+  the registry and msinfo32 say nothing (#9).
+- Files of a kind that is not read are a gap with their number and extensions (#9).
+
 ### Fixed
 - Text logs without a time zone in a package of norn-collect take the offset the
   collector noted (`generated` in `collector-log.json`); they were sorted as UTC.
   The time note of the report names the source (#10).
+- Rotated and renamed text logs (`x.log.1`, `x.log.old`, `x.log.bak`) are read,
+  as the source they belong to (#9).
+- The texts norn-collect writes from its `system.json` (`Diagnostics/Device.txt`
+  … `Restart.txt`) are data files, no logs: a line such as `result: failed` of
+  the update history is no longer a repeated error (#9).
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).
 - A value without quotes no longer takes the name of the next secret that is

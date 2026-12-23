@@ -18,6 +18,45 @@ const STEP_IMPACT: &str =
 const CUT_IMPACT: &str =
     "the beginning of this log is missing; earlier entries are not in the timeline";
 
+/// Facts of the device in the folder of the log.
+pub const SYSTEM_NAME: &str = "system.json";
+/// Texts below `Diagnostics` that repeat a section of [`SYSTEM_NAME`].
+const SYSTEM_TEXTS: &[&str] = &[
+    "device.txt",
+    "windows.txt",
+    "hardware.txt",
+    "network.txt",
+    "intunestatus.txt",
+    "security.txt",
+    "windowsupdates.txt",
+    "restart.txt",
+];
+
+/// Folders ("" or with '/' at the end) of the packages a known collector built.
+pub fn roots(files: &[crate::input::BundleFile]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| is_log(&f.path) && read(&crate::text::decode(&f.data)).is_some())
+        .map(|f| f.path[..f.path.len() - LOG_NAME.len()].to_string())
+        .collect()
+}
+
+/// The facts file of the package in `root`.
+pub fn is_system(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|p| p.eq_ignore_ascii_case(SYSTEM_NAME))
+}
+
+/// A text that only repeats a section of the facts file of `root`.
+pub fn is_system_text(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .and_then(|p| p.split_once('/'))
+        .is_some_and(|(dir, name)| {
+            dir.eq_ignore_ascii_case("Diagnostics")
+                && SYSTEM_TEXTS.iter().any(|t| t.eq_ignore_ascii_case(name))
+        })
+}
+
 pub fn is_log(path: &str) -> bool {
     path.rsplit(['/', '\\'])
         .next()

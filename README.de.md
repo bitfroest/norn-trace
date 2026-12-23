@@ -73,7 +73,7 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     bleiben lesbar. Platzhalter erscheinen im HTML-Bericht und im Fenster als
     kleine Chips; kopierter Text enthält weiter `<kind-N>`.
 - **Neu in 0.5.0:** ein aufgeräumteres Fenster.
-  - **Koordinaten-Leiste** oben: Hostname, OS und Build, Benutzer (UPN),
+  - **Koordinaten-Leiste** oben: Hostname, OS und Build, Seriennummer, Benutzer (UPN),
     Tenant, Entra- und Intune-Geräte-ID, Zeitraum (UTC) und Paketname, jeder
     Wert per Klick kopierbar, dazu «copy all» als Textblock (unter «more»:
     FQDN, Modell, Join-Art, Tenant-ID). Quellen: `dsregcmd /status`,
