@@ -647,24 +647,26 @@ fn decode_event<'a>(
     (ev, map_counts.0, map_counts.1)
 }
 
-/// Schema of the provider installed on this machine (Windows only).
-#[cfg(windows)]
+/// Schema of the provider installed on this machine (Windows only). Not in unit
+/// tests: they must give the same result on every machine.
+#[cfg(all(windows, not(test)))]
 fn live_schema(e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
     live::schema(e)
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn live_schema(_e: &EventRecord<'_>) -> Option<Arc<tdh::Schema>> {
     None
 }
 
-/// Value map of the provider installed on this machine (Windows only).
-#[cfg(windows)]
+/// Value map of the provider installed on this machine (Windows only, not in unit
+/// tests).
+#[cfg(all(windows, not(test)))]
 fn live_map(e: &EventRecord<'_>, name: &str) -> Option<Arc<tdh::EventMap>> {
     live::map(e, name)
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn live_map(_e: &EventRecord<'_>, _name: &str) -> Option<Arc<tdh::EventMap>> {
     None
 }
