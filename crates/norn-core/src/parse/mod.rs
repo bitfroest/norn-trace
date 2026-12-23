@@ -35,7 +35,8 @@ pub struct Parsed {
     pub reg: Vec<reg::RegValue>,
     pub inventory: Vec<(String, String)>,
     pub error: Option<String>,
-    /// Records of an event log that could not be read.
+    /// Parts of an event log that could not be read: single records and
+    /// whole blocks, each counted once.
     pub corrupt: usize,
     /// Events dropped by the keep filter.
     pub filtered: usize,

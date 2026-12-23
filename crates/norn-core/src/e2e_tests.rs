@@ -2049,7 +2049,11 @@ fn gaps_have_a_kind_and_sources_a_period() {
         // a record that cannot be read is a gap, not only a note of the source
         let g = gap("System.evtx");
         assert_eq!(g["kind"], "damaged");
-        assert_eq!(g["why"], "1 record of the event log cannot be read");
+        // the reader counts a block it cannot open once, whatever it holds
+        assert_eq!(
+            g["why"],
+            "1 part of the event log cannot be read (each a record or a whole block of records)"
+        );
         assert_eq!(sources(g), ["evtx:system"]);
         let g = gap("Application.evtx");
         assert_eq!(g["kind"], "damaged");

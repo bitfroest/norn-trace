@@ -396,12 +396,13 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 kind: GapKind::Damaged,
                 sources: vec![parse::source_name(&f.path, f.kind)],
                 what: f.path.clone(),
+                // a lower bound: a block that cannot be opened counts once
                 why: format!(
-                    "{} record{} of the event log cannot be read",
+                    "{} part{} of the event log cannot be read (each a record or a whole block of records)",
                     p.corrupt,
                     if p.corrupt == 1 { "" } else { "s" }
                 ),
-                impact: "these entries are missing from the analysis".into(),
+                impact: "at least as many entries are missing from the analysis".into(),
             });
         }
         sources.push(SourceInfo {
