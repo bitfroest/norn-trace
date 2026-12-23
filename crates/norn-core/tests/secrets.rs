@@ -2332,6 +2332,15 @@ fn an_open_value_is_judged_again_after_a_later_one() {
         &format!("net use z: \\\\host\\share '{S}, x /pass:\"{S}\", y"),
         &format!("net use z: \\\\host\\share '{r}"),
     );
+    // only told in words: one pass was not enough for these
+    becomes(
+        &format!("x#sig \"two {S} words; {P} is '{S}\nnext"),
+        "x#sig \"<redacted:sig>\nnext",
+    );
+    becomes(
+        &format!("the {P} was 'two {S}, the {P} was \"{S}\nnext"),
+        &format!("the {P} was '{r}\nnext"),
+    );
     // ordinary text behind such a quote stays
     same("net user alice \"failed: no such user\" was logged");
 }
