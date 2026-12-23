@@ -2183,6 +2183,33 @@ fn a_glued_name_whose_value_would_stay() {
     );
 }
 
+/// The value of the glued name stands behind a blank and a quote that stays
+/// open: a value replaced further on the line makes it a secret, so the name
+/// has to be there still (#64).
+#[test]
+fn a_glued_name_with_an_open_value_behind_a_blank() {
+    let part = &LONG[..12];
+    let jwt = format!("eyJ{part}.eyJ{part}.{part}");
+    let r = format!("<redacted:{P}>");
+    for (token, left) in [
+        (jwt.as_str(), "<redacted:jwt>|"),
+        ("<redacted:jwt>", "<redacted:jwt>|"),
+        (&LONG[..20], "<redacted:token>"),
+    ] {
+        for open in [" \"", " '", "\t\""] {
+            becomes(
+                &format!("token={token}|{P}{open}two words here, token={LONG} end\nnext"),
+                &format!("token={left}{P}{open}{r}\nnext"),
+            );
+        }
+    }
+    // closed, and no secret by its look: as before
+    becomes(
+        &format!("token={jwt}|{P} \"north west\" end"),
+        "token=<redacted:token> \"north west\" end",
+    );
+}
+
 /// A value told in words behind a quote that stays open, a URL behind it and a
 /// value on the same line that an earlier step replaced: the first word tells
 /// what it is, the address behind it does not make it ordinary text.

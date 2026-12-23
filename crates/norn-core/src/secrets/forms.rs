@@ -790,7 +790,9 @@ pub(super) fn mask_prose(s: &str, put: Put) -> Option<String> {
 }
 
 /// The value told in words behind the name at `at`, when it is masked (or was
-/// before): its end, and whether it stands in quotes.
+/// before): its end, and whether it stands in quotes. A value behind a blank
+/// whose quote stays open counts always: it is judged once a value further on
+/// the line has been replaced, and until then its name has to stay.
 pub(super) fn told_here(s: &str, at: usize) -> Option<(usize, bool)> {
     let c = forms().prose_here.captures(&s[at..])?;
     let told = Told::new(s, at, at, &c)?;
@@ -803,7 +805,13 @@ pub(super) fn told_here(s: &str, at: usize) -> Option<(usize, bool)> {
     } else {
         word_len(&s[start..])
     };
-    told.tells(s, start + len).then_some((start + len, quoted))
+    let open = quoted && told.blank && told.quote.is_some_and(|q| is_open(&s[start..], q));
+    (open || told.tells(s, start + len)).then_some((start + len, quoted))
+}
+
+/// Is the quote `q` before `rest` not closed on its line?
+fn is_open(rest: &str, q: &str) -> bool {
+    quoted(rest, q).len.is_none()
 }
 
 /// A name and what stands between it and its value, told in words.
