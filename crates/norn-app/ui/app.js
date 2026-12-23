@@ -336,8 +336,8 @@ function renderCoords() {
   bar.innerHTML = html +
     `<span class="co-tools">${masked ? (showReal
       ? '<span class="masked revealed" title="Real values shown in all views of this window (not stored). Reports and exports stay masked.">revealed</span>'
-      : '<span class="masked" title="Mask is on: shown values are placeholders. Copy buttons in this bar copy the real values; reports and exports stay masked.">masked</span>') : ""}` +
-    (masked && realCoords ? `<button id="co-reveal" class="${showReal ? "on" : ""}" title="${showReal ? "Hide the real values again" : "Show the real values in all views of this window (not stored; reports and exports stay masked)"}">${showReal ? "🙈 hide" : "👁 reveal"}</button>` : "") +
+      : '<span class="masked" title="Mask is on: shown values are placeholders. Copy buttons in this bar copy the real values; reports and exports stay masked.">redacted</span>') : ""}` +
+    (masked && realCoords ? `<button id="co-reveal" class="${showReal ? "on" : ""}" title="${showReal ? "Show the placeholders again" : "Show the real values in all views of this window (not stored; reports and exports stay masked)"}">${showReal ? "redact" : "reveal"}</button>` : "") +
     (more ? `<button id="co-more" title="Show or hide more coordinates">${coordMore ? "less" : `more (${more})`}</button>` : "") +
     `<button id="co-all" data-copy="all" title="Copy all coordinates as a text block${masked ? " (real values)" : ""}">⧉ copy all</button></span>`;
   bar.hidden = false;
