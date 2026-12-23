@@ -234,7 +234,7 @@ To see names, export them once and pass the file with `--names FILE` (window:
 "⋯ → Load names (CSV/JSON)…"):
 
 - Graph Explorer (or `Invoke-MgGraphRequest`), permission
-  `DeviceManagementConfiguration.Read.All`:
+  `DeviceManagementScripts.Read.All`:
   `GET https://graph.microsoft.com/beta/deviceManagement/deviceHealthScripts?$select=id,displayName`
   → save the JSON response as is (follow `@odata.nextLink` for more than one page).
 - Or any CSV with an id and a name column (`id,displayName`, `;` or tab
