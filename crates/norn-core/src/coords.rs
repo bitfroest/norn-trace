@@ -43,6 +43,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("package", "Package"),
 ];
 
+/// Keys of facts that are masked but not shown as a coordinate.
+const ACCOUNT: &str = "account";
+const DOMAIN: &str = "domain";
+
 /// Candidate value of one source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fact {
@@ -187,6 +191,20 @@ impl Facts {
             };
             out.push((kind.to_string(), c.value));
         }
+        // no coordinates, but names all the same
+        for f in &self.all {
+            let found = match f.key {
+                ACCOUNT => crate::mask::account_literals(&f.value),
+                DOMAIN => crate::mask::domain_literal(&f.value).into_iter().collect(),
+                _ => continue,
+            };
+            for (kind, v) in found {
+                // the domain of a local account is the computer
+                if !out.iter().any(|(_, x)| x.eq_ignore_ascii_case(&v)) {
+                    out.push((kind, v));
+                }
+            }
+        }
         out
     }
 }
@@ -266,6 +284,10 @@ pub fn from_system(text: &str) -> Vec<Fact> {
         get("device", "serial").filter(|s| is_serial(s)),
     );
     add("upn", 2, get("user", "upn"));
+    add(ACCOUNT, 0, get("user", "process_user"));
+    add(ACCOUNT, 0, get("user", "console_user"));
+    add(DOMAIN, 0, get("user", "domain"));
+    add(DOMAIN, 0, get("device", "domain"));
     add("join", 1, join_type(|k| get("entra", k)));
     add("tenant", 1, get("entra", "TenantName"));
     add("tenant_id", 1, get("entra", "TenantId"));

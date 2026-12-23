@@ -85,6 +85,10 @@
   for an HTML tag and dropped it, so a masked address read like a broken one.
   The head explains the tokens. A lone carriage return in an output no longer
   ends the code span around it (#66).
+- Account names and domains that `system.json` of norn-collect states
+  (`process_user`, `console_user`, `domain`) are masked everywhere, also in the
+  Explorer; before only the UPN was. Built-in accounts and common domains such
+  as `AzureAD` stay readable (#9).
 - "Device state" lists equal outputs of `dsregcmd /status` once and names file
   and account; of any other output only the lines that differ (#67).
 - One broken remediation is one finding: `SCRIPT-STDERR` yields to

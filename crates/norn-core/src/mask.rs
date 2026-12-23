@@ -290,6 +290,39 @@ fn psadt_user_value<'a>(domain: &str, name: &'a str) -> Option<(&'static str, &'
     }
 }
 
+/// Name and domain of an account a source states as such ("CONTOSO\\kim"), as
+/// literals; none for built-in accounts. A domain that is the same everywhere
+/// ("AzureAD", "WORKGROUP") stays readable.
+pub(crate) fn account_literals(account: &str) -> Vec<(String, String)> {
+    let (domain, name) = account.split_once('\\').unwrap_or(("", account));
+    let (domain, name) = (domain.trim(), name.trim());
+    let builtin = [
+        "nt authority",
+        "nt-autorität",
+        "nt service",
+        "builtin",
+        "font driver host",
+        "window manager",
+    ];
+    let low = domain.to_lowercase();
+    let Some((kind, name)) = evt_user_value(name).filter(|_| !builtin.contains(&low.as_str()))
+    else {
+        return Vec::new();
+    };
+    let mut out = vec![(kind.to_string(), name.to_string())];
+    out.extend(domain_literal(domain));
+    out.retain(|(_, v)| !STOP_WORDS.contains(&v.to_lowercase().as_str()));
+    out
+}
+
+/// A domain a source states as such, as a literal.
+pub(crate) fn domain_literal(domain: &str) -> Option<(String, String)> {
+    let d = domain.trim();
+    let common = ["azuread", "workgroup", "microsoftaccount", "."];
+    let common = d.is_empty() || common.iter().any(|c| d.eq_ignore_ascii_case(c));
+    (!common).then(|| ("domain".to_string(), d.to_string()))
+}
+
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
 }
@@ -1582,6 +1615,29 @@ mod tests {
 
     /// Issue #11: with many names the pattern of all of them could not be built,
     /// and no known name was masked any more.
+    #[test]
+    fn stated_accounts_as_literals() {
+        let of = |a: &str| {
+            let l = account_literals(a);
+            let l: Vec<String> = l.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            l.join(" ")
+        };
+        for (account, want) in [
+            ("CONTOSO\\kim", "user=kim domain=CONTOSO"),
+            ("kim", "user=kim"),
+            ("CONTOSO\\PC-1$", "host=PC-1 domain=CONTOSO"),
+            // the same on every device
+            ("AzureAD\\kim", "user=kim"),
+            ("WORKGROUP\\kim", "user=kim"),
+            ("NT AUTHORITY\\SYSTEM", ""),
+            ("NT-AUTORITÄT\\Netzwerkdienst", ""),
+            ("Window Manager\\DWM-1", ""),
+            ("\\", ""),
+        ] {
+            assert_eq!(of(account), want, "{account}");
+        }
+    }
+
     #[test]
     fn many_names_are_all_masked() {
         let names: Vec<String> = (0..20_000).map(|i| format!("kk{i:05}zz")).collect();

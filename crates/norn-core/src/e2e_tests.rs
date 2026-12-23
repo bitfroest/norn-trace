@@ -1053,15 +1053,16 @@ fn facts_of_the_collector_are_masked_everywhere() {
     let system = serde_json::json!({
         "device": {"hostname": host, "manufacturer": "Contoso", "model": "Book 5", "serial": serial},
         "windows": {"product_name": "Microsoft Windows 11 Enterprise", "build": "26100"},
-        "user": {"upn": upn},
+        "user": {"upn": upn, "process_user": "KKCORP\\kkmeier", "console_user": "KKCORP\\vvadmin",
+                 "domain": "corp.kkcorp.example"},
         "entra": {"AzureAdJoined": "YES", "DomainJoined": "NO", "TenantName": tenant,
                   "TenantId": tenant_id, "DeviceId": device_id}
     });
     let log = serde_json::json!({"engine": "norn-collect", "steps": [], "files": []});
-    let device = format!("hostname: {host}\nserial: {serial}\nuser: {upn}\ntenant: {tenant} ({tenant_id})\ndevice id: {device_id}\n");
+    let device = format!("hostname: {host}\nserial: {serial}\nuser: {upn}\ntenant: {tenant} ({tenant_id})\ndevice id: {device_id}\nprocess user: KKCORP\\kkmeier\nconsole user: KKCORP\\vvadmin\ndomain: corp.kkcorp.example\n");
     let ime: String = (0..3)
         .map(|i| {
-            format!("<![LOG[Sync {i} failed for {upn} on {host} (serial {serial}), tenant {tenant} {tenant_id}, device {device_id}]LOG]!><time=\"10:00:0{i}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"3\" thread=\"5\" file=\"\">\r\n")
+            format!("<![LOG[Sync {i} failed for {upn} on {host} (serial {serial}), tenant {tenant} {tenant_id}, device {device_id}, by KKCORP\\kkmeier, then vvadmin in corp.kkcorp.example]LOG]!><time=\"10:00:0{i}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"3\" thread=\"5\" file=\"\">\r\n")
         })
         .collect();
     let input = tmp("collector-facts-masked").join("T1.zip");
@@ -1077,7 +1078,18 @@ fn facts_of_the_collector_are_masked_everywhere() {
         ..Default::default()
     })
     .unwrap();
-    let values = [host, serial, upn, tenant, tenant_id, device_id];
+    let values = [
+        host,
+        serial,
+        upn,
+        tenant,
+        tenant_id,
+        device_id,
+        "KKCORP",
+        "kkmeier",
+        "vvadmin",
+        "kkcorp.example",
+    ];
 
     let plain = crate::report::to_json(&crate::report::build(&a, false));
     let masked = crate::report::build(&a, true);
