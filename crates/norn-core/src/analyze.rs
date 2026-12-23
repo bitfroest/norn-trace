@@ -96,6 +96,8 @@ pub struct Hit {
     pub last_success: Option<usize>,
     /// The event that resolved it.
     pub proof: Option<usize>,
+    /// Lines of a vaguer rule about the same thing: evidence, not counted.
+    pub also: Vec<usize>,
 }
 
 impl Hit {
@@ -111,7 +113,12 @@ impl Hit {
             unsure: String::new(),
             last_success: None,
             proof: None,
+            also: Vec::new(),
         }
+    }
+    /// Every line of the finding: counted ones and those taken over.
+    pub fn lines(&self) -> impl Iterator<Item = usize> + '_ {
+        self.events.iter().chain(&self.also).copied()
     }
     pub fn severity(&self, rules: &[Rule]) -> Severity {
         self.rated.unwrap_or(rules[self.rule].def.severity)
@@ -1117,6 +1124,26 @@ fn remediation_hits(
         let last = list
             .iter()
             .find(|r| subject.as_deref() == Some(r.id.as_str()));
+        // a remediation with a finding of its own: one finding per script
+        if det == "script_stderr" && subject.is_some() {
+            let own = hits
+                .iter_mut()
+                .find(|h| h.subject == subject && covers_stderr(rules, h, &ev));
+            if let Some(h) = own {
+                if h.note.is_empty() {
+                    h.note = rules[h.rule].def.reason.clone();
+                }
+                let text = match ev.len() {
+                    1 => "AgentExecutor.log has 1 entry with error output of its scripts.".into(),
+                    n => format!(
+                        "AgentExecutor.log has {n} entries with error output of its scripts."
+                    ),
+                };
+                assess::push_note(h, &text);
+                h.also = ev;
+                continue;
+            }
+        }
         let n = ev.len();
         let mut h = Hit::new(rule, subject, ev, n);
         if let ("remediation_failed" | "remediation_script_error", Some(r)) = (det, last) {
@@ -1142,6 +1169,18 @@ fn remediation_hits(
             }
         }
         hits.push(h);
+    }
+}
+
+/// Does this finding of a remediation say more about its scripts than their
+/// error output `ev` alone? Failures that are over only up to the good run.
+fn covers_stderr(rules: &[Rule], h: &Hit, ev: &[usize]) -> bool {
+    match rules[h.rule].def.detector.as_deref() {
+        Some("remediation_failed" | "remediation_script_error") => true,
+        Some("remediation_failed_before") => {
+            h.proof.is_some_and(|good| ev.iter().all(|&i| i < good))
+        }
+        _ => false,
     }
 }
 
@@ -1409,6 +1448,21 @@ pub(crate) fn judged(
     link_windows(&rules, &events, &mut hits);
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, &mut hits);
+    (rules, events, hits)
+}
+
+/// The same with the findings of the remediations.
+#[cfg(test)]
+pub(crate) fn judged_with_remediations(
+    mut events: Vec<Event>,
+) -> (Vec<Rule>, Vec<Event>, Vec<Hit>) {
+    timeline::resolve_utc(&mut events, Some(0), &[]);
+    let (events, _) = timeline::merge(events);
+    let rules = crate::rules::load(None).unwrap();
+    let list = crate::remediations::build(&events, &[], &[], &BTreeMap::new());
+    let mut hits = Vec::new();
+    remediation_hits(&rules, &events, &list, &mut hits);
+    assess::assess(&rules, &events, &[], package_period(&events).1, &mut hits);
     (rules, events, hits)
 }
 

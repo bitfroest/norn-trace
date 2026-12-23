@@ -509,7 +509,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Script wrote errors and did not end with exit code 0**
 
 - Detector: `script_stderr`
-- Cause: AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1.
+- Cause: AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1. Where a remediation rule names the same script, the error output is evidence there and no finding of its own.
 - Fix: Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit).
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension>
 

@@ -396,7 +396,7 @@ fn needs(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
     }
 }
 
-fn push_note(h: &mut Hit, text: &str) {
+pub(crate) fn push_note(h: &mut Hit, text: &str) {
     if !h.note.is_empty() {
         h.note.push(' ');
     }

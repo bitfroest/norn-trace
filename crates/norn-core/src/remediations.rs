@@ -2388,4 +2388,96 @@ mod tests {
             ]
         );
     }
+
+    /// A script a more exact rule already names is one finding: its error output
+    /// goes there as evidence (#68).
+    #[test]
+    fn error_output_belongs_to_the_finding_of_its_script() {
+        let err = format!("At C:\\Windows\\IMECache\\HealthScripts\\{P1}_3\\detect.ps1:16 char:1\n+ }}\n+ ~\nUnexpected token '}}' in expression or statement.\n    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : UnexpectedToken");
+        let agent = |a: &mut Log, id: &str, text: &str| {
+            a.add(&format!("Adding argument remediationScript with value C:\\Windows\\IMECache\\HealthScripts\\{id}_3\\detect.ps1 to the named argument list."));
+            a.add("Powershell exit code is 1");
+            a.add(&format!("error from script ={text}"));
+        };
+        // (rule, subject, count, active, error output taken over)
+        let found = |g: &Log, a: &Log| {
+            let mut ev = g.events();
+            ev.extend(a.events());
+            let (rules, ev, hits) = crate::analyze::judged_with_remediations(ev);
+            let mut l: Vec<_> = hits
+                .iter()
+                .filter(|h| {
+                    rules[h.rule].def.id.contains("SCRIPT")
+                        || rules[h.rule].def.id.contains("REMEDIATION")
+                })
+                .map(|h| {
+                    assert!(h.also.iter().all(|&i| ev[i].source == "agentexecutor"));
+                    // said in the finding, next to what it says itself
+                    let n = h.also.len();
+                    assert_eq!(h.note.contains("AgentExecutor.log has "), n > 0);
+                    assert!(n == 0 || !h.note.starts_with("AgentExecutor"), "{}", h.note);
+                    (
+                        rules[h.rule].def.id.clone(),
+                        h.subject.clone().unwrap_or_default(),
+                        h.count,
+                        h.standing.is_active(),
+                        h.also.len(),
+                    )
+                })
+                .collect();
+            l.sort();
+            l
+        };
+        let row = |id: &str, subject: &str, n, active, also| {
+            (id.to_string(), subject.to_string(), n, active, also)
+        };
+
+        // syntax error in P1, plain error output of P2 without a finding of its own
+        let mut g = Log::new("healthscripts");
+        g.run(P1).pre(P1, 1, 1, &err);
+        let mut a = Log::new("agentexecutor");
+        agent(&mut a, P1, &err);
+        agent(&mut a, P1, &err);
+        agent(&mut a, P2, "Get-Item : y");
+        assert_eq!(
+            found(&g, &a),
+            [
+                // the count stays the number of runs
+                row("REMEDIATION-SCRIPT-ERROR", P1, 1, true, 2),
+                row("SCRIPT-STDERR", P2, 1, true, 0),
+            ]
+        );
+
+        // a remediation that failed
+        let mut g = Log::new("healthscripts");
+        g.run(P1)
+            .pre(P1, 1, 1, "")
+            .remediate(P1, 2, 0)
+            .post(P1, 3, 1, "");
+        let mut a = Log::new("agentexecutor");
+        agent(&mut a, P1, "Get-Item : x");
+        assert_eq!(found(&g, &a), [row("REMEDIATION-FAILED", P1, 1, true, 1)]);
+
+        // failed before, compliant now: the output of that time is over, too
+        let mut g = Log::new("healthscripts");
+        g.run(P1).pre(P1, 1, 1, &err);
+        g.wait(3600);
+        g.run(P1).pre(P1, 2, 0, "");
+        let mut a = Log::new("agentexecutor");
+        agent(&mut a, P1, &err);
+        assert_eq!(
+            found(&g, &a),
+            [row("REMEDIATION-FAILED-BEFORE", P1, 1, false, 1)]
+        );
+        // but not output after the good run
+        a.wait(7200);
+        agent(&mut a, P1, &err);
+        assert_eq!(
+            found(&g, &a),
+            [
+                row("REMEDIATION-FAILED-BEFORE", P1, 1, false, 0),
+                row("SCRIPT-STDERR", P1, 2, true, 0),
+            ]
+        );
+    }
 }

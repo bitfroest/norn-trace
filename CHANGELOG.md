@@ -56,6 +56,10 @@
   ends the code span around it (#66).
 - "Device state" lists equal outputs of `dsregcmd /status` once and names file
   and account; of any other output only the lines that differ (#67).
+- One broken remediation is one finding: `SCRIPT-STDERR` yields to
+  `REMEDIATION-SCRIPT-ERROR`, `REMEDIATION-FAILED` and, for output from before
+  the good run, `REMEDIATION-FAILED-BEFORE` of the same policy. The error output
+  stays there as evidence; the count is still the number of runs (#68).
 - A missing source is told by the name of the source, no longer by a word
   anywhere in the path of another file (#44). The System event log counted as
   there with any other event log in a folder like `System32`, the IME logs with

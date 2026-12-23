@@ -9,6 +9,8 @@ use crate::model::{
 use serde::Serialize;
 
 pub const MAX_EVIDENCE: usize = 6;
+/// Evidence lines a finding shows of those it took over from a vaguer rule.
+pub const MAX_ALSO: usize = 2;
 pub const MAX_TIMELINE: usize = 4000;
 /// Line numbers kept per source of a finding.
 pub const MAX_SOURCE_LINES: usize = 5;
@@ -415,6 +417,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         };
         let mut pick = pick;
         pick.extend(h.proof);
+        pick.extend(&h.also[h.also.len().saturating_sub(MAX_ALSO)..]);
         let mut codes_found: Vec<u32> = Vec::new();
         for i in &ev_idx {
             for c in codes::extract_codes(a.events[*i].first_line()) {
@@ -443,7 +446,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
         let severity = h.severity(&a.rules);
         let (confidence, confidence_reason) = crate::assess::confidence(r, h);
-        let sources = origins(a, &ev_idx, masked);
+        let mut lines: Vec<usize> = h.lines().collect();
+        lines.sort();
+        lines.dedup();
+        let sources = origins(a, &lines, masked);
         findings.push(Finding {
             rule_id: r.def.id.clone(),
             severity,
@@ -530,10 +536,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     let mut sev: Vec<Option<(Severity, String)>> = vec![None; a.events.len()];
     for h in &a.hits {
         let r = a.rule(h);
-        for i in &h.events {
+        for i in h.lines() {
             let severity = h.severity(&a.rules);
-            if sev[*i].as_ref().is_none_or(|(s, _)| severity < *s) {
-                sev[*i] = Some((severity, r.def.id.clone()));
+            if sev[i].as_ref().is_none_or(|(s, _)| severity < *s) {
+                sev[i] = Some((severity, r.def.id.clone()));
             }
         }
     }

@@ -38,7 +38,7 @@ fn severity_counts(a: &Analysis) -> HashMap<&str, [usize; 3]> {
             Severity::Context => 2,
             Severity::Noise => continue,
         };
-        for &i in &h.events {
+        for i in h.lines() {
             if let Some(e) = a.events.get(i) {
                 m.entry(e.file.as_str()).or_default()[k] += 1;
             }
@@ -139,7 +139,7 @@ fn marks_for(a: &Analysis, path: &str) -> HashMap<usize, Severity> {
         if sev == Severity::Noise {
             continue;
         }
-        for &i in &h.events {
+        for i in h.lines() {
             if let Some(e) = a.events.get(i) {
                 if e.file == path && e.line > 0 {
                     let cur = m.entry(e.line).or_insert(sev);
@@ -378,7 +378,7 @@ pub fn row_detail(a: &Analysis, v: &FileView, pos: usize, masked: bool) -> Optio
     let mut findings = Vec::new();
     if let Some(i) = ev {
         for (k, h) in a.hits.iter().enumerate() {
-            if !h.events.contains(&i) {
+            if !h.lines().any(|x| x == i) {
                 continue;
             }
             let r = &a.rules[h.rule].def;

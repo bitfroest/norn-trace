@@ -1100,7 +1100,7 @@
   severity: warning
   detector: script_stderr
   title: "Script wrote errors and did not end with exit code 0"
-  cause: "AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1."
+  cause: "AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1. Where a remediation rule names the same script, the error output is evidence there and no finding of its own."
   fix: "Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit)."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
