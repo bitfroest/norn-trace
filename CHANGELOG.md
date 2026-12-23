@@ -8,6 +8,13 @@
   the registry and msinfo32 say nothing (#9).
 - Files of a kind that is not read are a gap with their number and extensions (#9).
 
+### Changed
+- **Order of "Unmatched errors"** (#32): errors that name an app or update that
+  failed in the package come first, then the nearest to a blocker, among about
+  equally near ones those of a component with an open finding; historical errors
+  (last seen more than 7 days before the end of the package) come last. The
+  report says why. JSON: `historical`, `failed`, `in_finding` per group.
+
 ### Fixed
 - Text appended to a file in another encoding (UTF-16 behind ANSI or UTF-8, and
   the other way round) is read; its entries were lost without a note. Bytes that

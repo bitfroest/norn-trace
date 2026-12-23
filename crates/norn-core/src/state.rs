@@ -39,6 +39,13 @@ pub struct AppState {
     pub log_state: String,
 }
 
+impl AppState {
+    /// The registry holds an error or a failed enforcement for the app.
+    pub fn failed(&self) -> bool {
+        self.last_error.is_some_and(|e| e != 0) || self.status == Some(60)
+    }
+}
+
 /// One OS/patch fact.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct OsFact {

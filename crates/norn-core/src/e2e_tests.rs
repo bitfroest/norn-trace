@@ -1725,6 +1725,77 @@ fn event_log_errors_are_masked() {
     assert!(off.unmatched_errors.groups[0].example.contains(v));
 }
 
+/// An error that names the app whose installation failed stands before one that
+/// is nearer to the blocker, and the report says why (#32).
+#[test]
+fn unmatched_errors_that_name_a_failed_app_come_first() {
+    let app = "11111111-2222-4333-8444-555555555555";
+    let lines = [
+        format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1."),
+        format!("[Win32App] policy {{\"Id\":\"{app}\",\"Name\":\"Contoso Widget\"}}"),
+        "[Win32App] lpExitCode 1603".to_string(),
+        "[Win32App] lpExitCode is defined as Failed".to_string(),
+    ];
+    let log: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| cm_record(l, i, 1))
+        .collect();
+    let input = tmp("unmatched-app").join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/AppWorkload.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        crate::flows::failed_outcome(&a.flows[0].outcome),
+        "{:?}",
+        a.flows
+    );
+    let start = a.events[0].utc.unwrap();
+    for (provider, minutes, text) in [
+        ("Other", 0, "[EventID 1] Other: something else"),
+        (
+            "Setup",
+            50,
+            "[EventID 2] Setup: Contoso Widget could not be configured",
+        ),
+        ("Older", -20 * 24 * 60, "[EventID 3] Older: something else"),
+    ] {
+        let mut e =
+            crate::model::Event::new("evtx:application", "Application.evtx", 1, text.into());
+        e.idx = a.events.len();
+        e.level = crate::model::Level::Error;
+        e.component = provider.into();
+        e.utc = Some(start + chrono::Duration::minutes(minutes));
+        a.events.push(e);
+        a.subject.push(None);
+    }
+    let r = crate::report::build(&a, true);
+    let groups = &r.unmatched_errors.groups;
+    let order: Vec<&str> = groups.iter().map(|g| g.provider.as_str()).collect();
+    assert_eq!(order, ["Setup", "Other", "Older"]);
+    assert_eq!(groups[0].failed.as_deref(), Some("Contoso Widget"));
+    let md = crate::render::markdown(&r);
+    let line = |p: &str| {
+        let start = format!("- **{p}**");
+        md.lines()
+            .find(|l| l.starts_with(&start))
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        line("Setup").contains("names Contoso Widget, which failed"),
+        "{md}"
+    );
+    assert!(line("Older").contains("historical") && !line("Other").contains("historical"));
+}
+
 /// A string value written as bytes (`hex(2)`, `hex(7)`) is text only after it
 /// was decoded: what the report takes from the registry (apps, versions, OS)
 /// shows no secret from it, with Mask on or off.

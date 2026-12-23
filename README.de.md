@@ -270,8 +270,11 @@ Der Markdown-Bericht und der Export `--format llm`
 
 - **Unmatched errors**: Ereignisprotokoll-Fehler, die keine Regel abdeckt,
   gruppiert nach Provider + Event-ID (+ Prozess oder Code), mit Anzahl,
-  erster/letzter Zeit und einem Beispiel, sortiert nach zeitlichem Abstand zum
-  nächsten Blocker, dann nach Häufigkeit; höchstens 50 Gruppen, der Rest wird
+  erster/letzter Zeit und einem Beispiel. Zuerst solche, die eine
+  fehlgeschlagene App oder ein fehlgeschlagenes Update nennen, dann nach
+  zeitlichem Abstand zum nächsten Blocker, Komponente eines Befunds und
+  Häufigkeit; Fehler, die zuletzt mehr als 7 Tage vor dem Ende des Pakets
+  auftraten, stehen am Schluss; höchstens 50 Gruppen, der Rest wird
   gezählt, nie stillschweigend abgeschnitten.
 - **App deployment state**: MSI-Apps aus `EnterpriseDesktopAppManagement` und
   IME-Win32-Apps aus Registry-Dumps mit ProductCode/App-ID, Name, Statustext,

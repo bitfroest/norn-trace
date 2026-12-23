@@ -863,7 +863,7 @@ impl EtlAggregate {
 
 /// First and last UTC time of the package. Events whose time zone is unknown
 /// only count when no event has a known time zone.
-fn package_period(events: &[Event]) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+pub(crate) fn package_period(events: &[Event]) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
     let known = || {
         events
             .iter()

@@ -270,7 +270,9 @@ at most ~190 KB) contain:
 
 - **Unmatched errors**: event-log errors no rule covers, grouped by
   provider + event ID (+ process or code), with count, first/last time and one
-  example, sorted by time distance to the nearest blocker, then by frequency;
+  example. First those that name an app or update that failed, then by time
+  distance to the nearest blocker, component of a finding and frequency; errors
+  last seen more than 7 days before the end of the package come last;
   at most 50 groups, the rest is counted, never silently dropped.
 - **App deployment state**: MDM `EnterpriseDesktopAppManagement` MSI apps and
   IME Win32 apps from registry dumps: ProductCode/app ID, name (from

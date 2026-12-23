@@ -790,7 +790,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             let mut u = crate::handoff::unmatched_errors(
                 &a.events,
                 &covered,
-                &crate::handoff::blocker_times(a),
+                &crate::handoff::Around::of(a),
                 masked,
                 &m,
             );

@@ -1,14 +1,15 @@
 //! Report sections that do not depend on a rule: event-log errors no rule
 //! covers, and compact timelines around the blockers (for the LLM export).
-//! Ordering is generic: closeness in time to a blocker, then frequency
-//! (docs/DESIGN.md).
+//! Ordering is generic: age, a named app or update that failed, closeness in
+//! time to a blocker, component, frequency (docs/DESIGN.md).
 
 use crate::analyze::Analysis;
+use crate::assess::{Standing, HISTORICAL_DAYS};
 use crate::model::{first_line, Event, Level, Severity};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Most groups listed in "Unmatched errors".
@@ -28,6 +29,13 @@ pub struct ErrGroup {
     pub last: String,
     /// Minutes to the nearest blocker evidence (None: no time or no blocker).
     pub minutes_to_blocker: Option<i64>,
+    /// Last seen more than [`HISTORICAL_DAYS`] before the end of the package.
+    pub historical: bool,
+    /// The app or update an entry names and that failed in this package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// The same component gave the evidence of a finding that is not resolved.
+    pub in_finding: bool,
     pub source: String,
     /// One complete entry.
     pub example: String,
@@ -72,15 +80,118 @@ pub fn blocker_times(a: &Analysis) -> Vec<DateTime<Utc>> {
         .collect()
 }
 
+/// What the order of the unmatched errors is measured by.
+#[derive(Debug, Clone, Default)]
+pub struct Around {
+    pub blockers: Vec<DateTime<Utc>>,
+    /// End of the package.
+    pub end: Option<DateTime<Utc>>,
+    /// Apps and updates that failed: a name or ID in lower case, and the text
+    /// shown for it.
+    pub failed: BTreeMap<String, String>,
+    /// Components of the evidence of open blockers and warnings.
+    pub components: HashSet<String>,
+}
+
+/// Shorter names of an app are too common to tell it by.
+const MIN_NAME: usize = 5;
+
+impl Around {
+    pub fn of(a: &Analysis) -> Around {
+        let mut r = Around {
+            blockers: blocker_times(a),
+            end: crate::analyze::package_period(&a.events).1,
+            ..Default::default()
+        };
+        for f in a.flows.iter() {
+            if crate::flows::failed_outcome(&f.outcome) {
+                r.add_failed(&f.id, f.name.as_deref().unwrap_or_default());
+            }
+        }
+        for x in a.apps.iter().filter(|x| x.failed()) {
+            r.add_failed(&x.id, &x.name);
+        }
+        let open = a.hits.iter().filter(|h| {
+            h.standing != Standing::Resolved
+                && matches!(h.severity(&a.rules), Severity::Blocker | Severity::Warning)
+        });
+        for h in open {
+            if let Some(s) = &h.subject {
+                // other subjects (a process, a host) are no app and no update
+                if re_thing().is_match(s) {
+                    r.add_failed(s, a.names.get(s).map_or("", |n| n.as_str()));
+                }
+            }
+            let of = h.events.iter().filter_map(|&i| a.events.get(i));
+            r.components
+                .extend(of.map(|e| e.component.clone()).filter(|c| !c.is_empty()));
+        }
+        r
+    }
+
+    fn add_failed(&mut self, id: &str, name: &str) {
+        let label = if name.is_empty() { id } else { name };
+        for key in [id, name] {
+            let key = key.trim().to_lowercase();
+            if key.chars().count() >= MIN_NAME && !key.bytes().all(|b| b.is_ascii_digit()) {
+                self.failed.entry(key).or_insert_with(|| label.to_string());
+            }
+        }
+    }
+
+    /// Patterns for all names, longest first; empty when nothing failed.
+    fn finder(&self) -> Vec<Regex> {
+        let mut keys: Vec<&String> = self.failed.keys().collect();
+        keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
+        // in parts: one pattern of all could exceed the size limit
+        keys.chunks(200)
+            .filter_map(|part| {
+                let any: Vec<String> = part.iter().map(|k| regex::escape(k)).collect();
+                Regex::new(&format!(r"(?:^|\W)({})(?:\W|$)", any.join("|"))).ok()
+            })
+            .collect()
+    }
+}
+
+/// An app, product or policy ID, or the number of an update.
+fn re_thing() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)^(?:KB\d{6,8}|\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?)$")
+            .unwrap()
+    })
+}
+
+/// Steps of closeness, so that the component counts among errors about as near.
+fn nearness(minutes: Option<i64>) -> u8 {
+    match minutes {
+        Some(m) if m <= 60 => 0,
+        Some(m) if m <= 24 * 60 => 1,
+        Some(_) => 2,
+        None => 3,
+    }
+}
+
 /// Event-log entries (level Error, incl. Critical) that no rule covers,
-/// grouped by provider + event ID (+ process/code), nearest to a blocker first.
+/// grouped by provider + event ID (+ process/code). First what is not
+/// historical, then what names a failed app or update, then what is nearest to a
+/// blocker.
 pub fn unmatched_errors(
     events: &[Event],
     covered: &HashSet<usize>,
-    blockers: &[DateTime<Utc>],
+    around: &Around,
     masked: bool,
     mask: &dyn Fn(&str) -> String,
 ) -> Unmatched {
+    let finder = around.finder();
+    let failed = |i: usize| -> Option<&String> {
+        if finder.is_empty() {
+            return None;
+        }
+        let text = events[i].message.to_lowercase();
+        let key = finder.iter().find_map(|r| r.captures(&text))?;
+        around.failed.get(&key[1])
+    };
     let mut groups: HashMap<(String, String, String), (Vec<usize>, String)> = HashMap::new();
     let mut total = 0usize;
     let mut cov = 0usize;
@@ -110,19 +221,31 @@ pub fn unmatched_errors(
     }
     let dist = |t: Option<DateTime<Utc>>| -> Option<i64> {
         let t = t?;
-        blockers.iter().map(|b| (t - *b).num_minutes().abs()).min()
+        around
+            .blockers
+            .iter()
+            .map(|b| (t - *b).num_minutes().abs())
+            .min()
     };
     let mut out: Vec<ErrGroup> = groups
         .into_iter()
         .map(|((provider, event_id, detail), (idx, source))| {
             let times: Vec<DateTime<Utc>> = idx.iter().filter_map(|&i| events[i].utc).collect();
             let near = times.iter().filter_map(|t| dist(Some(*t))).min();
-            // example: the entry closest to a blocker, else the last one
-            let ex = idx
-                .iter()
-                .copied()
-                .min_by_key(|&i| dist(events[i].utc).unwrap_or(i64::MAX))
-                .unwrap_or(idx[0]);
+            let named = idx.iter().find_map(|&i| Some((i, failed(i)?)));
+            let historical = match (times.iter().max(), around.end) {
+                (Some(last), Some(end)) => end - *last > chrono::Duration::days(HISTORICAL_DAYS),
+                _ => false,
+            };
+            // example: the entry that names what failed, else the one closest to
+            // a blocker
+            let ex = named.map(|(i, _)| i).unwrap_or_else(|| {
+                idx.iter()
+                    .copied()
+                    .min_by_key(|&i| dist(events[i].utc).unwrap_or(i64::MAX))
+                    .unwrap_or(idx[0])
+            });
+            let in_finding = around.components.contains(&provider);
             let mut example = events[ex].text(masked).replace(['\r', '\n'], " ");
             if example.len() > MAX_EXAMPLE {
                 let mut end = MAX_EXAMPLE;
@@ -140,15 +263,26 @@ pub fn unmatched_errors(
                 first: fmt(times.iter().min().copied()),
                 last: fmt(times.iter().max().copied()),
                 minutes_to_blocker: near,
+                historical,
+                failed: named.map(|(_, label)| mask(label)),
+                in_finding,
                 source: source.clone(),
                 example: mask(&example),
             }
         })
         .collect();
     out.sort_by(|a, b| {
-        let ka = a.minutes_to_blocker.unwrap_or(i64::MAX);
-        let kb = b.minutes_to_blocker.unwrap_or(i64::MAX);
-        ka.cmp(&kb)
+        let key = |g: &ErrGroup| {
+            (
+                g.historical,
+                g.failed.is_none(),
+                nearness(g.minutes_to_blocker),
+                !g.in_finding,
+                g.minutes_to_blocker.unwrap_or(i64::MAX),
+            )
+        };
+        key(a)
+            .cmp(&key(b))
             .then(b.count.cmp(&a.count))
             .then(a.provider.cmp(&b.provider))
             .then(a.event_id.cmp(&b.event_id))
@@ -287,10 +421,11 @@ mod tests {
             ev(5, "evtx:system", "Disk", Level::Warning, 2, "[EventID 51] Disk: paging error"),
         ];
         let covered: HashSet<usize> = [0, 4].into_iter().collect();
-        let blockers = vec![events[0].utc.unwrap()];
-        let u = unmatched_errors(&events, &covered, &blockers, false, &|s: &str| {
-            s.to_string()
-        });
+        let around = Around {
+            blockers: vec![events[0].utc.unwrap()],
+            ..Default::default()
+        };
+        let u = unmatched_errors(&events, &covered, &around, false, &|s: &str| s.to_string());
         assert_eq!(u.total_errors, 4);
         assert_eq!(u.covered, 1);
         assert_eq!(u.groups.len(), 2);
@@ -299,6 +434,70 @@ mod tests {
         assert_eq!(u.groups[0].minutes_to_blocker, Some(1));
         assert_eq!(u.groups[1].count, 2);
         assert!(u.groups[1].example.contains("terminated unexpectedly"));
+    }
+
+    /// Age, a failed app or update and the component count next to the distance
+    /// (#32).
+    #[test]
+    fn unmatched_by_age_failed_thing_and_component() {
+        let day = 24 * 60;
+        let e = |i, comp: &str, min, msg: &str| ev(i, "evtx:system", comp, Level::Error, min, msg);
+        let events = vec![
+            e(0, "Old", 0, "[EventID 1] x"),
+            e(1, "Near", 10 * day + 2, "[EventID 1] x"),
+            e(2, "Known", 10 * day + 30, "[EventID 1] x"),
+            e(3, "Installer", 9 * day, "[EventID 1] x"),
+            e(
+                4,
+                "Installer",
+                9 * day + 5,
+                "[EventID 1] Product: Contoso Reader -- failed",
+            ),
+            e(5, "Update", 8 * day, "[EventID 1] KB5000001 failed"),
+            e(
+                6,
+                "Update",
+                8 * day,
+                "[EventID 2] KB50000012 failed, Contoso Readers",
+            ),
+            e(7, "Known", 9 * day, "[EventID 1] far, 0x80070005"),
+        ];
+        let mut around = Around {
+            // the blocker of the old error is old as well
+            blockers: vec![events[0].utc.unwrap(), events[1].utc.unwrap()],
+            end: events[2].utc,
+            components: ["Known".to_string()].into(),
+            ..Default::default()
+        };
+        around.add_failed("11111111-2222-3333-4444-555555555555", "Contoso Reader");
+        around.add_failed("KB5000001", "");
+        around.add_failed("1234567", "App"); // a bare number and a short name tell nothing
+        assert_eq!(around.failed.len(), 3);
+        let u = unmatched_errors(&events, &HashSet::new(), &around, false, &|s: &str| {
+            format!("<{s}>")
+        });
+        let order: Vec<(&str, &str)> = u
+            .groups
+            .iter()
+            .map(|g| (g.provider.as_str(), g.failed.as_deref().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("<Installer>", "<Contoso Reader>"),
+                ("<Update>", "<KB5000001>"),
+                ("<Known>", ""), // 30 minutes, but the component of a finding
+                ("<Near>", ""),
+                ("<Known>", ""),
+                ("<Update>", ""),
+                ("<Old>", ""),
+            ]
+        );
+        // the example is the entry that names the app
+        assert!(u.groups[0].example.contains("Contoso Reader"));
+        assert_eq!(u.groups[0].count, 2);
+        let old: Vec<bool> = u.groups.iter().map(|g| g.historical).collect();
+        assert_eq!(old, [false, false, false, false, false, false, true]);
     }
 
     /// ESP timeout caused by a certificate enrollment failure: no rule covers
@@ -324,7 +523,10 @@ mod tests {
         let u = unmatched_errors(
             &events,
             &covered,
-            &[events[0].utc.unwrap()],
+            &Around {
+                blockers: vec![events[0].utc.unwrap()],
+                ..Default::default()
+            },
             false,
             &|s: &str| s.to_string(),
         );
