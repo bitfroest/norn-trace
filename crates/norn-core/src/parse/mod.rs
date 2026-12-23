@@ -35,6 +35,8 @@ pub struct Parsed {
     pub reg: Vec<reg::RegValue>,
     pub inventory: Vec<(String, String)>,
     pub error: Option<String>,
+    /// Bytes of a text file that are no text in any encoding tried.
+    pub undecoded: usize,
     /// Events dropped by the keep filter.
     pub filtered: usize,
     /// Decoding status for binary formats (ETL): decoded / partial / WPP gap.
@@ -297,7 +299,8 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
         }
         FileKind::Log => {
             // the whole file at once: a value may stand in the line below its name
-            let raw = crate::text::decode(&f.data);
+            let (raw, undecoded) = crate::text::decode_counted(&f.data);
+            p.undecoded = undecoded;
             let (text, hits) = crate::secrets::mask_text(&raw);
             let secret = !hits.is_empty();
             p.secrets = hits;
@@ -370,7 +373,9 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
 
 /// Text of a file without its secrets; what was replaced is counted in `p`.
 fn clean_text(f: &BundleFile, p: &mut Parsed) -> String {
-    let (text, hits) = crate::secrets::clean_text(crate::text::decode(&f.data));
+    let (raw, undecoded) = crate::text::decode_counted(&f.data);
+    p.undecoded = undecoded;
+    let (text, hits) = crate::secrets::clean_text(raw);
     p.secrets = hits;
     text
 }
@@ -442,6 +447,41 @@ mod tests {
         assert_eq!(at(4).text(true), third);
         assert_eq!(at(4).text(false), lines[3]);
         assert_eq!(at(5).text(false), lines[4]);
+    }
+
+    /// A log that goes on in another encoding gives the entries of both parts (#7).
+    #[test]
+    fn a_cmtrace_log_in_two_encodings() {
+        let part = |from: usize| -> String {
+            let record = |i| {
+                format!("<![LOG[entry {i}]LOG]!><time=\"10:00:0{i}.000+000\" date=\"12-18-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"1\" file=\"\">\r\n")
+            };
+            (from..from + 4).map(record).collect()
+        };
+        let wide = |s: String| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let pool = crate::etw::SchemaPool::default();
+        let ctx = Ctx {
+            etl: false,
+            full: true,
+            pool: &pool,
+        };
+        for data in [
+            [vec![0xFF, 0xFE], wide(part(0)), part(4).into_bytes()].concat(),
+            [part(0).into_bytes(), wide(part(4))].concat(),
+        ] {
+            let f = BundleFile {
+                path: "Logs/x/tool.log".into(),
+                kind: FileKind::Log,
+                size: data.len() as u64,
+                data: std::sync::Arc::new(data),
+            };
+            let p = parse_file(&f, &ctx);
+            assert_eq!(p.kind, "cmtrace");
+            let found: Vec<&str> = p.events.iter().map(|e| e.message.as_str()).collect();
+            let want: Vec<String> = (0..8).map(|i| format!("entry {i}")).collect();
+            assert_eq!(found, want);
+            assert_eq!(p.undecoded, 0);
+        }
     }
 
     #[test]
