@@ -33,6 +33,10 @@ pub struct AppState {
     /// Registry key (path inside the dump).
     pub key: String,
     pub file: String,
+    /// Who the state belongs to: "device" or "user <id>" (IME), "" if unknown.
+    pub context: String,
+    /// Outcome in the app log with its time, "" if the log does not name the app.
+    pub log_state: String,
 }
 
 /// One OS/patch fact.
@@ -64,17 +68,14 @@ pub const EDAM_STATUS_REF: &str =
     "https://learn.microsoft.com/en-us/windows/client-management/mdm/enterprisedesktopappmanagement-csp";
 
 fn code_text(code: u32) -> String {
-    let db = crate::codes::db();
-    let l = db.lookup(code);
-    // general meaning first (Win32/HRESULT/MSI/NTSTATUS), component tables last
-    let rank = |c: &str| match c {
-        "win32" | "hresult" | "ntstatus" => 0,
-        "msi" | "msi-message" | "mdm-enrollment" => 1,
-        _ => 2,
-    };
-    match l.entries.iter().min_by_key(|e| rank(&e.category)) {
-        Some(e) => format!("{}: {}", e.name, e.text),
-        None => String::new(),
+    // the general meaning, as everywhere in the report
+    match crate::codes::db().lookup(code).entries.is_empty() {
+        true => String::new(),
+        false => crate::codes::db()
+            .explain(code)
+            .first()
+            .map(|c| format!("{}: {}", c.name, c.text))
+            .unwrap_or_default(),
     }
 }
 
@@ -108,7 +109,7 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
         Regex::new(r"(?i)\\EnterpriseDesktopAppManagement\\[^\\]+\\MSI\\([^\\]+)$").unwrap()
     });
     let w32 = W32.get_or_init(|| {
-        Regex::new(r"(?i)\\Win32Apps\\[^\\]+\\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_(\d+)\\EnforcementStateMessage$").unwrap()
+        Regex::new(r"(?i)\\Win32Apps\\([^\\]+)\\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_(\d+)\\EnforcementStateMessage$").unwrap()
     });
     let enf = ENF.get_or_init(|| {
         Regex::new(r#"(?i)"EnforcementState"\s*:\s*(-?\d+).*?"ErrorCode"\s*:\s*(null|-?\d+)"#)
@@ -164,6 +165,8 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                 package,
                 key: key.to_string(),
                 file: file.to_string(),
+                context: String::new(),
+                log_state: String::new(),
             });
         } else if let Some(c) = w32.captures(key) {
             for v in &vs {
@@ -174,9 +177,9 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                 let last_error = m[2].parse::<i64>().ok().map(|e| e as i32 as u32);
                 out.push(AppState {
                     kind: "Win32 (IME)",
-                    id: c[1].to_string(),
+                    id: c[2].to_string(),
                     name: String::new(),
-                    version: c[2].to_string(),
+                    version: c[3].to_string(),
                     status,
                     status_text: String::new(),
                     last_error,
@@ -188,11 +191,22 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                     package: String::new(),
                     key: key.to_string(),
                     file: file.to_string(),
+                    context: ime_context(&c[1]),
+                    log_state: String::new(),
                 });
             }
         }
     }
     out
+}
+
+/// User part of an IME registry key; the zero GUID is the device.
+fn ime_context(user: &str) -> String {
+    if user.bytes().all(|b| b == b'0' || b == b'-') {
+        "device".into()
+    } else {
+        format!("user {user}")
+    }
 }
 
 /// Product names by ProductCode from MsiInstaller events ("Product: NAME --"

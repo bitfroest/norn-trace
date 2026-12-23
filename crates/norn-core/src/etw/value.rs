@@ -4,8 +4,10 @@ use super::reader::{u16_at, u32_at, u64_at};
 use super::Guid;
 use chrono::{DateTime, NaiveDate};
 
-/// Maximum characters kept per value.
+/// Maximum characters shown per value.
 pub const MAX_VALUE: usize = 600;
+/// Maximum characters kept while decoding.
+const MAX_RAW: usize = 65_536;
 /// Maximum elements rendered per array.
 pub const MAX_ARRAY: usize = 32;
 
@@ -49,16 +51,27 @@ pub fn utf16_len(d: &[u8]) -> String {
     s.trim_end_matches('\0').to_string()
 }
 
-pub fn clip(mut s: String) -> String {
-    if s.len() > MAX_VALUE {
-        let mut cut = MAX_VALUE;
+/// A decoded value: whole and with its line breaks, only its size is bounded.
+/// It is cut for display ([`shown`]) after secrets were removed from it.
+pub fn clip(s: String) -> String {
+    cut(s, MAX_RAW)
+}
+
+/// A value as events show it: cut and on one line.
+pub fn shown(s: &str) -> String {
+    cut(s.to_string(), MAX_VALUE).replace(['\r', '\n'], " ")
+}
+
+fn cut(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut cut = max;
         while !s.is_char_boundary(cut) {
             cut -= 1;
         }
         s.truncate(cut);
         s.push('…');
     }
-    s.replace(['\r', '\n'], " ")
+    s
 }
 
 pub fn hex_bytes(b: &[u8]) -> String {

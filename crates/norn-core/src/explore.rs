@@ -32,7 +32,7 @@ pub struct TreeItem {
 fn severity_counts(a: &Analysis) -> HashMap<&str, [usize; 3]> {
     let mut m: HashMap<&str, [usize; 3]> = HashMap::new();
     for h in &a.hits {
-        let k = match a.rules[h.rule].def.severity {
+        let k = match h.severity(&a.rules) {
             Severity::Blocker => 0,
             Severity::Warning => 1,
             Severity::Context => 2,
@@ -135,7 +135,7 @@ fn cut(s: &str) -> String {
 fn marks_for(a: &Analysis, path: &str) -> HashMap<usize, Severity> {
     let mut m: HashMap<usize, Severity> = HashMap::new();
     for h in &a.hits {
-        let sev = a.rules[h.rule].def.severity;
+        let sev = h.severity(&a.rules);
         if sev == Severity::Noise {
             continue;
         }
@@ -168,6 +168,42 @@ pub fn looks_binary(d: &[u8]) -> bool {
     (ctrl + repl) * 20 > text.chars().count().max(1)
 }
 
+/// A row of a decoded file: number, text without secrets, and the text as it
+/// stands in the file where that differs.
+pub(crate) type DecodedRow = (usize, String, Option<String>);
+
+/// Rows of an evtx or ETL file for the search; `None`: another kind of file,
+/// or not readable.
+pub(crate) fn decoded_rows(a: &Analysis, id: usize) -> Option<Vec<DecodedRow>> {
+    let t = a.tree.get(id)?;
+    let data = t.content.bytes().ok()?;
+    let source = crate::parse::source_name(&t.path, kind_of(t.kind));
+    let events = match t.kind {
+        "evtx" => {
+            crate::parse::evtx::parse_ext(&data, &source, &t.path, true)
+                .ok()?
+                .events
+        }
+        "etl" => {
+            let (mut evs, _) =
+                crate::parse::etl::decode_all(&data, Some(&a.etl_pool), &source, &t.path).ok()?;
+            evs.sort_by_key(|e| e.line);
+            evs
+        }
+        _ => return None,
+    };
+    let plain = |s: &str| s.to_string();
+    let rows = events.iter().take(MAX_ROWS).map(|e| {
+        let original = e.original.is_some();
+        (
+            e.line,
+            event_row(e, true, &plain).text,
+            original.then(|| event_row(e, false, &plain).text),
+        )
+    });
+    Some(rows.collect())
+}
+
 /// Read and render one file of the package.
 pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
     let t: &TreeEntry = a.tree.get(id).ok_or("unknown file")?;
@@ -176,7 +212,8 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
     let data: &[u8] = &data;
     let mask = |s: &str| {
         if masked {
-            a.masker.mask(s)
+            // the secrets are gone already, see below
+            a.masker.mask_names(s)
         } else {
             s.to_string()
         }
@@ -195,7 +232,7 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
                 note.push_str(&format!(", {} corrupt", r.errors));
             }
             for e in r.events.iter().take(MAX_ROWS) {
-                rows.push(event_row(a, e, &mask));
+                rows.push(event_row(e, masked, &mask));
             }
         }
         "etl" => {
@@ -206,7 +243,7 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
             let mut evs = evs;
             evs.sort_by_key(|e| e.line);
             for e in evs.iter().take(MAX_ROWS) {
-                rows.push(event_row(a, e, &mask));
+                rows.push(event_row(e, masked, &mask));
             }
         }
         _ if looks_binary(data) => {
@@ -215,12 +252,17 @@ pub fn open(a: &Analysis, id: usize, masked: bool) -> Result<FileView, String> {
         }
         _ => {
             mode = "text";
-            let text = crate::text::decode(data);
+            let mut text = crate::text::decode(data);
+            if masked {
+                // the whole file, before it is cut into lines: a value may
+                // stand in the line below its name
+                text = a.clean_file_text(id, text);
+            }
             for (i, l) in text.lines().enumerate().take(MAX_ROWS) {
                 rows.push(Row {
                     line: i + 1,
                     level: text_level(l),
-                    text: mask(&cut(l)),
+                    text: cut(&mask(l)),
                     mark: "",
                 });
             }
@@ -274,8 +316,7 @@ fn text_level(l: &str) -> &'static str {
     }
 }
 
-fn event_row(a: &Analysis, e: &crate::model::Event, mask: &dyn Fn(&str) -> String) -> Row {
-    let _ = a;
+fn event_row(e: &crate::model::Event, masked: bool, mask: &dyn Fn(&str) -> String) -> Row {
     let time = e
         .utc
         .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
@@ -283,7 +324,7 @@ fn event_row(a: &Analysis, e: &crate::model::Event, mask: &dyn Fn(&str) -> Strin
     Row {
         line: e.line,
         level: level_str(e.level),
-        text: mask(&cut(&format!("{time}  {}", e.message))),
+        text: cut(&mask(&format!("{time}  {}", e.text(masked)))),
         mark: "",
     }
 }
@@ -341,12 +382,13 @@ pub fn row_detail(a: &Analysis, v: &FileView, pos: usize, masked: bool) -> Optio
                 continue;
             }
             let r = &a.rules[h.rule].def;
-            if r.severity == Severity::Noise {
+            let severity = h.severity(&a.rules);
+            if severity == Severity::Noise {
                 continue;
             }
             findings.push(RowFinding {
                 rule_id: r.id.clone(),
-                severity: r.severity.as_str(),
+                severity: severity.as_str(),
                 title: r.title.clone(),
                 cause: r.cause.clone(),
                 fix: r.fix.clone(),
@@ -357,7 +399,7 @@ pub fn row_detail(a: &Analysis, v: &FileView, pos: usize, masked: bool) -> Optio
         }
     }
     let raw = match ev {
-        Some(i) => a.events[i].message.clone(),
+        Some(i) => a.events[i].text(masked).to_string(),
         None => row.text.clone(),
     };
     let mut seen = BTreeMap::new();

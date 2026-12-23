@@ -82,7 +82,7 @@ fn main() {
                         .or_default() += 1;
                 }
             }
-            let ev = norn_core::parse::etl::to_event(&e, "etl:x", "x");
+            let ev = norn_core::parse::etl::to_event(&e, "etl:x", "x", &mut Default::default());
             if norn_core::parse::etl::keep(&e, &ev) {
                 *kept
                     .entry(format!("{} · {}", e.provider_label(), e.event_name))

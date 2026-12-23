@@ -2,7 +2,7 @@
 
 use crate::model::{Event, TzBasis};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// A detected backwards jump within one file.
@@ -22,6 +22,9 @@ pub struct TzReport {
     pub inferred_events: usize,
     pub unknown_events: usize,
     pub offsets_seen: Vec<i32>,
+    /// No source of the package states a zone: every time is the local time
+    /// of the device.
+    pub local_only: bool,
 }
 
 /// Backward steps up to this size are not reported (end of daylight saving
@@ -97,8 +100,10 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
     seen.sort();
     seen.dedup();
     rep.offsets_seen = seen;
+    let mut known = false;
     for e in events.iter_mut() {
         if e.utc.is_some() {
+            known = true;
             continue;
         }
         let Some(local) = e.local else { continue };
@@ -119,7 +124,9 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
             e.tz = TzBasis::Unknown;
             rep.unknown_events += 1;
         }
+        known |= e.tz != TzBasis::Unknown;
     }
+    rep.local_only = rep.unknown_events > 0 && !known;
     rep
 }
 
@@ -145,7 +152,8 @@ fn nearest(samples: &[(NaiveDateTime, i32)], t: NaiveDateTime) -> Option<i32> {
 }
 
 /// Sort by UTC (events without time last), drop exact duplicates of rotated logs,
-/// and assign indexes.
+/// and assign indexes. Equal lines within one file are real repetitions and stay:
+/// the n-th of them in one file is the copy of the n-th in another.
 pub fn merge(mut events: Vec<Event>) -> (Vec<Event>, usize) {
     events.sort_by(|a, b| match (a.utc, b.utc) {
         (Some(x), Some(y)) => x
@@ -158,6 +166,9 @@ pub fn merge(mut events: Vec<Event>) -> (Vec<Event>, usize) {
     });
     let mut seen: HashSet<u64> = HashSet::new();
     let before = events.len();
+    // equal lines have the same time, so the counts of earlier times can go
+    let mut nth: HashMap<(u64, String), usize> = HashMap::new();
+    let mut now = None;
     events.retain(|e| {
         if e.utc.is_none() {
             return true;
@@ -167,6 +178,13 @@ pub fn merge(mut events: Vec<Event>) -> (Vec<Event>, usize) {
         e.utc.hash(&mut h);
         e.thread.hash(&mut h);
         e.message.hash(&mut h);
+        if now != e.utc {
+            nth.clear();
+            now = e.utc;
+        }
+        let n = nth.entry((h.finish(), e.file.clone())).or_default();
+        *n += 1;
+        n.hash(&mut h);
         seen.insert(h.finish())
     });
     let dropped = before - events.len();
@@ -256,6 +274,20 @@ mod tests {
         let (m, dropped) = merge(d);
         assert_eq!(dropped, 1);
         assert_eq!(m.len(), 1);
+    }
+
+    /// A line written twice in one log is a repetition; only the second copy of
+    /// the log is dropped.
+    #[test]
+    fn repetitions_in_one_file_stay() {
+        let t = "2026-01-01 10:00:00";
+        let mut d: Vec<Event> = ["a.log", "a.log", "a-1.log", "a-1.log", "a-1.log"]
+            .iter()
+            .map(|f| ev(f, t, Some(0)))
+            .collect();
+        resolve_utc(&mut d, None);
+        let (m, dropped) = merge(d);
+        assert_eq!((m.len(), dropped), (3, 2));
     }
 
     #[test]

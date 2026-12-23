@@ -1,7 +1,7 @@
 //! Byte → text decoding for Windows log files (UTF-8, UTF-16 LE/BE, ANSI).
 
-/// Decode bytes of a text file. Handles BOMs, BOM-less UTF-16 LE (as written by
-/// many Windows tools) and falls back to Windows-1252 for invalid UTF-8.
+/// Decode bytes of a text file. Handles BOMs, BOM-less UTF-16 LE and BE (as
+/// written by many Windows tools) and falls back to Windows-1252 for invalid UTF-8.
 pub fn decode(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(&bytes[3..]).into_owned();
@@ -12,8 +12,11 @@ pub fn decode(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) {
         return decode_utf16(&bytes[2..], false);
     }
-    if looks_utf16le(bytes) {
+    if looks_utf16(bytes, true) {
         return decode_utf16(bytes, true);
+    }
+    if looks_utf16(bytes, false) {
+        return decode_utf16(bytes, false);
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
@@ -24,21 +27,30 @@ pub fn decode(bytes: &[u8]) -> String {
     }
 }
 
-fn looks_utf16le(bytes: &[u8]) -> bool {
+/// UTF-16 without a byte order mark: mostly Latin text has its NULs on one
+/// side of each pair (the second byte for little endian, the first for big
+/// endian) and next to none on the other.
+fn looks_utf16(bytes: &[u8], le: bool) -> bool {
     let n = bytes.len().min(512);
     if n < 8 {
         return false;
     }
     let sample = &bytes[..n - (n % 2)];
-    let zeros_odd = sample
-        .iter()
-        .skip(1)
-        .step_by(2)
-        .filter(|b| **b == 0)
-        .count();
-    let zeros_even = sample.iter().step_by(2).filter(|b| **b == 0).count();
+    let zeros = |skip: usize| {
+        sample
+            .iter()
+            .skip(skip)
+            .step_by(2)
+            .filter(|b| **b == 0)
+            .count()
+    };
+    let (high, low) = if le {
+        (zeros(1), zeros(0))
+    } else {
+        (zeros(0), zeros(1))
+    };
     let pairs = sample.len() / 2;
-    zeros_odd * 10 >= pairs * 6 && zeros_even * 10 <= pairs
+    high * 10 >= pairs * 6 && low * 10 <= pairs
 }
 
 fn decode_utf16(bytes: &[u8], le: bool) -> String {
@@ -108,6 +120,19 @@ mod tests {
         assert_eq!(decode(&le), s);
         let bomless: Vec<u8> = le[2..].to_vec();
         assert_eq!(decode(&bomless), s);
+    }
+
+    /// Big endian without a byte order mark, as some tools write it and as a
+    /// collector keeps it: the NULs sit on the even positions.
+    #[test]
+    fn utf16_big_endian_without_mark() {
+        let s = "Hallo Wörld\r\nzweite Zeile";
+        let be: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        assert_eq!(decode(&be), s);
+        // a cut last character must not cost the text
+        let mut odd = be.clone();
+        odd.push(0);
+        assert_eq!(decode(&odd), s);
     }
 
     #[test]

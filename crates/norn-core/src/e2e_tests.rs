@@ -876,3 +876,861 @@ fn llm_handoff_has_state_sections() {
         assert!(out.contains(s), "missing {s}:\n{out}");
     }
 }
+
+/// What a collector left out is a gap of the package: a log cut to its
+/// newest part, an event log that was not readable, a step that was given up.
+#[test]
+fn notes_of_the_collector_become_gaps() {
+    let log = serde_json::json!({
+        "engine": "norn-collect",
+        "generated": "2026-12-20 11:00:00 +01:00",
+        "steps": [
+            {"id": "device", "title": "Device", "status": "ok"},
+            {"id": "updates", "title": "Updates", "status": "failed",
+             "reason": format!("timed out after 120 s, {}=Zk7vQ2pLm9", "password")},
+            {"id": "logs", "title": "Log folders", "status": "ok",
+             "notes": ["IME: 2 files, 10 KB"],
+             "problems": ["IME: 1 cut to the newest part (size limit): C:\\Users\\kkuser\\x\\AppWorkload.log"]},
+            {"id": "event_logs", "title": "Event logs", "status": "needs_elevation",
+             "reason": "1 event log(s) only readable elevated",
+             "problems": ["System: access denied (needs elevation)"]}
+        ],
+        "files": [
+            {"path": "Logs/IME/AppWorkload.log", "size": 100, "note": "cut to the newest 50 MB of 80 MB"},
+            {"path": "EventLogs/Application.evtx", "size": 100, "note": "last 14 days"},
+            {"path": "Logs/IME/Other.log", "size": 100, "note": null}
+        ]
+    });
+    let dir = tmp("collector");
+    let input = dir.join("T1.zip");
+    let ime = "<![LOG[start]LOG]!><time=\"10:00:00.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n";
+    std::fs::write(
+        &input,
+        zip_with(&[
+            (
+                "collector-log.json",
+                serde_json::to_vec_pretty(&log).unwrap(),
+            ),
+            ("Logs/IME/AppWorkload.log", ime.as_bytes().to_vec()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let has = |what: &str, why: &str| {
+        a.gaps
+            .iter()
+            .any(|g| g.what.contains(what) && g.why.contains(why))
+    };
+    let all = format!("{:?}", a.gaps);
+    assert!(has("Updates", "failed: timed out after 120 s"), "{all}");
+    // a note is derived text: without secrets, whatever the mask
+    assert!(has("Updates", "<redacted:password>"), "{all}");
+    assert!(!all.contains("Zk7vQ2"), "{all}");
+    assert!(
+        has("Event logs", "needs elevation: 1 event log(s)"),
+        "{all}"
+    );
+    assert!(has("Event logs", "System: access denied"), "{all}");
+    assert!(has("Log folders", "cut to the newest part"), "{all}");
+    assert!(
+        has("AppWorkload.log", "cut to the newest 50 MB of 80 MB"),
+        "{all}"
+    );
+    // steps and files without a problem are no gap
+    assert!(
+        !all.contains("\\\"Device\\\"") && !all.contains("last 14 days"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("Other.log") && !all.contains("2 files"),
+        "{all}"
+    );
+    // the masked report masks the paths in these notes
+    let r = crate::report::build(&a, true);
+    let masked = format!("{:?}", r.gaps);
+    assert!(
+        masked.contains("cut to the newest part") && !masked.contains("kkuser"),
+        "{masked}"
+    );
+
+    // the same file name from another tool is left alone
+    let dir = tmp("collector-other");
+    let input = dir.join("T2.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            (
+                "collector-log.json",
+                br#"{"steps": [{"title": "X", "status": "failed"}]}"#.to_vec(),
+            ),
+            ("x/collector-log.json", b"not json".to_vec()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        !a.gaps.iter().any(|g| g.what.contains("Collector step")),
+        "{:?}",
+        a.gaps
+    );
+}
+
+/// "Repeated errors" show a line with its numbers replaced. The names in it
+/// are masked like everywhere else, also names that end in a number.
+#[test]
+fn repeated_errors_mask_names_with_digits() {
+    let rec = |m: &str, s: usize| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:{s:02}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"3\" thread=\"5\" file=\"\">\r\n")
+    };
+    let log = [
+        rec("user name is CORP\\kkuser77, computername: KKHOST-0815", 0),
+        rec("install 12 failed on KKHOST-0815 for vvuser2@zetacorp.example and kkuser77 with 0x80070005", 1),
+        rec("install 13 failed on KKHOST-0815 for vvuser2@zetacorp.example and kkuser77 with 0x80070005", 2),
+    ]
+    .concat();
+    let dir = tmp("clusters");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/IntuneManagementExtension.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let pattern = |masked: bool| {
+        let r = crate::report::build(&a, masked);
+        let c = r.clusters.iter().find(|c| c.count == 2).expect("cluster");
+        c.pattern.clone()
+    };
+    assert_eq!(
+        pattern(false),
+        "install # failed on KKHOST-# for vvuser#@zetacorp.example and kkuser# with #x#"
+    );
+    // masking that text afterwards is not enough: the names no longer match
+    let late = a.masker.mask(&pattern(false));
+    assert!(
+        late.contains("KKHOST") && late.contains("vvuser") && late.contains("kkuser#"),
+        "{late}"
+    );
+    let p = pattern(true);
+    for part in ["KKHOST", "vvuser", "kkuser", "zetacorp"] {
+        assert!(!p.contains(part), "{part} left in {p}");
+    }
+    // the placeholders keep their numbers, everything else is counted as before
+    assert!(
+        p.starts_with("install # failed on <host-1> for <upn-1> and <user-1> with #x#"),
+        "{p}"
+    );
+}
+
+/// One line per form of a secret, each with a value of its own: (form, text,
+/// parts that must never be shown). Names and values are glued together at run
+/// time, so that no line of this file looks like a real secret to a scanner.
+fn secret_forms() -> Vec<(&'static str, String, Vec<String>)> {
+    let mut n = 0;
+    // different first characters, so that a rest without its head is noticed
+    let mut v = |len: usize| -> String {
+        n += 1;
+        let abc = b"q8Zr2LmX0vTn5KcWb7YpHd3SgJf6QeAu9RtMi4UoNx1BzVkE";
+        // a small generator: no two values share a part
+        let mut x = n * 7919;
+        let body = (0..len).map(|_| {
+            x = (x * 1_103_515_245 + 12_345) % (1 << 31);
+            abc[(x >> 16) % abc.len()] as char
+        });
+        format!("Zk{n:02}{}", body.collect::<String>())
+    };
+    let (p, t, auth) = ("password", "token", "Authorization");
+    let mut out: Vec<(&'static str, String, Vec<String>)> = Vec::new();
+    let mut add = |form: &'static str, value: String, line: &dyn Fn(&str) -> String| {
+        // the tail alone is a leak as well
+        let tail = value[value.len() - 8..].to_string();
+        out.push((form, line(&value), vec![value, tail]));
+    };
+    add("named", v(8), &|v| format!("{p}={v} for step"));
+    add("quoted", v(8), &|v| format!("Db{p}: \"my {v}\" next"));
+    add("json", v(8), &|v| {
+        format!("{{\"client_secret\":\"{v}\",\"id\":7}}")
+    });
+    add("switch", v(8), &|v| format!("setup.exe --{p} {v} --quiet"));
+    add("securestring", v(8), &|v| {
+        format!("ConvertTo-SecureString \"{v}\" -AsPlainText")
+    });
+    add("tag", v(8), &|v| format!("<Password>{v}</Password>"));
+    add("named tag", v(8), &|v| {
+        format!("<Data Name='{p}'>{v}</Data>")
+    });
+    add("attribute", v(8), &|v| {
+        format!("<add key=\"{p}\" value=\"{v}\"/>")
+    });
+    add("header", v(40), &|v| format!("{auth}: Bearer {v}"));
+    add("header scheme", v(24), &|v| format!("{auth}: Custom {v}"));
+    add("digest", v(28), &|v| {
+        format!("{auth}: Digest username=\"x\", response=\"{v}\"")
+    });
+    add("cookie", v(20), &|v| {
+        format!("Cookie: lang=de; sid={v}; a=b")
+    });
+    add("set-cookie", v(20), &|v| {
+        format!("Set-Cookie: sid={v}; Path=/")
+    });
+    add("url password", v(8), &|v| {
+        format!("GET https://bob:{v}@files.example/x")
+    });
+    add("url token", v(30), &|v| {
+        format!("GET https://{v}@files.example/x")
+    });
+    add("url query", v(20), &|v| {
+        format!("GET https://files.example/x?sig={v}&se=2026")
+    });
+    add("url encoded", v(10), &|v| format!("body {p}%3D{v}%26x%3D1"));
+    add("proxy", v(8), &|v| {
+        format!("proxy bob:{v}@gate.example:8080")
+    });
+    add("net use", v(8), &|v| {
+        format!("net use Z: \\\\files.example\\share /user:bob {v}")
+    });
+    add("net user", v(8), &|v| format!("net user bob {v} /add"));
+    add("-p", v(8), &|v| format!("tool -u bob -p {v}"));
+    add("registry", v(8), &|v| {
+        format!("Default{p}    REG_SZ    {v}")
+    });
+    add("prose", v(8), &|v| format!("the {p} is {v}"));
+    add("short name", v(8), &|v| format!("pw={v}"));
+    add("prefix", v(36), &|v| format!("using {}{v} now", "ghp_"));
+    add("jwt", v(40), &|v| {
+        format!("got {}{v}.{}{v}.{v} back", "eyJ", "eyJ")
+    });
+    add("cloud key", String::from("QWERTZUIOPASDFGH"), &|v| {
+        format!("id {}{v} used", "AKIA")
+    });
+    let group = |i: usize| format!("{:06}", 700_001 + i * 11_111);
+    let key: Vec<String> = (0..8).map(group).collect();
+    add("recovery", key.join("-"), &|v| {
+        format!("protector {v} saved")
+    });
+    // values below their name, and over several lines
+    add("next line", v(8), &|v| format!("{p}:\n  {v}"));
+    add("wrapped", v(130), &|v| {
+        let pad = " ".repeat(14);
+        format!("AccessToken : {}\n{pad}{}", &v[..70], &v[70..])
+    });
+    add("private key", v(120), &|v| {
+        let (l, k) = ("-----", "PRIVATE KEY");
+        format!("{l}BEGIN {k}{l}\n{}\n{}\n{l}END {k}{l}", &v[..64], &v[64..])
+    });
+    add("cut private key", v(120), &|v| {
+        let (l, k) = ("-----", "PRIVATE KEY");
+        format!("{l}BEGIN {k}{l}\n{}\n{}", &v[..64], &v[64..])
+    });
+    add("cut key, short end", v(120), &|v| {
+        let (l, k) = ("-----", "PRIVATE KEY");
+        let (a, b, c) = (&v[..56], &v[56..112], &v[112..]);
+        format!("{l}BEGIN {k}{l}\n{a}\n{b}\n{c}")
+    });
+    // quotes that are not closed on their line
+    add("open quote", v(8), &|v| format!("Db{p}: \"my {v} words"));
+    add("open switch", v(8), &|v| {
+        format!("setup.exe /{p} 'my {v} x")
+    });
+    add("quoted lines", v(8), &|v| {
+        format!("{p}=\"my\n{v} long\nphrase\" next")
+    });
+    add("here-string", v(8), &|v| format!("${p} = @\"\n{v}\n\"@"));
+    // longer than any excerpt, and at the place where excerpts end
+    add("long", v(3000), &|v| format!("{t}={v}"));
+    for (form, at) in [("cut 240", 233), ("cut 300", 293), ("cut 400", 393)] {
+        add(form, v(40), &move |v| {
+            format!("{} {t}={v}", "x".repeat(at - 1 - t.len()))
+        });
+    }
+    // without a name in front, and cut off it is no complete token any more
+    add("cut jwt", v(40), &|v| {
+        format!("{} {}{v}.{}{v}.{v}", "x".repeat(320), "eyJ", "eyJ")
+    });
+    add("cut 1200", v(40), &|v| {
+        format!("{} {t}={v}", "x".repeat(1193 - 1 - t.len()))
+    });
+    // the second part ends behind what an evidence line keeps
+    add("cut jwt 1200", v(40), &|v| {
+        format!("{} {}{v}.{}{v}.{v}", "x".repeat(1110), "eyJ", "eyJ")
+    });
+    out
+}
+
+fn cm_record(text: &str, i: usize, kind: u8) -> String {
+    format!(
+        "<![LOG[{text}]LOG]!><time=\"10:{:02}:{:02}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"{kind}\" thread=\"5\" file=\"\">\r\n",
+        i / 60 % 60,
+        i % 60
+    )
+}
+
+/// The forms in every kind of file norn-trace reads, next to a blocker.
+fn package_with_secrets(dir: &std::path::Path) -> PathBuf {
+    let forms = secret_forms();
+    let blocker = |i: usize| cm_record("[Win32App] lpExitCode 1603", i, 3);
+    let mut ime = blocker(0);
+    let mut plain = String::new();
+    // the head of a cached script is shown in lines of 200 characters: a
+    // token without a name that goes on behind that
+    let part = "q8Zr2LmX0vTn5KcWb7Yp".repeat(2);
+    let token = format!("{}Zk98{part}.{}{part}.{part}", "eyJ", "eyJ");
+    let mut script = format!("# {} {token}\n", "x".repeat(150));
+    let mut etl = Builder::new(1);
+    let wu = Guid::parse("00000000-1111-2222-3333-555555555555").unwrap();
+    let meta = synth::tl_meta("Agent", &[("Info", 1, None, None)]);
+    for (i, (form, text, _)) in forms.iter().enumerate() {
+        // twice: "Repeated errors"
+        ime += &cm_record(&format!("failed {text}"), 2 * i + 1, 3);
+        ime += &cm_record(&format!("failed {text}"), 2 * i + 2, 3);
+        plain += &format!("2026-12-20 10:00:{:02} Error {text}\r\n", i % 60);
+        if i < 6 {
+            script += &format!("# {text}\n");
+        }
+        // the size of a record is limited
+        if *form != "long" {
+            let ts = etl.ts(100 + i as i64);
+            let data = synth::w(&format!("*FAILED* 0x80070005 {text}"));
+            let head = [(12, synth::traits("WUTraceLogging")), (11, meta.clone())];
+            etl.event(wu, 0, 0, 2, ts, 0, &head, &data);
+        }
+    }
+    // in a blocker line of its own: evidence of a finding, cut at 1200 characters
+    // (of the repeated errors only some are shown with an example)
+    let (_, cut, _) = forms.iter().find(|f| f.0 == "cut jwt 1200").unwrap();
+    let line = format!("[Win32App] lpExitCode 1603 {cut}");
+    ime += &cm_record(&line, 2 * forms.len() + 1, 3);
+    let hs = "IMECache/HealthScripts/33333333-aaaa-4bbb-8ccc-000000000003_1/detect.ps1";
+    // a binary file: a hit of the search behind more than the part that is read
+    let long = "q8Zr2LmX0vTn5KcWb7Yp".repeat(300);
+    let mut binary = vec![1u8; 600];
+    binary.extend(format!("{}={long}Zk97vQ2 failed tool", "token").bytes());
+    binary.extend([1u8; 600]);
+    let named = format!("Logs/x/tool_{}=Zk99vQ2.pLmX.log", "password");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+            ("Logs/x/tool.log", plain.clone().into_bytes()),
+            ("Logs/x/binary.log", binary),
+            (
+                "Logs/x/plain.log",
+                b"2026-12-20 10:00:00 Error plain\r\n".to_vec(),
+            ),
+            (named.as_str(), b"2026-12-20 10:00:00 Error x\r\n".to_vec()),
+            ("Logs/x/report.json", plain.into_bytes()),
+            ("Logs/x/WindowsUpdate.etl", etl.finish()),
+            (hs, script.into_bytes()),
+        ]),
+    )
+    .unwrap();
+    input
+}
+
+/// Everything a masked analysis can show, by name.
+fn shown(a: &analyze::Analysis, masked: bool) -> Vec<(String, String)> {
+    let r = crate::report::build(a, masked);
+    let mut out = vec![
+        ("json".to_string(), crate::report::to_json(&r)),
+        ("html".into(), crate::render::html(&r)),
+        ("md".into(), crate::render::markdown(&r)),
+        ("llm".into(), crate::render::llm(&r)),
+    ];
+    for t in explore::tree(a, masked) {
+        out.push(("tree".into(), t.path));
+        if let Ok(v) = explore::open(a, t.id, masked) {
+            for pos in 0..v.rows.len() {
+                let d = explore::row_detail(a, &v, pos, masked).unwrap();
+                out.push((format!("detail {}", v.path), d.text));
+            }
+            let rows: Vec<String> = v.rows.into_iter().map(|r| r.text).collect();
+            out.push((format!("view {}", v.path), rows.join("\n")));
+        }
+    }
+    out
+}
+
+/// Issue #4: a secret in the package is in no output, whole or in part, in
+/// whatever form and wherever a text is cut, normalised or split.
+#[test]
+fn secrets_never_reach_masked_output() {
+    let dir = tmp("secrets");
+    let a = analyze::run(&Options {
+        inputs: vec![package_with_secrets(&dir)],
+        ..Default::default()
+    })
+    .unwrap();
+    let mut out = shown(&a, true);
+    assert!(out.iter().any(|(_, t)| t.contains("1603")));
+    // a search for what stands next to the values, and for the values
+    let forms = secret_forms();
+    let mut terms = vec!["failed", "password", "token", "bearer", "sid=", "tool"];
+    terms.extend(forms.iter().map(|f| &f.2[0][..4]));
+    for term in terms {
+        let r = crate::search::search(&a, None, term, true);
+        for h in r.hits {
+            // what was typed may come back, nothing next to it
+            let context = h
+                .context
+                .replace(term, "")
+                .replace(&term.to_lowercase(), "");
+            out.push((format!("search {term} in {}", h.path), context));
+        }
+    }
+    let mut leaks = Vec::new();
+    for (form, _, parts) in &forms {
+        for (what, text) in &out {
+            for part in parts.iter().filter(|p| text.contains(p.as_str())) {
+                leaks.push(format!("{form} in {what}: {:.12}…", part));
+            }
+        }
+    }
+    for (what, text) in &out {
+        // digits replaced by "#" ("Repeated errors")
+        for part in ["Zk99", "pLmX", "Zk#", "Zk98", "Zk97"] {
+            if text.contains(part) {
+                leaks.push(format!("{part} in {what}"));
+            }
+        }
+    }
+    leaks.sort();
+    leaks.dedup();
+    assert!(
+        leaks.is_empty(),
+        "{} leaks:\n{}",
+        leaks.len(),
+        leaks.join("\n")
+    );
+}
+
+/// A file is scanned once when it holds no secret; what is shown is the same as
+/// with a scan each time.
+#[test]
+fn files_without_a_secret_are_not_scanned_again() {
+    let dir = tmp("scan-once");
+    let mut a = analyze::run(&Options {
+        inputs: vec![package_with_secrets(&dir)],
+        ..Default::default()
+    })
+    .unwrap();
+    let known = |a: &analyze::Analysis, name: &str| {
+        let id = a.tree.iter().position(|t| t.path.ends_with(name)).unwrap();
+        a.no_secrets[id]
+    };
+    assert_eq!(a.no_secrets.len(), a.tree.len());
+    assert!(known(&a, "plain.log"));
+    for name in [
+        "Extension.log",
+        "tool.log",
+        "report.json",
+        "binary.log",
+        ".etl",
+        ".ps1",
+    ] {
+        assert!(!known(&a, name), "{name}");
+    }
+    let hits = |a: &analyze::Analysis| {
+        let r = crate::search::search(a, None, "error", true);
+        serde_json::to_string(&r.hits).unwrap()
+    };
+    let views = |a: &analyze::Analysis| {
+        let all = shown(a, true).into_iter();
+        all.filter(|(what, _)| what.starts_with("view "))
+            .collect::<Vec<_>>()
+    };
+    let once = (hits(&a), views(&a));
+    a.no_secrets.fill(false);
+    assert_eq!(once, (hits(&a), views(&a)));
+}
+
+/// An Event Log or a trace is never taken as scanned: what its parser cannot
+/// read is searched as text, and that text was not scanned while reading.
+#[test]
+fn event_logs_and_traces_are_never_taken_as_scanned() {
+    let dir = tmp("scan-evtx");
+    let zip = zip_with(&[
+        ("logs/plain.log", b"tool started\nall fine\n".to_vec()),
+        ("logs/broken.evtx", b"no event log, only text\n".to_vec()),
+        ("logs/broken.etl", b"no trace, only text\n".to_vec()),
+    ]);
+    let input = dir.join("p.zip");
+    std::fs::write(&input, zip).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(a.no_secrets.len(), a.tree.len());
+    for (t, clean) in a.tree.iter().zip(&a.no_secrets) {
+        let log = t.path.ends_with(".evtx") || t.path.ends_with(".etl");
+        assert!(!(log && *clean), "{}", t.path);
+    }
+}
+
+/// A file that is read again from disk (spilled, kept, a folder as input) may
+/// be another text by then: it is never taken as scanned.
+#[test]
+fn files_read_again_from_disk_are_scanned_again() {
+    let dir = tmp("scan-disk");
+    let a = analyze::run(&Options {
+        inputs: vec![package_with_secrets(&dir)],
+        mem_limit_mb: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut on_disk = 0;
+    for (t, clean) in a.tree.iter().zip(&a.no_secrets) {
+        if t.content.disk().is_some() {
+            on_disk += 1;
+            assert!(!clean, "{}", t.path);
+        }
+    }
+    assert!(on_disk > 0);
+}
+
+/// Kinds are counted, values are not kept: neither "reveal" nor the HTML file
+/// can show a secret again. With Mask off the texts are shown as they are.
+#[test]
+fn secrets_are_counted_and_cannot_be_revealed() {
+    let dir = tmp("reveal");
+    let a = analyze::run(&Options {
+        inputs: vec![package_with_secrets(&dir)],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let count = |k: &str| r.secrets.iter().find(|s| s.0 == k).map_or(0, |s| s.1);
+    for kind in [
+        "password",
+        "token",
+        "auth-header",
+        "cookie",
+        "jwt",
+        "private-key",
+        "recovery-password",
+        "cloud-key",
+        "url-password",
+        "access-token",
+    ] {
+        assert!(count(kind) >= 4, "{kind}: {:?}", r.secrets);
+    }
+    let html = crate::render::html(&r);
+    let line = format!("{}× cookie", count("cookie"));
+    assert!(html.contains("Secrets removed") && html.contains(&line));
+    let real = a.masker.reveal_map();
+    let coords: Vec<String> = a.coords.iter().map(|c| c.value.clone()).collect();
+    let known = format!("{real:?} {:?} {coords:?} {:?}", r.secrets, a.masker.stats());
+    for (form, _, parts) in secret_forms() {
+        assert!(!known.contains(&parts[0]), "{form}");
+        assert!(!known.contains(&parts[1]), "{form}");
+    }
+
+    // Mask off: evidence, timeline and files as in the package
+    let off = crate::report::build(&a, false);
+    assert!(off.secrets.is_empty());
+    let open = shown(&a, false);
+    let text = |name: &str| {
+        let of = open.iter().filter(|(n, _)| n.starts_with(name));
+        of.map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n")
+    };
+    let (_, line, _) = &secret_forms()[0];
+    for name in ["json", "html", "llm", "view", "detail"] {
+        assert!(text(name).contains(line), "{name}");
+    }
+    let hits = crate::search::search(&a, None, &secret_forms()[0].2[0], false).hits;
+    assert!(hits.iter().any(|h| h.how == "text"));
+    assert!(hits.iter().any(|h| h.how == "decoded"));
+}
+
+/// A package masked by a collector looks the same afterwards.
+#[test]
+fn placeholders_in_a_package_stay() {
+    let line = "failed for <user-1> on <host-x01af>, password=<redacted:password>, token: <upn-3>, pwd=<id-2>";
+    let dir = tmp("premasked");
+    let input = dir.join("d.zip");
+    let log = cm_record("[Win32App] lpExitCode 1603", 0, 3) + &cm_record(line, 1, 3);
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/IntuneManagementExtension.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    assert!(
+        r.timeline.iter().any(|t| t.text == line),
+        "{:?}",
+        r.timeline
+    );
+    assert!(r.secrets.is_empty(), "{:?}", r.secrets);
+}
+
+/// Values a diagnosis needs, next to names that sound like a secret.
+#[test]
+fn values_of_a_diagnosis_stay_readable() {
+    let lines = [
+        "Failed to get AAD token: 0x80072ee7 while syncing",
+        "read secret: -2147024891",
+        "app aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee returned 1603, token expired",
+        "product {AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE} hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "Cookie: disabled at 2026-12-20 10:00:00.123",
+        "CancellationToken: System.Threading.CancellationToken",
+        "AuthToken: Bearer",
+        "System.Xml, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+        "Password: C:\\ProgramData\\x\\y.txt",
+        "PasswordRequired=false TokenType: none KeySignTest: PASSED",
+        "msiexec /i setup.msi /qn /p patch.msp -p 8080 net use returned 2",
+        "Contoso.CompanyPortal_8wekyb3d8bbwe!App version 11.2.1002.0 state=Installed",
+        "Second pass: 12 files, compass: north, bypass=1",
+    ];
+    let log: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| cm_record(l, i, 3))
+        .collect();
+    let dir = tmp("harmless");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/IntuneManagementExtension.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    for l in lines {
+        assert!(r.timeline.iter().any(|t| t.text == l), "changed: {l}");
+    }
+}
+
+/// Event-log errors no rule covers: example, source (named after its file) and
+/// the rows around the blocker.
+#[test]
+fn event_log_errors_are_masked() {
+    let dir = tmp("evtx-errors");
+    let input = dir.join("d.zip");
+    let log = cm_record(
+        "[Win32App] lpExitCode 1603, computername: KKHOST-0815",
+        0,
+        3,
+    );
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/IntuneManagementExtension.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let v = "Zk7vQ2pLm";
+    let text = format!("[EventID 7] Contoso: {}\r\n{v} on KKHOST-0815", "Password:");
+    let source = "evtx:kkhost-0815 application";
+    let mut e = crate::model::Event::new(source, "KKHOST-0815.evtx", 1, text);
+    e.hide_secrets();
+    e.idx = a.events.len();
+    e.level = crate::model::Level::Error;
+    e.component = "Contoso".into();
+    e.utc = a.events[0].utc;
+    a.events.push(e);
+    a.subject.push(None);
+    // a token without a name, at the place where an example ends
+    let part = "q8Zr2LmX0vTn5KcWb7Yp".repeat(2);
+    let token = format!("{}{part}.{}{part}.{part}", "eyJ", "eyJ");
+    let text = format!("[EventID 8] Contoso: {} {token}", "x".repeat(1420));
+    let mut e = crate::model::Event::new(source, "KKHOST-0815.evtx", 2, text);
+    e.hide_secrets();
+    e.idx = a.events.len();
+    e.level = crate::model::Level::Error;
+    e.component = "Contoso".into();
+    e.utc = a.events[0].utc;
+    a.events.push(e);
+    a.subject.push(None);
+    let r = crate::report::build(&a, true);
+    let g = &r.unmatched_errors.groups[0];
+    assert_eq!(g.source, "evtx:<host-1> application");
+    assert!(g.example.contains("<redacted:password>"), "{}", g.example);
+    let cut = &r.unmatched_errors.groups[1].example;
+    assert!(
+        cut.contains("[EventID 8]") && !cut.contains("q8Zr2L"),
+        "{cut}"
+    );
+    let llm = crate::render::llm(&r).to_lowercase();
+    assert!(llm.contains("[eventid 7]"));
+    assert!(!llm.contains("kkhost") && !llm.contains(&v.to_lowercase()));
+    assert!(!llm.contains("q8zr2l"));
+    let off = crate::report::build(&a, false);
+    assert_eq!(off.unmatched_errors.groups[0].source, source);
+    assert!(off.unmatched_errors.groups[0].example.contains(v));
+}
+
+/// A string value written as bytes (`hex(2)`, `hex(7)`) is text only after it
+/// was decoded: what the report takes from the registry (apps, versions, OS)
+/// shows no secret from it, with Mask on or off.
+#[test]
+fn registry_strings_written_as_bytes_lose_their_secrets() {
+    let hex = |s: &str| {
+        let bytes = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes);
+        let bytes: Vec<String> = bytes.map(|b| format!("{b:02x}")).collect();
+        bytes.join(",")
+    };
+    let (p, s) = ("PASSWORD", "sig");
+    let v = |i: usize| format!("Zk8{i}aQ2pLmXqZk8{i}bQ2pLmXq");
+    let app = "11111111-2222-4333-8444-555555555555";
+    let hklm = "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft";
+    let url = format!("https://files.example/a/tool.msi?sv=1&{s}={}&se=2026", v(4));
+    let reg = [
+        "Windows Registry Editor Version 5.00\r\n".to_string(),
+        format!("{hklm}\\Windows\\CurrentVersion\\Uninstall\\{{A}}]"),
+        format!("\"DisplayName\"=hex(2):{}", hex(&format!("Tool {p}={}", v(0)))),
+        format!("\"DisplayVersion\"=hex(2):{}", hex(&format!("1.0 {p}={}", v(1)))),
+        // an ordinary string: found when the text of the file is read
+        format!("{hklm}\\Windows\\CurrentVersion\\Uninstall\\{{B}}]"),
+        format!("\"DisplayName\"=\"Other {p}={}\"", v(6)),
+        format!("{hklm}\\EnterpriseDesktopAppManagement\\S-0-0-00-0000000000-0000000000-000000000-000\\MSI\\{{{app}}}]"),
+        "\"Status\"=dword:0000003c".to_string(),
+        "\"LastError\"=dword:00000643".to_string(),
+        format!("\"DownloadUrlList\"=hex(7):{}", hex(&url)),
+        format!("\"ProductCode\"=hex(2):{}", hex(&format!("{{{app}}} {p}={}", v(3)))),
+        format!("{hklm}\\Windows NT\\CurrentVersion]"),
+        format!("\"ProductName\"=hex(2):{}", hex(&format!("Windows {p}={}", v(5)))),
+        "\"CurrentBuild\"=\"26100\"".to_string(),
+    ];
+    let dir = tmp("reg-bytes");
+    let input = dir.join("d.zip");
+    let ime = cm_record("[Win32App] lpExitCode 1603", 0, 3);
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+            ("Registry/dump.reg", reg.join("\r\n").into_bytes()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    // read at all: the app from the registry is in the report
+    assert!(a
+        .installed
+        .iter()
+        .any(|(name, _)| name.starts_with("Tool ")));
+    let mut leaks = Vec::new();
+    for masked in [true, false] {
+        for (what, text) in shown(&a, masked) {
+            // the reader shows the file as it is; with Mask off also its text
+            if !masked && (what.starts_with("view ") || what.starts_with("detail ")) {
+                continue;
+            }
+            for i in 0..7 {
+                if text.contains(&v(i)[..12]) {
+                    leaks.push(format!("value {i} in {what}, masked {masked}"));
+                }
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+    let r = crate::report::build(&a, true);
+    assert!(
+        r.secrets.iter().map(|s| s.1).sum::<usize>() >= 5,
+        "{:?}",
+        r.secrets
+    );
+}
+
+/// Names in the fields taken from the registry (version, app ID, package, OS)
+/// are masked like the name of the app; version numbers, GUIDs and product
+/// codes stay readable.
+#[test]
+fn names_in_versions_ids_and_packages_are_masked() {
+    let app = "{11111111-2222-4333-8444-555555555555}";
+    let win32 = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    let hklm = "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft";
+    let edam = format!(
+        "{hklm}\\EnterpriseDesktopAppManagement\\S-0-0-00-0000000000-0000000000-000000000-000\\MSI"
+    );
+    let reg = [
+        "Windows Registry Editor Version 5.00\r\n".to_string(),
+        format!("{hklm}\\Windows\\CurrentVersion\\Uninstall\\{{A}}]"),
+        "\"DisplayName\"=\"Tool A\"".to_string(),
+        "\"DisplayVersion\"=\"1.2 built by zzperson on ZZHOST-777\"".to_string(),
+        format!("{hklm}\\Windows\\CurrentVersion\\Uninstall\\{{B}}]"),
+        "\"DisplayName\"=\"Tool B\"".to_string(),
+        "\"DisplayVersion\"=\"11.2.1002.0\"".to_string(),
+        format!("{edam}\\{app}]"),
+        "\"Status\"=dword:0000003c".to_string(),
+        format!("\"ProductCode\"=\"{app}\""),
+        "\"ProductVersion\"=\"4.5.6-rc1\"".to_string(),
+        "\"DownloadUrlList\"=\"https://files.example/a/tool-4.5.6-x64.msi\"".to_string(),
+        format!("{edam}\\Other]"),
+        "\"Status\"=dword:0000003c".to_string(),
+        "\"ProductCode\"=\"Tool of zzperson\"".to_string(),
+        "\"ProductVersion\"=\"7 (ZZHOST-777)\"".to_string(),
+        "\"DownloadUrlList\"=\"https://files.example/a/tool_zzperson.msi\"".to_string(),
+        format!("{hklm}\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\{win32}_1\\EnforcementStateMessage]"),
+        "\"EnforcementStateMessage\"=\"{\\\"EnforcementState\\\":5000,\\\"ErrorCode\\\":-2147023293}\"".to_string(),
+        format!("{hklm}\\Windows NT\\CurrentVersion]"),
+        "\"ProductName\"=\"Windows 11 image of zzperson\"".to_string(),
+        "\"DisplayVersion\"=\"25H2\"".to_string(),
+        "\"CurrentBuild\"=\"26200\"".to_string(),
+    ];
+    // the app's GUID directly behind "user": it is an identity in texts
+    let ime = cm_record("[Win32App] lpExitCode 1603", 0, 3)
+        + &cm_record("C:\\Users\\zzperson\\x on computername=ZZHOST-777", 1, 3)
+        + &cm_record(&format!("done for user {win32}"), 2, 3);
+    let dir = tmp("b5");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+            ("Registry/dump.reg", reg.join("\r\n").into_bytes()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let open = format!("{:?}", crate::report::build(&a, false).installed);
+    assert!(open.contains("zzperson on ZZHOST-777"), "{open}");
+    for (what, text) in shown(&a, true) {
+        let low = text.to_lowercase();
+        for name in ["zzperson", "zzhost"] {
+            assert!(!low.contains(name), "{name} in {what}");
+        }
+    }
+    let r = crate::report::build(&a, true);
+    let version = |n: &str| &r.installed.iter().find(|i| i.0 == n).unwrap().1;
+    assert_eq!(version("Tool B"), "11.2.1002.0");
+    assert_eq!(version("Tool A"), "1.2 built by <user-1> on <host-1>");
+    let msi = r.apps.iter().find(|x| x.id == app).expect("product code");
+    assert_eq!(msi.version, "4.5.6-rc1");
+    assert_eq!(msi.package, "tool-4.5.6-x64.msi");
+    assert!(r.apps.iter().any(|x| x.id == win32 && x.version == "1"));
+    let os = |v: &str| r.os.iter().any(|o| o.value == v);
+    assert!(os("25H2") && os("26200") && os("Windows 11 image of <user-1>"));
+}

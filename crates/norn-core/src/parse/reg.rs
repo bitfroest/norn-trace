@@ -1,5 +1,7 @@
 //! Registry exports (.reg, REGEDIT5 text) – minimal reader for string and dword values.
 
+use crate::secrets::{add_hits, mask_parts, split_part, Hits};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegValue {
     pub key: String,
@@ -8,6 +10,14 @@ pub struct RegValue {
 }
 
 pub fn parse(text: &str) -> Vec<RegValue> {
+    parse_counted(text, &mut Hits::new())
+}
+
+/// Like [`parse`], for the text of a file that went through
+/// [`crate::secrets`]. A string written as bytes (`hex(2)`, `hex(7)`) is text
+/// only after it was decoded: its secrets are replaced here and counted in
+/// `secrets`.
+pub fn parse_counted(text: &str, secrets: &mut Hits) -> Vec<RegValue> {
     let mut out = Vec::new();
     let mut key = String::new();
     let mut pending = String::new();
@@ -64,7 +74,8 @@ pub fn parse(text: &str) -> Vec<RegValue> {
                 .collect::<Vec<_>>()
                 .join("; ")
         } else if rest.starts_with("hex(2):") || rest.starts_with("hex(7):") {
-            decode_hex_utf16(rest.split_once(':').map(|x| x.1).unwrap_or(""))
+            let bytes = rest.split_once(':').map(|x| x.1).unwrap_or("");
+            clean(&name, decode_hex_utf16(bytes), secrets)
         } else if let Some(q) = rest.strip_prefix("hex(b):") {
             let bytes: Vec<u8> = q
                 .split(',')
@@ -85,6 +96,18 @@ pub fn parse(text: &str) -> Vec<RegValue> {
         });
     }
     out
+}
+
+/// A decoded value without its secrets: told by their form, or by the name of
+/// the value.
+fn clean(name: &str, value: String, secrets: &mut Hits) -> String {
+    let part = [(name.to_string(), value)];
+    let Some((texts, hits)) = mask_parts(&part) else {
+        let [(_, value)] = part;
+        return value;
+    };
+    add_hits(secrets, hits);
+    split_part(&texts[0], name).1.to_string()
 }
 
 fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -135,6 +158,47 @@ mod tests {
         assert_eq!(v[1].value, "10");
         assert_eq!(v[2].name, "(Default)");
         assert_eq!(v[3].value, "AB");
+    }
+
+    /// Strings written as bytes (REG_EXPAND_SZ, REG_MULTI_SZ) are text only
+    /// after decoding: their secrets go then, and are counted.
+    #[test]
+    fn strings_written_as_bytes_lose_their_secrets() {
+        let hex = |s: &str| {
+            let bytes = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes);
+            let bytes: Vec<String> = bytes.map(|b| format!("{b:02x}")).collect();
+            // wrapped as an export wraps them
+            bytes
+                .chunks(20)
+                .map(|c| c.join(","))
+                .collect::<Vec<_>>()
+                .join(",\\\r\n  ")
+        };
+        let (v, name) = ("Zk7vQ2pLm9", "password");
+        let t = [
+            "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Contoso]".to_string(),
+            format!(
+                "\"Run\"=hex(2):{}",
+                hex(&format!("tool.exe /{name}={v} /q"))
+            ),
+            format!(
+                "\"Url\"=hex(7):{}",
+                hex(&format!("https://files.example/a.msi?sig={v}{v}&se=2026"))
+            ),
+            format!("\"Db{name}\"=hex(2):{}", hex(&format!("{v} two"))),
+            format!("\"Plain\"=hex(2):{}", hex("%SystemRoot%\\x.exe /q")),
+        ];
+        let mut hits = Hits::new();
+        let vals = parse_counted(&t.join("\r\n"), &mut hits);
+        let got: Vec<&str> = vals.iter().map(|v| v.value.as_str()).collect();
+        let want = [
+            format!("tool.exe /{name}=<redacted:password> /q"),
+            "https://files.example/a.msi?sig=<redacted:sig>&se=2026".to_string(),
+            "<redacted:password>".to_string(),
+            "%SystemRoot%\\x.exe /q".to_string(),
+        ];
+        assert_eq!(got, want);
+        assert_eq!(hits.values().sum::<usize>(), 3, "{hits:?}");
     }
 
     #[test]

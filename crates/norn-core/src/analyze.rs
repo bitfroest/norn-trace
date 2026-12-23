@@ -1,5 +1,6 @@
 //! The analysis pipeline: collect → parse → time → flows → rules/detectors → gaps.
 
+use crate::assess::{self, boot_marker, Boots};
 use crate::codes;
 use crate::flows;
 use crate::input::{self, FileKind};
@@ -84,6 +85,37 @@ pub struct Hit {
     pub subject: Option<String>,
     pub events: Vec<usize>,
     pub count: usize,
+    /// Severity in this package, where it differs from the one of the rule.
+    pub rated: Option<Severity>,
+    pub standing: crate::assess::Standing,
+    /// What the hit means here, in a sentence.
+    pub note: String,
+    /// Why the entries cannot answer the question ("" if they can).
+    pub unsure: String,
+    /// The last success of the same thing in the package, before or after.
+    pub last_success: Option<usize>,
+    /// The event that resolved it.
+    pub proof: Option<usize>,
+}
+
+impl Hit {
+    pub fn new(rule: usize, subject: Option<String>, events: Vec<usize>, count: usize) -> Hit {
+        Hit {
+            rule,
+            subject,
+            events,
+            count,
+            rated: None,
+            standing: Default::default(),
+            note: String::new(),
+            unsure: String::new(),
+            last_success: None,
+            proof: None,
+        }
+    }
+    pub fn severity(&self, rules: &[Rule]) -> Severity {
+        self.rated.unwrap_or(rules[self.rule].def.severity)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +145,8 @@ pub struct Analysis {
     pub installed: Vec<(String, String)>,
     pub inventory: Vec<(String, String)>,
     pub masker: Masker,
+    /// Secrets replaced in the texts that were read, per kind.
+    pub secrets: crate::secrets::Hits,
     pub tz: TzReport,
     pub jumps: Vec<TimeJump>,
     pub dropped_dupes: usize,
@@ -121,6 +155,8 @@ pub struct Analysis {
     pub archives: Vec<(String, String, usize)>,
     /// Every file of the unpacked package.
     pub tree: Vec<input::TreeEntry>,
+    /// Per file of `tree`: its text was scanned and holds no secret.
+    pub no_secrets: Vec<bool>,
     /// `--keep-extracted` folder (kept).
     pub workdir: Option<input::WorkDir>,
     /// Spill folder for members beyond the memory budget (removed on drop).
@@ -141,6 +177,15 @@ pub struct Analysis {
 }
 
 impl Analysis {
+    /// Text of file `id` of the tree without its secrets. Scanned only when the
+    /// scan while reading the package found one, or did not see these bytes.
+    pub(crate) fn clean_file_text(&self, id: usize, text: String) -> String {
+        if self.no_secrets.get(id).copied().unwrap_or(false) {
+            return text;
+        }
+        crate::secrets::clean_text(text).0
+    }
+
     pub fn rule(&self, h: &Hit) -> &Rule {
         &self.rules[h.rule]
     }
@@ -172,16 +217,9 @@ impl Analysis {
     pub fn count_severity(&self, s: Severity) -> usize {
         self.hits
             .iter()
-            .filter(|h| self.rules[h.rule].def.severity == s)
+            .filter(|h| h.severity(&self.rules) == s)
             .count()
     }
-}
-
-fn boot_marker(e: &Event) -> bool {
-    e.source.starts_with("evtx:")
-        && (e.component.contains("Kernel-General") && e.thread == "12"
-            || e.component.contains("EventLog") && (e.thread == "6005" || e.thread == "6008")
-            || e.component.contains("Kernel-Power") && e.thread == "41")
 }
 
 fn phase(label: &str, t: &mut Instant) {
@@ -245,6 +283,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut literals: Vec<(String, String)> = Vec::new();
     let mut dsreg_state: Option<dsreg::DsregState> = None;
     let mut facts = crate::coords::Facts::default();
+    let mut secrets = crate::secrets::Hits::new();
+    // the bytes of the text files without a secret; the tree shares them
+    let mut clean = std::collections::HashSet::new();
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
     let mut etl_agg = EtlAggregate::default();
@@ -283,7 +324,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     };
     crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
     let parsed = parse_all(&bundle.files, &ctx, &opts.progress);
-    for (f, p) in bundle.files.iter().zip(parsed) {
+    for (f, mut p) in bundle.files.iter().zip(parsed) {
+        if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
+            clean.insert(std::sync::Arc::as_ptr(&f.data));
+        }
+        crate::secrets::add_hits(&mut secrets, std::mem::take(&mut p.secrets));
         if f.kind == FileKind::Etl {
             etl_count += 1;
             if let Some(st) = &p.etl {
@@ -349,6 +394,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         all.extend(p.events);
     }
 
+    // what a collector left out while building the package
+    for f in &bundle.files {
+        if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
+            let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
+            gaps.extend(crate::collector::gaps(&text));
+        }
+    }
+
     phase("parse", &mut t);
     crate::progress::report(&opts.progress, "time", 0, 1);
     if etl_count > 0 && !etl_note.is_empty() {
@@ -376,8 +429,22 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
 
     // time
+    let unclear_dates = parse::msidate::resolve(&mut all, &bundle.mtimes);
+    if !unclear_dates.is_empty() {
+        gaps.push(Gap {
+            what: format!("Day and month of {} MSI log(s): {}", unclear_dates.len(), unclear_dates.join(", ")),
+            why: "the start date can be read as month/day or day/month and nothing else in the package decides it; read as month/day".into(),
+            impact: "these entries may be in the wrong place in the timeline".into(),
+        });
+    }
     let tz = timeline::resolve_utc(&mut all, opts.tz);
-    if tz.unknown_events > 0 {
+    if tz.local_only {
+        gaps.push(Gap {
+            what: "Time zone of the logs".into(),
+            why: "no source of the package states a time zone; all times are the local time of the device".into(),
+            impact: "none within this package; to compare with other sources in UTC set --tz +01:00 or similar".into(),
+        });
+    } else if tz.unknown_events > 0 {
         gaps.push(Gap {
             what: "Time zone of the text logs".into(),
             why: format!("{} entries without time zone and without a reference point in the package; treated as UTC", tz.unknown_events),
@@ -451,14 +518,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             literals.push((k, v));
         }
     }
-    let coords = facts.resolve();
-
-    // Patch My PC: computer/user accounts in the detection and runner logs
-    for (k, v) in crate::pmpc::sensitive(&events) {
-        if !literals.iter().any(|(a, b)| *a == k && *b == v) {
-            literals.push((k, v));
+    let mut coords = facts.resolve();
+    if tz.local_only {
+        for c in coords.iter_mut() {
+            c.label = c.label.replace("(UTC)", "(local time)");
         }
     }
+
+    // Patch My PC: computer/user accounts in the detection and runner logs
+    let known: std::collections::HashSet<(String, String)> = literals.iter().cloned().collect();
+    let more = crate::pmpc::sensitive(&events);
+    literals.extend(more.into_iter().filter(|x| !known.contains(x)));
     // masking corpus
     let corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
     let mut paths: Vec<String> = sources.iter().map(|s| s.file.clone()).collect();
@@ -468,7 +538,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // local input paths last: their folders (operator's profile, temp dir)
     // must not shift the placeholder numbers of the package
     paths.extend(input_names.iter().cloned());
-    let masker = Masker::build_with_paths(corpus, paths.iter().map(|s| s.as_str()), &literals);
+    let masker = Masker::build_clean(corpus, paths.iter().map(|s| s.as_str()), &literals);
     phase("mask", &mut t);
 
     // flows
@@ -487,12 +557,24 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         dsreg_state.as_ref(),
         &mut hits,
     );
+    let pmpc = crate::pmpc::build(&events, &unclear_dates);
+    pmpc_failures(&rules, &events, &pmpc, &mut hits);
     phase("detectors", &mut t);
+    let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
+    remediation_hits(&rules, &events, &remediations, &mut hits);
     link_windows(&rules, &events, &mut hits);
+    assess::assess(
+        &rules,
+        &events,
+        &fr.flows,
+        package_period(&events).1,
+        &mut hits,
+    );
     hits.sort_by_key(|h| {
         let d = &rules[h.rule].def;
         (
-            d.severity,
+            h.severity(&rules),
+            h.standing.order(),
             std::cmp::Reverse(d.rank),
             std::cmp::Reverse(h.count),
         )
@@ -500,7 +582,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
-        .filter(|h| rules[h.rule].def.severity == Severity::Noise)
+        .filter(|h| h.severity(&rules) == Severity::Noise)
         .flat_map(|h| h.events.iter().copied())
         .collect();
     let clusters = error_clusters(&events, &rules, &noise_hit);
@@ -556,11 +638,23 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         if let Some(n) = names_by_code.get(&crate::state::guid_key(&a.id)) {
             a.name = n.clone();
         }
+        let id = crate::state::guid_key(&a.id);
+        if a.name.is_empty() {
+            a.name = fr.names.get(&id).cloned().unwrap_or_default();
+        }
+        if let Some(f) = fr.flows.iter().find(|f| f.id == id) {
+            let last = f.steps.last().and_then(|s| s.time.as_deref());
+            a.log_state = format!("{} ({})", f.outcome, last.unwrap_or("no time"));
+        }
     }
-    let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
-    let pmpc = crate::pmpc::build(&events);
     crate::progress::report(&opts.progress, "done", 1, 1);
+    let no_secrets = |t: &input::TreeEntry| match &t.content {
+        input::Content::Mem(d) => clean.contains(&std::sync::Arc::as_ptr(d)),
+        // read again later: it may be another text then
+        _ => false,
+    };
     let mut analysis = Analysis {
+        no_secrets: tree.iter().map(no_secrets).collect(),
         inputs: opts
             .inputs
             .iter()
@@ -580,6 +674,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         installed,
         inventory,
         masker,
+        secrets,
         tz,
         jumps,
         dropped_dupes,
@@ -879,17 +974,17 @@ fn apply_rules(rules: &[Rule], events: &[Event], subject: &[Option<String>]) -> 
                     .flatten()
                     .or_else(|| registry_subject(e))
             });
-            let h = map.entry((ri, subj.clone())).or_insert_with(|| Hit {
-                rule: ri,
-                subject: subj,
-                events: Vec::new(),
-                count: 0,
-            });
+            let h = map
+                .entry((ri, subj.clone()))
+                .or_insert_with(|| Hit::new(ri, subj, Vec::new(), 0));
             h.count += 1;
             h.events.push(e.idx);
         }
     }
-    map.into_values().collect()
+    let mut hits: Vec<Hit> = map.into_values().collect();
+    // the order of the log, not of the map
+    hits.sort_by_key(|h| (h.events.first().copied(), h.rule));
+    hits
 }
 
 fn registry_subject(e: &Event) -> Option<String> {
@@ -899,10 +994,90 @@ fn registry_subject(e: &Event) -> Option<String> {
     e.message.split_whitespace().nth(2).map(|s| s.to_string())
 }
 
+/// Findings of the remediations and of the script error streams.
+fn remediation_hits(
+    rules: &[Rule],
+    events: &[Event],
+    list: &[crate::remediations::Remediation],
+    hits: &mut Vec<Hit>,
+) {
+    for (det, subject, ev) in crate::remediations::detector_hits(events, list) {
+        let Some(rule) = rule_index(rules, det) else {
+            continue;
+        };
+        let last = list
+            .iter()
+            .find(|r| subject.as_deref() == Some(r.id.as_str()));
+        let n = ev.len();
+        let mut h = Hit::new(rule, subject, ev, n);
+        if let ("remediation_failed" | "remediation_script_error", Some(r)) = (det, last) {
+            if !r.reason.is_empty() {
+                h.note = format!("Last run: {}", r.reason);
+                if !h.note.ends_with(['.', '!', '?']) {
+                    h.note.push('.');
+                }
+            }
+        }
+        // earlier failures are over only if the last run was good, not if it
+        // failed in another way
+        if let ("remediation_failed_before", Some(r)) = (det, last) {
+            if matches!(r.state.as_str(), "compliant" | "remediated") {
+                h.standing = crate::assess::Standing::Resolved;
+                h.proof = r
+                    .run_list
+                    .iter()
+                    .rev()
+                    .find(|x| x.state == r.state)
+                    .and_then(|x| x.evidence);
+                h.last_success = h.proof;
+            }
+        }
+        hits.push(h);
+    }
+}
+
 fn rule_index(rules: &[Rule], detector: &str) -> Option<usize> {
     rules
         .iter()
         .position(|r| r.def.detector.as_deref() == Some(detector))
+}
+
+/// Failed Patch My PC installations: a warning, or context when a later
+/// installation succeeded or the app was found again.
+fn pmpc_failures(rules: &[Rule], events: &[Event], p: &crate::pmpc::Pmpc, hits: &mut Vec<Hit>) {
+    let time = |i: usize| {
+        let t = events.get(i).and_then(|e| e.local);
+        t.map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|| "?".into())
+    };
+    for r in p.runs.iter().filter(|r| r.failed) {
+        let detector = if r.resolved {
+            "pmpc_install_failed_resolved"
+        } else {
+            "pmpc_install_failed"
+        };
+        let Some(rule) = rule_index(rules, detector) else {
+            continue;
+        };
+        let code = r.install_exit.or(r.runner_exit).unwrap_or_default();
+        let mut subject = format!("{}: exit {code} on {}", r.label(), time(r.end_event));
+        if r.gone_after {
+            subject.push_str("; previous version no longer detected afterwards");
+            if let Some(b) = r.back_event {
+                subject.push_str(&format!(" (until {})", time(b)));
+            }
+        }
+        let mut ev = vec![r.event, r.end_event];
+        ev.extend(r.back_event);
+        ev.dedup();
+        let mut h = Hit::new(rule, Some(subject), ev, 1);
+        if r.resolved {
+            h.standing = crate::assess::Standing::Resolved;
+            h.proof = r.back_event;
+            h.last_success = r.back_event;
+        }
+        hits.push(h);
+    }
 }
 
 fn detectors(
@@ -934,21 +1109,23 @@ fn detectors(
                 h.count += 1;
                 h.events.extend(ev);
             } else {
-                hits.push(Hit {
-                    rule: ri,
-                    subject,
-                    count: 1,
-                    events: ev,
-                });
+                hits.push(Hit::new(ri, subject, ev, 1));
             }
         }
     };
     for f in &fr.flows {
         let mut last_success: Option<usize> = None;
+        // after an uninstall "not detected" is the wanted result
+        let mut uninstall = false;
         let mut open_install: Option<(usize, DateTime<Utc>)> = None;
         for s in &f.steps {
             match s.kind.as_str() {
-                "execute-start" | "download-start" => last_success = None,
+                "execute-start" | "download-start" => {
+                    last_success = None;
+                    if s.kind == "execute-start" {
+                        uninstall = s.status.eq_ignore_ascii_case("uninstall");
+                    }
+                }
                 "installer-start" => {
                     if let Some(t) = s.utc {
                         open_install = Some((s.event, t));
@@ -984,7 +1161,7 @@ fn detectors(
                 }
                 "detection" => {
                     if let Some(ok) = last_success.take() {
-                        if s.status == "NotDetected" {
+                        if s.status == "NotDetected" && !uninstall {
                             add(
                                 "detection_after_success",
                                 Some(f.id.clone()),
@@ -1008,13 +1185,29 @@ fn detectors(
         .iter()
         .map(|e| ((e.file.as_str(), e.line), e.idx))
         .collect();
+    // A clock that was set leaves Kernel-General 1 in the System log; a jump
+    // that log rules out is only an order problem of the file.
+    let sys = Boots::of(events);
+    let changes: Vec<DateTime<Utc>> = events
+        .iter()
+        .filter(|e| {
+            e.source.starts_with("evtx:system")
+                && e.component.contains("Kernel-General")
+                && e.thread == "1"
+        })
+        .filter_map(|e| e.utc)
+        .collect();
+    let day = chrono::Duration::days(1);
+    let ruled_out =
+        |t: DateTime<Utc>| sys.covers(t) && !changes.iter().any(|c| (*c - t).abs() <= day);
+    let mut disorder: Vec<usize> = Vec::new();
     for j in jumps {
-        let ev: Vec<usize> = by_pos
-            .get(&(j.file.as_str(), j.line))
-            .copied()
-            .into_iter()
-            .collect();
-        add("time_jump", None, ev);
+        let ev = by_pos.get(&(j.file.as_str(), j.line)).copied();
+        if ruled_out(j.from.and_utc()) && ruled_out(j.to.and_utc()) {
+            disorder.extend(ev);
+        } else {
+            add("time_jump", None, ev.into_iter().collect());
+        }
     }
     if let Some(d) = ds {
         let no = |k: &str| d.get(k).is_some_and(|v| v.eq_ignore_ascii_case("NO"));
@@ -1028,6 +1221,79 @@ fn detectors(
             add("dsreg_no_mdm", None, vec![]);
         }
     }
+    let mut soften = |det: &str, note: String, unsure: String| {
+        let Some(ri) = rule_index(rules, det) else {
+            return;
+        };
+        for h in hits.iter_mut().filter(|h| h.rule == ri) {
+            h.rated = Some(Severity::Context);
+            h.note = note.clone();
+            h.unsure = unsure.clone();
+        }
+    };
+    if let Some(d) = ds {
+        // The user part describes the account that ran the command.
+        let account = d.get("Executing Account Name").unwrap_or("");
+        let first = account.split(',').next().unwrap_or("").trim();
+        let (owner, _) = first.split_once('\\').unwrap_or(("", first));
+        let machine = first.ends_with('$') || first.to_ascii_uppercase().ends_with("\\SYSTEM");
+        let local = !owner.is_empty()
+            && d.get("Device Name")
+                .is_some_and(|n| n.eq_ignore_ascii_case(owner));
+        if machine || local {
+            soften(
+                "dsreg_no_prt",
+                format!(
+                    "dsregcmd ran as {}, which never has a PRT. This says nothing about the signed-in user.",
+                    if machine { "the computer account" } else { "a local account of the device" }
+                ),
+                "Only an output made as the signed-in Entra user can show the PRT.".into(),
+            );
+        }
+        let managed = events.iter().any(|e| {
+            e.source.contains("devicemanagement-enterprise")
+                && e.thread == "209"
+                && e.message.contains("HRESULT=0x0")
+        });
+        if managed || !fr.flows.is_empty() {
+            soften(
+                "dsreg_no_mdm",
+                format!(
+                    "The device is managed all the same: {}. The empty MdmUrl only concerns the automatic enrollment of this account.",
+                    if managed { "its MDM sync ends without error" } else { "it receives apps from Intune" }
+                ),
+                String::new(),
+            );
+        }
+    }
+    if let (false, Some(ri)) = (disorder.is_empty(), rule_index(rules, "time_jump")) {
+        let n = disorder.len();
+        let mut h = Hit::new(ri, None, disorder, n);
+        h.rated = Some(Severity::Context);
+        h.note = "The System event log records no change of the clock around it: the clock did not jump, the entries of this file are out of order (several writers, or parts put together).".into();
+        hits.push(h);
+    }
+}
+
+/// Rules, detectors and assessment over prepared events (tests).
+#[cfg(test)]
+pub(crate) fn judged(
+    mut events: Vec<Event>,
+    ds: Option<&dsreg::DsregState>,
+) -> (Vec<Rule>, Vec<Event>, Vec<Hit>) {
+    timeline::resolve_utc(&mut events, Some(0));
+    events.sort_by_key(|e| e.utc);
+    for (i, e) in events.iter_mut().enumerate() {
+        e.idx = i;
+    }
+    let rules = crate::rules::load(None).unwrap();
+    let fr = flows::build(&events);
+    let mut hits = apply_rules(&rules, &events, &fr.subject);
+    detectors(&rules, &events, &fr, &[], ds, &mut hits);
+    link_windows(&rules, &events, &mut hits);
+    let end = package_period(&events).1;
+    assess::assess(&rules, &events, &fr.flows, end, &mut hits);
+    (rules, events, hits)
 }
 
 /// Hotpatch loader failure with STATUS_ALLOTTED_SPACE_EXCEEDED (known issue of
@@ -1048,11 +1314,27 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
             .filter_map(|&i| events.get(i).and_then(|e| e.utc))
             .collect();
         let mut extra: Vec<usize> = Vec::new();
+        let close = |a: &DateTime<Utc>, t: DateTime<Utc>| {
+            t >= *a - Duration::minutes(c.before) && t <= *a + Duration::minutes(c.after)
+        };
+        if !c.found.is_empty() || !c.none.is_empty() {
+            let seen: Vec<DateTime<Utc>> = events
+                .iter()
+                .filter(|e| re.is_match(&e.message))
+                .filter_map(|e| e.utc)
+                .collect();
+            let n = anchors
+                .iter()
+                .filter(|a| seen.iter().any(|t| close(a, *t)))
+                .count();
+            let text = if n > 0 { &c.found } else { &c.none };
+            h.note = text
+                .replace("{n}", &n.to_string())
+                .replace("{m}", &anchors.len().to_string());
+        }
         for e in events.iter().filter(|e| re.is_match(&e.message)) {
             let Some(t) = e.utc else { continue };
-            let near = anchors.iter().any(|a| {
-                t >= *a - Duration::minutes(c.before) && t <= *a + Duration::minutes(c.after)
-            });
+            let near = anchors.iter().any(|a| close(a, t));
             if near && !h.events.contains(&e.idx) {
                 extra.push(e.idx);
                 if extra.len() >= 30 {
@@ -1118,6 +1400,34 @@ fn norm_re() -> &'static [(Regex, &'static str)] {
     })
 }
 
+/// A repeated error line as shown in a masked report: `line` is the masked
+/// line. Numbers are replaced as in `error_clusters`; the placeholders of the
+/// masker keep theirs (`<user-2>` is not `<user-1>`).
+pub fn masked_cluster_pattern(line: &str) -> String {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| {
+        Regex::new(
+            r"<[a-z]{2,12}-(?:\d{1,6}|x[0-9a-f]{4})>|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+|\d+",
+        )
+        .unwrap()
+    });
+    let p: String = line.chars().take(240).collect();
+    re.replace_all(&p, |c: &regex::Captures| {
+        let m = &c[0];
+        if m.starts_with('<') {
+            m.to_string()
+        } else if m.starts_with("0x") {
+            // as `error_clusters` writes it (its last step also takes the 0)
+            "#x#".to_string()
+        } else if m.contains('-') {
+            "<guid>".to_string()
+        } else {
+            "#".to_string()
+        }
+    })
+    .into_owned()
+}
+
 /// Repeated error lines (level Error), normalized; noise-rule hits excluded.
 fn error_clusters(
     events: &[Event],
@@ -1154,7 +1464,8 @@ fn error_clusters(
         }
     }
     let mut v: Vec<Cluster> = map.into_values().collect();
-    v.sort_by_key(|c| std::cmp::Reverse(c.count));
+    // the same count: in the order of the log, not in that of the map
+    v.sort_by_key(|c| (std::cmp::Reverse(c.count), c.first));
     v.truncate(25);
     v
 }
@@ -1167,6 +1478,25 @@ mod tests {
     use crate::parse::cmtrace;
 
     const APP: &str = "33333333-aaaa-4bbb-8ccc-000000000003";
+
+    /// Of more groups than are kept, those with the same count stay in the
+    /// order of the log: the same package gives the same report.
+    #[test]
+    fn repeated_errors_keep_their_order() {
+        let letter = |i: usize| (b'a' + (i % 26) as u8) as char;
+        let events: Vec<Event> = (0..60)
+            .map(|i| {
+                let text = format!("failed in zz{}{}", letter(i / 26), letter(i));
+                let mut e = Event::new("x", "x.log", i + 1, text);
+                e.level = Level::Error;
+                e.idx = i;
+                e
+            })
+            .collect();
+        let kept = error_clusters(&events, &[], &Default::default());
+        let first: Vec<usize> = kept.iter().map(|c| c.first).collect();
+        assert_eq!(first, (0..25).collect::<Vec<_>>());
+    }
 
     fn rec(msg: &str, time: &str, comp: &str) -> String {
         format!("<![LOG[{msg}]LOG]!><time=\"{time}.0000000\" date=\"3-10-2026\" component=\"{comp}\" context=\"\" type=\"1\" thread=\"7\" file=\"\">\n")
@@ -1309,6 +1639,44 @@ mod tests {
         // subject from the rule's own capture, correlated MSI failure attached
         assert_eq!(hits[0].subject.as_deref(), Some("MsiExec.exe"));
         assert_eq!(hits[0].events, vec![0, 1]);
+    }
+
+    /// The System log covers the jump and has no change of the clock.
+    #[test]
+    fn a_jump_the_system_log_rules_out_is_context() {
+        let at = |d: u32, h: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 3, d)
+                .and_then(|x| x.and_hms_opt(h, 0, 0))
+                .unwrap()
+        };
+        let sys = |d: u32, id: &str| {
+            let mut e = Event::new("evtx:system", "System.evtx", 0, "x".into());
+            e.component = "Microsoft-Windows-Kernel-General".into();
+            e.thread = id.into();
+            e.local = Some(at(d, 0));
+            e.utc = e.local.map(|t| t.and_utc());
+            e
+        };
+        let jump = [TimeJump {
+            file: "x.log".into(),
+            line: 5,
+            from: at(10, 12),
+            to: at(10, 8),
+        }];
+        let rate = |id: &str| {
+            let entry = Event::new("x", "x.log", 5, "later".into());
+            let mut ev = vec![sys(1, "13"), sys(10, id), entry, sys(20, "13")];
+            for (i, e) in ev.iter_mut().enumerate() {
+                e.idx = i;
+            }
+            let rules = rules::load(None).unwrap();
+            let mut hits = Vec::new();
+            detectors(&rules, &ev, &flows::build(&ev), &jump, None, &mut hits);
+            assert_eq!(hits.len(), 1);
+            hits[0].severity(&rules)
+        };
+        assert_eq!(rate("13"), Severity::Context);
+        assert_eq!(rate("1"), Severity::Warning, "the clock was set");
     }
 
     #[test]

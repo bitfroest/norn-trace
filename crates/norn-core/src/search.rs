@@ -11,6 +11,7 @@ use crate::analyze::Analysis;
 use crate::explore;
 use regex::bytes::Regex;
 use serde::Serialize;
+use std::ops::Range;
 
 /// Most hits kept per file (the count goes on).
 pub const MAX_PER_FILE: usize = 50;
@@ -69,26 +70,16 @@ pub struct Results {
 /// Decoded rows of the evtx/ETL files, built once per package.
 #[derive(Default)]
 pub struct Index {
-    rows: Vec<Option<Vec<(usize, String)>>>,
+    rows: Vec<Option<Vec<explore::DecodedRow>>>,
 }
 
 impl Index {
-    /// Decode every evtx and ETL file of the package (unmasked rows).
+    /// Decode every evtx and ETL file of the package (names not masked yet).
     pub fn build(a: &Analysis) -> Index {
-        let rows = a
-            .tree
-            .iter()
-            .enumerate()
-            .map(|(id, t)| {
-                if t.kind != "evtx" && t.kind != "etl" {
-                    return None;
-                }
-                explore::open(a, id, false)
-                    .ok()
-                    .map(|v| v.rows.into_iter().map(|r| (r.line, r.text)).collect())
-            })
-            .collect();
-        Index { rows }
+        let rows = (0..a.tree.len()).map(|id| explore::decoded_rows(a, id));
+        Index {
+            rows: rows.collect(),
+        }
     }
 }
 
@@ -157,15 +148,21 @@ pub fn needles(q: &str) -> Vec<Needle> {
     }]
 }
 
-fn ctx_str(s: &str, at: usize, len: usize) -> String {
-    let mut a = at.saturating_sub(CTX);
+/// At least `max` bytes on each side of a hit.
+fn around(s: &str, at: usize, len: usize, max: usize) -> Range<usize> {
+    let mut a = at.saturating_sub(max);
     while !s.is_char_boundary(a) {
         a -= 1;
     }
-    let mut b = (at + len + CTX).min(s.len());
+    let mut b = (at + len + max).min(s.len());
     while !s.is_char_boundary(b) {
         b += 1;
     }
+    a..b
+}
+
+fn ctx_str(s: &str, at: usize, len: usize) -> String {
+    let Range { start: a, end: b } = around(s, at, len, CTX);
     let mut o = String::new();
     if a > 0 {
         o.push('…');
@@ -232,8 +229,70 @@ fn printable(b: u8) -> bool {
     (0x20..0x7f).contains(&b)
 }
 
-/// Printable text around a raw hit.
-fn raw_context(d: &[u8], at: usize, len: usize, utf16: bool) -> String {
+/// Characters on each side of a raw hit that are searched for secrets.
+const CLEAN_CTX: usize = 4096;
+
+/// Text around a raw hit without secrets; `None` when the hit is inside one.
+/// Read from a wider part than shown: cut at the edge, the rest of a secret
+/// has no name in front of it any more. When the wider part was cut as well, in
+/// a run of characters that reaches into the shown part, the run may be the
+/// rest of a secret: the hit alone is shown then.
+fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String> {
+    let (wide, pos, cut) = raw_context(d, at, len, utf16, CLEAN_CTX);
+    let hit = raw_context(d, at, len, utf16, 0).0;
+    if is_key_line(&wide) {
+        return Some(hit);
+    }
+    let (clean, hits) = crate::secrets::mask_text(&wide);
+    let show = |text: &str, pos: usize| {
+        let shown = around(text, pos, hit.len(), CTX);
+        let blank = |c: char| c.is_whitespace();
+        let head = text.find(blank).unwrap_or(text.len());
+        let tail = text.trim_end_matches(|c| !blank(c)).len();
+        if (cut.0 && head > shown.start) || (cut.1 && tail < shown.end) {
+            return hit.clone();
+        }
+        ctx_str(text, pos, hit.len())
+    };
+    if hits.is_empty() {
+        return Some(show(&wide, pos));
+    }
+    // the same hit in the clean text: as many before it, or as many behind it
+    let before = wide[..pos].matches(&hit).count();
+    let behind = wide[pos + hit.len()..].matches(&hit).count();
+    let all: Vec<usize> = clean.match_indices(&hit).map(|(i, _)| i).collect();
+    let pos = if all.len() == before + 1 + behind {
+        all[before]
+    } else {
+        // some are gone: this one stays only when its surroundings do, a few
+        // characters that tell it from another one
+        let near = around(&wide, pos, hit.len(), 8);
+        clean
+            .find(&wide[near.clone()])
+            .map(|i| i + pos - near.start)?
+    };
+    Some(show(&clean, pos))
+}
+
+/// A line of nothing but base64, 32 characters or more: it may be one of a
+/// private key. The line break before it ends the searched part, so there is no
+/// name and no BEGIN to tell it by.
+fn is_key_line(line: &str) -> bool {
+    let line = line.trim();
+    let body = line.trim_end_matches('=');
+    let digit = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+    line.len() >= 32 && line.len() - body.len() <= 2 && body.bytes().all(digit)
+}
+
+/// Printable text around a raw hit, at most `max` characters on each side,
+/// where the hit starts in it, and whether the text goes on before and behind.
+fn raw_context(
+    d: &[u8],
+    at: usize,
+    len: usize,
+    utf16: bool,
+    max: usize,
+) -> (String, usize, (bool, bool)) {
     if utf16 {
         let unit = |i: usize| -> Option<u16> {
             let b = d.get(i..i + 2)?;
@@ -243,31 +302,40 @@ fn raw_context(d: &[u8], at: usize, len: usize, utf16: bool) -> String {
         };
         let mut a = at;
         let mut n = 0;
-        while a >= 2 && n < CTX && unit(a - 2).is_some() {
+        while a >= 2 && n < max && unit(a - 2).is_some() {
             a -= 2;
             n += 1;
         }
         let mut b = at + len;
         let mut n = 0;
-        while n < CTX && unit(b).is_some() {
+        while n < max && unit(b).is_some() {
             b += 2;
             n += 1;
         }
+        let cut = (a >= 2 && unit(a - 2).is_some(), unit(b).is_some());
         let units: Vec<u16> = d[a..b.min(d.len())]
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        String::from_utf16_lossy(&units)
+        let text = String::from_utf16_lossy(&units);
+        // every unit before the hit is one character
+        let pos = text.char_indices().nth((at - a) / 2);
+        let pos = pos.map_or(0, |(i, _)| i);
+        (text, pos, cut)
     } else {
         let mut a = at;
-        while a > 0 && at - a < CTX && printable(d[a - 1]) {
+        while a > 0 && at - a < max && printable(d[a - 1]) {
             a -= 1;
         }
         let mut b = at + len;
-        while b < d.len() && b - at - len < CTX && printable(d[b]) {
+        while b < d.len() && b - at - len < max && printable(d[b]) {
             b += 1;
         }
-        String::from_utf8_lossy(&d[a..b]).to_string()
+        let cut = (
+            a > 0 && printable(d[a - 1]),
+            d.get(b).is_some_and(|b| printable(*b)),
+        );
+        (String::from_utf8_lossy(&d[a..b]).to_string(), at - a, cut)
     }
 }
 
@@ -317,7 +385,11 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
         }
         res.searched += 1;
         if let Some(rows) = decoded {
-            for (line, text) in rows {
+            for (line, clean, original) in rows {
+                let text = match original {
+                    Some(o) if !masked => o,
+                    _ => clean,
+                };
                 if let Some((p, l, form)) = find_line(text, &ns) {
                     push(
                         &mut res,
@@ -348,7 +420,13 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
         };
         let text_mode = decoded.is_none() && !explore::looks_binary(&data);
         if text_mode {
-            let text = crate::text::decode(&data);
+            let mut text = crate::text::decode(&data);
+            // With Mask on the text without its secrets is searched: a secret
+            // is no hit, and no part of one stands next to a hit. Only files
+            // with a hit at all are worth the scan.
+            if masked && text.lines().any(|l| find_line(l, &ns).is_some()) {
+                text = a.clean_file_text(id, text);
+            }
             for (i, line) in text.lines().enumerate() {
                 if let Some((p, l, form)) = find_line(line, &ns) {
                     push(
@@ -375,7 +453,22 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
                         continue;
                     }
                     seen.push((m.start(), m.end()));
-                    let ctx = raw_context(&data, m.start(), m.end() - m.start(), p.utf16);
+                    let (start, len) = (m.start(), m.end() - m.start());
+                    let ctx = if !masked {
+                        raw_context(&data, start, len, p.utf16, CTX).0
+                    } else if count >= MAX_PER_FILE || res.hits.len() >= MAX_HITS {
+                        String::new() // only counted
+                    } else if decoded.is_some() {
+                        // the decoded record holds the text only inside a
+                        // secret, or cut: the raw bytes next to it have no
+                        // name to tell a secret by
+                        raw_context(&data, start, len, p.utf16, 0).0
+                    } else {
+                        match clean_context(&data, start, len, p.utf16) {
+                            Some(c) => c,
+                            None => continue, // inside a secret
+                        }
+                    };
                     push(
                         &mut res,
                         &mut count,
@@ -453,7 +546,7 @@ mod tests {
                 found.push((
                     p.form,
                     p.utf16,
-                    raw_context(&d, m.start(), m.end() - m.start(), p.utf16),
+                    raw_context(&d, m.start(), m.end() - m.start(), p.utf16, CTX).0,
                 ));
             }
         }
@@ -476,5 +569,105 @@ mod tests {
         assert_eq!((p, l, f), (200, 6, "as typed"));
         let c = ctx_str(&line, p, l);
         assert!(c.starts_with('…') && c.ends_with('…') && c.contains("NeEdLe"));
+    }
+
+    /// Raw strings of a binary file: what stands next to a hit loses its
+    /// secrets, also when their name is further away than the shown part.
+    #[test]
+    fn raw_context_without_secrets() {
+        let v = "Zk7vQ2pLm".repeat(20);
+        let text = format!("run tool {}={v} tool end tool", "password");
+        let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for (d, utf16) in [(text.as_bytes(), false), (&wide[..], true)] {
+            let unit = if utf16 { 2 } else { 1 };
+            let at = |i: usize| clean_context(d, i * unit, 4 * unit, utf16);
+            let hits: Vec<usize> = text.match_indices("tool").map(|(i, _)| i).collect();
+            assert_eq!(hits.len(), 3);
+            for i in hits {
+                let c = at(i).unwrap();
+                assert!(c.contains("tool") && !c.contains("Zk7"), "{c}");
+            }
+            // the value itself is no hit
+            assert_eq!(at(text.find("Zk7").unwrap()), None);
+        }
+    }
+
+    /// A value that began before the searched part has no name in it: the hit
+    /// next to its end, or in it, shows the search term alone (#13).
+    #[test]
+    fn raw_context_at_the_end_of_a_very_long_value() {
+        let v = "Zk7vQ2pLm".repeat(560);
+        let fill = "word ".repeat(1_000);
+        let name = "password";
+        let show = |text: &str, term: &str, utf16: bool| {
+            let unit = if utf16 { 2 } else { 1 };
+            let d: Vec<u8> = match utf16 {
+                true => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                false => text.bytes().collect(),
+            };
+            let at = text.find(term).unwrap();
+            clean_context(&d, at * unit, term.len() * unit, utf16)
+        };
+        for utf16 in [false, true] {
+            for text in [
+                format!("{name}={v} tool"),
+                format!("{name}={v} a b c tool end"),
+                format!("{fill}{name}={v} tool {fill}"),
+                // the beginning of one that goes on behind the searched part
+                format!("tool eyJ{v}.eyJ{v}.{v}"),
+                // the hit inside of it
+                format!("{name}={v}tool{v}"),
+            ] {
+                let c = show(&text, "tool", utf16);
+                assert_eq!(c.as_deref(), Some("tool"), "{:.20}", text);
+            }
+            // far enough away, or ordinary text up to the edge: as before
+            let far = "word ".repeat(30);
+            for text in [
+                format!("{name}={v} {far}tool end"),
+                format!("{fill}tool {fill}"),
+                format!("\u{1}{}tool end", "x".repeat(300)),
+            ] {
+                let c = show(&text, "tool", utf16).unwrap();
+                assert!(c.len() > 80 && !c.contains("Zk7"), "{c}");
+            }
+        }
+    }
+
+    /// The line breaks of a key end the searched part, so no BEGIN tells it: a
+    /// hit in a line of nothing but base64 shows the search term alone.
+    #[test]
+    fn raw_context_in_a_line_of_a_key() {
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFtoolSCBKcwggSjAgEAAoIBAQC7Zk7Lm2pQ";
+        let show = |text: &str, utf16: bool| {
+            let unit = if utf16 { 2 } else { 1 };
+            let d: Vec<u8> = match utf16 {
+                true => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                false => text.bytes().collect(),
+            };
+            let at = text.find("tool").unwrap();
+            clean_context(&d, at * unit, 4 * unit, utf16)
+        };
+        for utf16 in [false, true] {
+            for text in [
+                format!("-----BEGIN KEY-----\r\n{line}\r\n{line}\r\n"),
+                format!("\n{line}==\n"),
+                format!("\n  {line} \n"),
+                format!("\0{}\0", &line[..32]),
+                format!("\n{}\n", &line[20..52]),
+            ] {
+                assert_eq!(show(&text, utf16).as_deref(), Some("tool"), "{text}");
+            }
+            // shorter, or with something else on the line
+            for text in [
+                format!("\n{}\n", &line[20..51]),
+                format!("\nrun {line}\n"),
+                format!("\n{line}.dll\n"),
+                "\nC:\\Program Files\\Some Folder\\tool\\bin\\x64\n".to_string(),
+            ] {
+                let c = show(&text, utf16).unwrap();
+                assert_eq!(c, text.trim_matches('\n'), "{text}");
+            }
+        }
     }
 }

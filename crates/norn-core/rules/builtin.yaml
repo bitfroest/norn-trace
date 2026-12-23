@@ -7,6 +7,7 @@
   title: "Installation aborted with exit code 1603 (fatal error)"
   match:
     regex: '(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)'
+  resolved_by: { app: true }
   cause: "Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. Common causes: missing prerequisite, a running process locking files, missing permissions in SYSTEM context, a failed custom action."
   fix: "Check the installer's MSI log (msiexec /l*v) and find the first line with 'Return value 3'; the action just before it is usually the cause. Test the install command locally as SYSTEM (psexec -s)."
   refs:
@@ -24,6 +25,8 @@
   title: "Another installation was in progress (1618)"
   match:
     regex: '(?i)(lpExitCode[: ]+1618\b|error status: 1618\b|exit code \[1618\])'
+  resolved_by: { app: true }
+  confidence: confirmed
   cause: "ERROR_INSTALL_ALREADY_RUNNING: another Windows Installer installation was active (e.g. Windows Update, another app or a user setup)."
   fix: "Usually resolves itself on the next attempt (by default Intune treats 1618 as 'Retry'). If it recurs, check dependencies/ordering and look for hung msiexec processes."
   refs:
@@ -37,6 +40,8 @@
   title: "Another version of the product is already installed (1638)"
   match:
     regex: '(?i)(lpExitCode[: ]+1638\b|error status: 1638\b|exit code \[1638\])'
+  resolved_by: { app: true }
+  confidence: confirmed
   cause: "ERROR_PRODUCT_VERSION: another version of this product is already installed; a side-by-side or downgrade installation is not possible."
   fix: "Uninstall the old version first (supersedence with 'Uninstall previous version' or an uninstall step in the package) and verify that the detection rule targets the new version."
   refs:
@@ -51,8 +56,10 @@
   title: "Installation succeeded, restart required (3010)"
   match:
     regex: '(?i)(lpExitCode[: ]+3010\b|error status: 3010\b|exit code \[3010\])'
+  restart: true
+  confidence: confirmed
   cause: "ERROR_SUCCESS_REBOOT_REQUIRED: the installation succeeded but only takes effect after a restart."
-  fix: "Check the app's restart settings in Intune (Device restart behavior; return code 3010 = Soft reboot)."
+  fix: "If the restart is still pending, restart the device. Otherwise nothing to do; to change the behaviour check the app's restart settings in Intune (Device restart behavior; return code 3010 = Soft reboot)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -65,6 +72,8 @@
   title: "Installer initiated a restart (1641)"
   match:
     regex: '(?i)(lpExitCode[: ]+1641\b|error status: 1641\b|exit code \[1641\])'
+  restart: true
+  confidence: confirmed
   cause: "ERROR_SUCCESS_REBOOT_INITIATED: the installer initiated a restart."
   fix: "If unexpected: add REBOOT=ReallySuppress or /norestart to the install command and control restart behavior through Intune."
   refs:
@@ -78,6 +87,7 @@
   title: "Unmapped exit code: Intune treats the installation as failed"
   match:
     regex: '(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)'
+  resolved_by: { app: true }
   cause: "The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping)."
   fix: "Look up the exit code (norn-trace codes <code>). If it is a legitimate vendor success code, add it under Return codes in Intune; otherwise look for the cause in the installer log (MSI/PSADT)."
   refs:
@@ -91,6 +101,7 @@
   title: "PSAppDeployToolkit: error in the deploy script (60001)"
   match:
     regex: '(?i)(exit code \[60001\]|lpExitCode[: ]+60001\b|lpExitCode: 60001 of app)'
+  resolved_by: { app: true }
   cause: "PSADT exit code 60001: 'An error occurred in Invoke-AppDeployToolkit.ps1. Check your script syntax use.' The deploy script aborted with an exception."
   fix: "Open the app's PSADT log (…_PSAppDeployToolkit_Install.log in the IME log folder or C:\\Windows\\Logs\\Software) and read the last error message before the abort."
   refs:
@@ -105,6 +116,7 @@
   match:
     regex: '(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]'
     not: '(?i)exit code \[(3010|1641|60001)\]'
+  resolved_by: { app: true }
   cause: "The PSADT package exited with an error code."
   fix: "In the PSADT log, read the lines before 'exit code'; look up the code (norn-trace codes <code>)."
   refs:
@@ -118,6 +130,7 @@
   title: "MSI action failed (Return value 3)"
   match:
     regex: 'Return value 3\.?'
+  resolved_by: { app: true, same_file: '(?i)installation success or error status: (0|3010|1641)\.|MainEngineThread is returning (0|3010|1641)\b' }
   cause: "A Windows Installer action failed; the installation is rolled back. The action on the same line or the lines before it show the cause."
   fix: "In the MSI log, read the first line with 'Return value 3' and the 20 lines before it (often a custom action, a missing file or a permissions problem)."
   refs:
@@ -131,6 +144,7 @@
   title: "App not detected after installation (0x87D1041C)"
   match:
     regex: '(?i)(0x87D1041C|-2016345060)'
+  resolved_by: { app: true }
   cause: "Intune: 'The application was not detected after installation completed successfully.' The installer reported success, but the detection rule does not find the app."
   fix: "Check the detection rule against the actual result (path, version, registry key, 32/64-bit path WOW6432Node, user vs. system context)."
   refs:
@@ -158,14 +172,63 @@
   title: "File not found (0x80070002)"
   match:
     regex: '(?i)(0x80070002|-2147024894)'
-    source: '(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|msi|registry)$'
-  cause: "ERROR_FILE_NOT_FOUND: a specified file does not exist. For Win32 apps often a wrong install command, a file missing from the .intunewin package or a wrong working directory."
-  fix: "Compare the install command with the package contents; check the relative path in the IMECache."
+    not: '(?i)(Failed to load dependency|FileNotFoundException: Could not load file or assembly|ETW provider)'
+    source: '(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|registry)$'
+  resolved_by: { app: true }
+  confidence: possible
+  cause: "ERROR_FILE_NOT_FOUND: the operation named in the line looked for a file, registry value or command that does not exist. The code alone does not say that the Intune package is incomplete."
+  fix: "Read in the line which operation failed. Only when the install command itself could not be started: compare the command with the package contents and the relative path in the IMECache."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
   tests:
     match: ['Install failed with hr 0x80070002', 'ErrorCode -2147024894']
-    no_match: ['0x80070003']
+    no_match: ['0x80070003', '[TelemetryManagerFactory.Create] Unable to remove all permissions from ETW provider 00000000-0000-0000-0000-00000000cccc, hr=0x80070002 (2147942402)']
+
+- id: MSI-FILE-NOT-FOUND
+  severity: warning
+  title: "A step inside an installer did not find a file or command (0x80070002)"
+  match:
+    regex: '(?i)(0x80070002|-2147024894)'
+    not: '(?i)(Failed to load dependency|FileNotFoundException: Could not load file or assembly)'
+    source: '^msi$'
+  resolved_by: { app: true, same_file: '(?i)installation success or error status: (0|3010|1641)\.|MainEngineThread is returning (0|3010|1641)\b' }
+  confidence: possible
+  cause: "A custom action of the vendor's installer called something that does not exist on this device (often the clean-up of an older version). This says nothing about the contents of the Intune package."
+  fix: "Look at the end of the same MSI log: status 0 means the installer went on without it. If the installation failed, the custom action named in the lines before is the starting point."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
+  tests:
+    source: msi
+    match: ['WixQuietExec64:  Error 0x80070002: Command failed to execute.']
+    no_match: ['ExecNetFx:  Failed to load dependency Contoso.Core of assembly Contoso.App, Version=1.0.0.0 because of the following error : The system cannot find the file specified. (Exception from HRESULT: 0x80070002)']
+
+- id: NOISE-NGEN-DEPENDENCY
+  severity: noise
+  reason: "Nothing to do: while precompiling .NET assemblies, ngen names every optional reference it cannot load. The program is installed and compiles the part at run time."
+  title: ".NET precompilation: optional assembly not found"
+  match:
+    regex: '(?i)(Failed to load dependency \S+ of assembly|FileNotFoundException: Could not load file or assembly)'
+    source: '^msi$'
+  cause: "Output of the .NET native image generator (ngen) inside an installer."
+  fix: "No action needed."
+  refs: []
+  tests:
+    source: msi
+    match: ['ExecNetFx:  Failed to load dependency Contoso.Core of assembly Contoso.App, Version=1.0.0.0 because of the following error : The system cannot find the file specified. (Exception from HRESULT: 0x80070002)', "ExecNetFx:  2>Warning: System.IO.FileNotFoundException: Could not load file or assembly 'Contoso.Core, Version=1.0.0.0' or one of its dependencies."]
+    no_match: ['WixQuietExec64:  Error 0x80070002: Command failed to execute.']
+
+- id: NOISE-IME-ETW-PERMISSION
+  severity: noise
+  reason: "Nothing to do: at its start the IME clears the permissions of its own trace provider; on a new device there are none yet."
+  title: "IME: no permissions on its trace provider to remove"
+  match:
+    regex: 'Unable to remove all permissions from ETW provider'
+  cause: "Start of the IME telemetry."
+  fix: "No action needed."
+  refs: []
+  tests:
+    match: ['[TelemetryManagerFactory.Create] Unable to remove all permissions from ETW provider 00000000-0000-0000-0000-00000000cccc, hr=0x80070002 (2147942402)']
+    no_match: ['ETW provider registered']
 
 - id: ACCESS-DENIED
   severity: warning
@@ -174,6 +237,8 @@
     regex: '(?i)(0x80070005|-2147024891|access (is )?denied|UnauthorizedAccessException)'
     not: '(?i)pending delete until reboot'
     source: '(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|msi|registry)$'
+  resolved_by: { app: true }
+  confidence: possible
   cause: "ERROR_ACCESS_DENIED: the executing context (SYSTEM or user) has no permissions on the resource."
   fix: "Check the app's install behavior (System/User) or the script's 'Run this script using the logged on credentials' setting; review AppLocker/WDAC events in the timeline."
   refs:
@@ -187,6 +252,8 @@
   title: "Not enough disk space"
   match:
     regex: '(?i)(0x80070070|-2147024784|ERROR_DISK_FULL|not enough (disk )?space|insufficient (disk )?space)'
+  resolved_by: { app: true }
+  confidence: confirmed
   cause: "ERROR_DISK_FULL: not enough space on the disk for download, extraction or installation."
   fix: "Check free space on C: (IMECache and content staging need about twice the package size)."
   refs:
@@ -202,6 +269,7 @@
     regex: '(?i)("NewValue":"ErrorDownloadingContent"|download (failed|error)|failed to download)'
     not: '(?i)Adding new state transition'
     source: '(?i)^(appworkload|intunemanagementextension|appactionprocessor)$'
+  resolved_by: { app: true }
   cause: "The content (.intunewin) could not be downloaded; network, proxy, Delivery Optimization or CDN reachability."
   fix: "Check reachability of the Intune CDN endpoints and proxy/SSL inspection; review Delivery Optimization events and free disk space."
   refs:
@@ -217,6 +285,8 @@
     regex: '(?i)(hash (validation|verification|check) (fail|did not pass|mismatch)|hash mismatch|hash doesn.?t match|failed to verify (the )?hash)'
     # Only the IME download path; MSI patch notes and Defender MOF hashes are unrelated.
     source: '(?i)^(appworkload|intunemanagementextension|appactionprocessor)$'
+  resolved_by: { app: true }
+  confidence: confirmed
   cause: "The downloaded content does not match the expected hash: corrupted or modified download (proxy, SSL inspection, cache)."
   fix: "Exempt the Intune content endpoints from proxy/SSL inspection; clear the IME content cache and sync again."
   refs:
@@ -230,6 +300,9 @@
   title: "Network timeout during download"
   match:
     regex: '(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT|download[^\n]{0,60}(timed out|timeout reached))'
+    source: '(?i)^(appworkload|intunemanagementextension|appactionprocessor|psadt|etl:windowsupdate|etl:updatesessionorchestration)'
+  resolved_by: { app: true }
+  network: true
   cause: "The connection to the download server timed out (WinINet 12002)."
   fix: "Check network path, proxy and bandwidth; for large packages review Delivery Optimization and download time windows."
   refs:
@@ -238,19 +311,77 @@
     match: ['DO download failed with 0x80072EE2', 'Download job timed out after 600 seconds']
     no_match: ['Installer process timeout milliseconds: 3600000.']
 
+- id: NETWORK-TIMEOUT
+  severity: context
+  reason: "A service of Windows got no answer in time and tries again on its own. It matters when it goes on, or when other findings show the same connection problem."
+  title: "A service did not answer in time (0x80072EE2)"
+  match:
+    regex: '(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT)'
+    not: '(?i)Enterprise-Diagnostics-Provider/Sync'
+    source: '^(evtx:|plain|text|defender|mp)'
+  subject: '^\[EventID \d+\] ([^\s(:]+)'
+  network: true
+  confidence: possible
+  cause: "The component named in the title waited for a server and got no answer in time (12002). The line says which service it was; it is not a download of an app."
+  fix: "See whether the times fall together with other network errors (no connection, VPN, sleep). If it recurs with a connection, check the path to the service named in the evidence."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
+  tests:
+    source: 'evtx:application'
+    match: ['[EventID 86] Contoso-Cert-Client (Application): MessageText=GetCACaps; ErrorCode=The operation timed out 0x80072ee2 (WinHttp: 12002 ERROR_WINHTTP_TIMEOUT)']
+    no_match: ['[EventID 201] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT=0x80072ee2']
+
+- id: MDM-SYNC-NETWORK
+  severity: warning
+  title: "MDM sync: no connection to the Intune service"
+  match:
+    source: '^evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider'
+    regex: '(?i)Enterprise-Diagnostics-Provider/Sync[^\n]*HRESULT=0x80072[0-9a-f]{3}'
+  resolved_by: { regex: '(?i)\[EventID 209\][^\n]*Enterprise-Diagnostics-Provider/Sync[^\n]*HRESULT=0x0\b' }
+  network: true
+  confidence: probable
+  cause: "The device did not reach the MDM service: no network, sleep, VPN or proxy at that time. During this time it got no policies and apps."
+  fix: "If a later sync succeeded: nothing to do. Otherwise check the connection to the Intune endpoints and the proxy for the system account."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
+  tests:
+    source: 'evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider-sync'
+    match: ['[EventID 201] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT=0x80072ee2']
+    no_match: ['[EventID 209] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT=0x0']
+
 - id: INSTALL-TIMEOUT
   severity: blocker
   title: "Installer exceeded the time limit"
   match:
-    regex: '(?i)(install(er|ation)?[^\n]{0,60}(timed out|time-?out (reached|expired|occurred))|process (has )?timed out)'
-    not: '(?i)(timeout milliseconds|PolicyProvidersInstallation_TimedOut|waiting for all policy providers)'
+    # The installer itself must be what timed out: a phase tag like "[Install] ::"
+    # in front of a step of the script does not make it one.
+    regex: '(?i)(\binstall(er|ation)?\b[^\n\]\[:]{0,60}\b(timed out|time-?out (reached|expired|occurred))|\binstaller process (has )?timed out|^\[Win32App\][^\n]{0,60}process (has )?timed out)'
+    not: '(?i)(timeout milliseconds|PolicyProvidersInstallation_TimedOut|waiting for all policy providers|falling back|fallback|retrying)'
+  resolved_by: { app: true }
   cause: "The installer ran longer than the allowed installation time (default 60 minutes) and was terminated."
   fix: "Check whether the installer is waiting for input (missing silent parameters, dialog in SYSTEM context); adjust the app's 'Installation time required (mins)'."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
   tests:
     match: ['[Win32App] Installation timed out, killing the process', 'The installer process has timed out']
-    no_match: ['[Win32App] Installer process timeout milliseconds: 3600000.', '[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut; Value={"message":"BootstrapStatus: Timed out waiting for all policy providers to provide a list of policies.","errorCode":2147943860}']
+    no_match: ['[Install] :: Contoso bridge call timed out after 60s - stopping job and falling back.', '[Installation] :: Query of the service timed out.', '[Win32App] Installer process timeout milliseconds: 3600000.', '[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut; Value={"message":"BootstrapStatus: Timed out waiting for all policy providers to provide a list of policies.","errorCode":2147943860}']
+
+- id: PSADT-STEP-TIMEOUT
+  severity: context
+  reason: "One step inside a deployment script took too long; this is not the time limit of the installer. The exit code of the package tells whether it mattered."
+  title: "A step of a deployment script timed out"
+  match:
+    regex: '(?i)\b(timed out|time-?out (reached|expired|occurred))\b'
+    not: '(?i)(\binstall(er|ation)?\b[^\n\]\[:]{0,60}\b(timed out|time-?out (reached|expired|occurred))|installer process (has )?timed out)'
+    source: '^psadt$'
+  cause: "A call inside the PSADT script did not answer in time. Many scripts have another way for this case."
+  fix: "Only if the package failed: read the lines behind this one in the same log for what the script did instead."
+  refs:
+    - https://psappdeploytoolkit.com/docs/reference/exit-codes
+  tests:
+    source: psadt
+    match: ['[Install] :: Contoso bridge call timed out after 60s - stopping job and falling back.']
+    no_match: ['[Install] :: The installer process has timed out', '[Install] :: Contoso bridge call finished']
 
 - id: SCRIPT-TIMEOUT
   severity: blocker
@@ -297,34 +428,6 @@
     match: ['File C:\\x\\detect.ps1 cannot be loaded. The file is not digitally signed.']
     no_match: ['Script signature is valid', 'MSI (s) (7C:04) [08:29:27:468]: SOFTWARE RESTRICTION POLICY: C:\\Windows\\Temp\\x.msi is not digitally signed']
 
-- id: SCRIPT-STDERR
-  severity: warning
-  title: "Script wrote to the error stream"
-  match:
-    regex: '(?i)error from script =\s*\S'
-    source: '(?i)agentexecutor'
-  cause: "The PowerShell script produced error output (stderr). This is not necessarily an abort, but it reveals exceptions in the script."
-  fix: "Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit)."
-  refs:
-    - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
-  tests:
-    match: ['error from script =Get-Item : Cannot find path']
-    no_match: ['error from script =']
-
-- id: REMEDIATION-FAILED
-  severity: warning
-  title: "Remediation did not fix the issue"
-  match:
-    regex: '(?i)(the post detection script result for [0-9a-f-]{36} is False|remediation script exit code is [1-9]\d*)'
-    source: '(?i)(healthscripts|intunemanagementextension)'
-  cause: "After the remediation script ran, the detection script still reports 'not compliant', or the remediation script exited with an error."
-  fix: "Test the remediation and detection scripts together locally; check that the remediation takes effect in the right context (System/User)."
-  refs:
-    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
-  tests:
-    match: ['[HS] the post detection script result for 00000000-0000-0000-0000-00000000bbbb is False', '[HS] remediation script exit code is 1']
-    no_match: ['[HS] the post detection script result for 00000000-0000-0000-0000-00000000bbbb is True', '[HS] remediation script exit code is 0']
-
 - id: REQUIREMENT-NOT-MET
   severity: context
   reason: "Intended behavior when the requirement is set deliberately; explains the 'Not applicable' status."
@@ -344,6 +447,7 @@
   title: "Detection failed (state could not be determined)"
   match:
     regex: '(?i)Detection for policy with id: [0-9a-f-]{36} resulted in action status: Failed'
+  resolved_by: { app: true }
   cause: "The app's detection did not complete; the state remains 'NotComputed'. For WinGet apps the Store/WinGet source is often unreachable."
   fix: "Check the related WinGet or detection script lines in the timeline; for WinGet, verify that the Store source is reachable."
   refs:
@@ -370,6 +474,7 @@
   title: "Enrollment rejected: platform/version not supported (0x80180014)"
   match:
     regex: '(?i)(0x80180014|-2145910764|80180014)'
+  confidence: confirmed
   cause: "MENROLL_E_DEVICENOTSUPPORTED. According to Intune troubleshooting, this usually means Windows (MDM) enrollment is not allowed in the tenant's enrollment restrictions."
   fix: "Intune admin center: Devices > Enrollment restrictions > Device platform restriction > Platform settings: allow Windows (MDM)."
   refs:
@@ -397,6 +502,7 @@
   title: "Device is already enrolled (0x8018000A / 0x8007064C)"
   match:
     regex: '(?i)(0x8018000A|-2145910774|0x8007064C|-2147023284)'
+  confidence: confirmed
   cause: "Another user has already enrolled the device or joined it to Entra ID, or an old enrollment is still present."
   fix: "Remove the existing account under Settings > Accounts > Access work or school, then enroll again."
   refs:
@@ -453,6 +559,7 @@
   title: "ESP device preparation: policy providers did not report in time"
   match:
     regex: '(?i)(PolicyProvidersInstallation_TimedOut|Timed out waiting for all policy providers)'
+  confidence: confirmed
   cause: "During ESP device preparation Windows waits until every policy provider (typically the Intune Management Extension/Sidecar, which installs itself as an MSI) has reported its list of policies. One of them did not report within the time limit (errorCode 2147943860 = 0x800705B4, timeout). This is not an installer timeout: usually the IME could not be installed or started. If the finding title names an earlier root cause (e.g. HOTPATCH-MSI-C0000099 or MSI-EVENTLOG-ERROR), that one came first."
   fix: "Fix the earlier MSI/IME failure first (see the named root cause; Application log MsiInstaller events, IntuneManagementExtension.log), then reset/retry the device. Check that the IME can be installed (no MSI blocker, network to the Intune endpoints)."
   refs:
@@ -470,6 +577,7 @@
     source: '^evtx:application'
     regex: '(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)'
     not: '(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);'
+  resolved_by: { regex: '\[EventID 11707\] MsiInstaller|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);', key: 'MsiInstaller(?: \([^)]*\))?: Data=(?:Product: )?([^;\n]+?)(?: -- |;)' }
   cause: "MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message."
   fix: "Look up the code in the explanation; read the verbose MSI log of the product (MDM: %windir%\\system32\\config\\systemprofile\\AppData\\Local\\mdm\\<ProductCode>.log, IME: %ProgramData%\\Microsoft\\IntuneManagementExtension\\Logs). Error 1719 right after a Hotpatch-Loader error points to HOTPATCH-MSI-C0000099."
   refs:
@@ -496,12 +604,16 @@
 
 - id: WU-ERROR
   severity: context
-  reason: "Windows Update errors affect app installations only indirectly (e.g. 1618 due to concurrent installations)."
+  reason: "A code of Windows Update in a log line. It matters only if a scan, download or installation failed with the same code; norn-trace compares them."
   title: "Windows Update reports an error code"
   match:
     regex: '(?i)\b0x8024[0-9A-F]{4}\b'
-  cause: "Windows Update Agent error; see the code explanation for its meaning."
-  fix: "Look up the code; if it recurs, check the Windows Update logs (Get-WindowsUpdateLog)."
+    not: '(?i)(0x8024001E|\*FAILED\* \[0x|\[EventID 20\] Microsoft-Windows-WindowsUpdateClient)'
+  matters_with: [ETL-WU-SCAN-FAILED, ETL-WU-DOWNLOAD-FAILED, ETL-WU-INSTALL-FAILED, WU-EVENT-INSTALL-FAILED]
+  matters_with_text: "failed scan, download or installation"
+  code_context: windows-update
+  cause: "Windows Update Agent code; its text stands below."
+  fix: "Nothing, unless a failed scan, download or installation with the same code is named above."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
   tests:
@@ -527,12 +639,14 @@
 # or "[EventID n] <provider> · <task>: <message> | field=value; ...".
 
 - id: ETL-WU-INSTALL-FAILED
-  severity: blocker
+  severity: warning
   title: "Windows Update (ETL): update installation failed"
   match:
     source: '^etl:'
     regex: '(?i)((install(ation)?|commit)[^\n]{0,160}\bfail(ed|ure|s)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· (InstallResult|DriverInstallResult|Commit|Install)\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult|extendedErrorResult|installResult)=0x[8C][0-9A-F]{7})'
     not: '\*FAILED\* \[0x'
+  resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
+  code_context: windows-update
   cause: "The Windows Update Agent or Update Orchestrator reports an error while installing or committing an update. The code explanation names the cause (e.g. 0x80070643 installation error, 0x800F0922 system reserved partition/network, 0x80240034 download failed)."
   fix: "Look up the code in the explanation; find the affected update in the timeline (ETL Windows Update / USO). For servicing errors (0x800F....) run DISM /Online /Cleanup-Image /RestoreHealth and check CBS.log; review update rings and restart deadlines in Intune."
   refs:
@@ -547,6 +661,42 @@
       - '[ETW] WUTraceLogging · Deployment: Info=Installation of update {00000000-0000-0000-0000-000000000001}.1 succeeded'
       - '[ETW] Microsoft.Windows.Update.Orchestrator.WuProvider · DriverInstallResult: updateId=X; hr=0x00000000'
 
+- id: WU-EVENT-INSTALL-FAILED
+  severity: warning
+  confidence: confirmed
+  title: "Windows Update: installation of an update failed (System log)"
+  match:
+    source: '^evtx:system'
+    regex: '\[EventID 20\] Microsoft-Windows-WindowsUpdateClient'
+    not: '(?i)errorCode=0x80073d02'
+  resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
+  code_context: windows-update
+  cause: "Windows Update recorded that an update was not installed; the code says at which point. The title of the update stands in each line."
+  fix: "Compare with the update history of the device; if the same update fails again, look up the code and read the Windows Update ETL of that time."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+  tests:
+    source: 'evtx:system'
+    match: ['[EventID 20] Microsoft-Windows-WindowsUpdateClient (System): errorCode=0x80240016; updateTitle=Contoso Driver Update; updateGuid=00000000-0000-0000-0000-000000000001; updateRevisionNumber=1']
+    no_match: ['[EventID 20] Microsoft-Windows-WindowsUpdateClient (System): errorCode=0x80073d02; updateTitle=Contoso.App; updateGuid=00000000-0000-0000-0000-000000000002', '[EventID 19] Microsoft-Windows-WindowsUpdateClient (System): updateTitle=Contoso Driver Update; updateGuid=00000000-0000-0000-0000-000000000001; updateRevisionNumber=1']
+
+- id: WU-EVENT-APP-IN-USE
+  severity: context
+  confidence: confirmed
+  reason: "A Store app could not be updated because it was open (0x80073D02). Windows tries again later."
+  title: "Windows Update: Store app in use, update postponed"
+  match:
+    source: '^evtx:system'
+    regex: '(?i)\[EventID 20\] Microsoft-Windows-WindowsUpdateClient[^\n]*errorCode=0x80073d02'
+  cause: "ERROR_PACKAGES_IN_USE: files of the app were in use."
+  fix: "Nothing to do. If an app never gets updated, close it or restart the device."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/win32/appxpkg/troubleshooting
+  tests:
+    source: 'evtx:system'
+    match: ['[EventID 20] Microsoft-Windows-WindowsUpdateClient (System): errorCode=0x80073d02; updateTitle=Contoso.App; updateGuid=00000000-0000-0000-0000-000000000002']
+    no_match: ['[EventID 20] Microsoft-Windows-WindowsUpdateClient (System): errorCode=0x80240016; updateTitle=Contoso.App; updateGuid=00000000-0000-0000-0000-000000000002']
+
 - id: ETL-WU-SCAN-FAILED
   severity: warning
   title: "Windows Update (ETL): update scan failed"
@@ -554,6 +704,9 @@
     source: '^etl:'
     regex: '(?i)(\b(scan|search(ing)?|sync(hroniz\w+)?)\b[^\n]{0,120}\bfail(ed|ure)?\b[^\n]{0,120}0x[8C][0-9A-F]{7}|Exit code = 0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Scan\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})'
     not: '\*FAILED\* \[0x'
+  resolved_by: { regex: '(?i)(· ScanWithContext: wilActivity\.hresult=0(x0+)?;[^\n]*scenario=(Completed|Success)|Agent: Info=Exit code = 0x00000000)' }
+  code_context: windows-update
+  network: true
   cause: "The update scan (WSUS/Windows Update for Business/Store) ended with an error. Common causes: proxy/firewall (0x8024402C, 0x80072EE2), service endpoint unreachable, corrupted database (0x8024A000)."
   fix: "Check network and proxy reachability of the update endpoints (netsh winhttp show proxy in the bundle), compare update source policies (WSUS vs. WUfB), look up the code in the explanation."
   refs:
@@ -574,7 +727,10 @@
   match:
     source: '^etl:'
     regex: '(?i)(download\w*[^\n]{0,160}\bfail(ed|ure)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Download\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})'
-    not: '\*FAILED\* \[0x'
+    not: '(\*FAILED\* \[0x|ResetPendingBlocks|0x8024001[Ee])'
+  resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
+  code_context: windows-update
+  network: true
   cause: "An update download ended with an error (BITS/Delivery Optimization, network, disk space, proxy)."
   fix: "Look up the code; check Delivery Optimization and BITS reachability, free disk space and proxy settings."
   refs:
@@ -585,18 +741,61 @@
     match:
       - '[ETW] WUTraceLogging · DownloadManager: Info=Download job failed for update X with hr=0x80246008'
     no_match:
+      - '[ETW] WUTraceLogging · Handler: Info=ResetPendingBlocks: Directory C:\Windows\SoftwareDistribution\Download\00 failed, 0x80070002'
+      - '[ETW] WUTraceLogging · DownloadManager: Info=Download job failed for update X with hr=0x8024001E'
       - '[ETW] WUTraceLogging · DownloadManager: Info=Total download size for update X changed from 1 to 2'
       - '[ETW] WUTraceLogging · DownloadManager: Info=*FAILED* [0x80240007] download item already removed'
 
+- id: ETL-WU-SERVICE-STOP
+  severity: context
+  reason: "0x8024001E means that the service or the device was shutting down while the call ran. Windows Update takes the work up again after the start; it is no fault of the download."
+  title: "Windows Update (ETL): call ended because the service or Windows was stopping"
+  match:
+    source: '^etl:'
+    regex: '(?i)0x8024001E'
+  correlate:
+    regex: '(\[EventID 1074\] User32|\[EventID (6006|109|13)\] (EventLog|Microsoft-Windows-Kernel))'
+    before: 10
+    after: 10
+    found: "{n} of {m} calls lie within 10 minutes of a shutdown or restart in the System event log: they were interrupted by it."
+    none: "The System event log shows no shutdown within 10 minutes: the update service alone was stopped, or that log is not in the package."
+  cause: "WU_E_SERVICE_STOP: the operation did not complete because the service or system was being shut down."
+  fix: "Nothing to do as long as the same update is not reported as failed elsewhere in this report."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+  tests:
+    source: 'etl:windowsupdate'
+    match: ['[ETW] WUTraceLogging · ComApi: Info=*FAILED* [0x8024001E] Download call for ClientId Contoso']
+    no_match: ['[ETW] WUTraceLogging · ComApi: Info=*FAILED* [0x80240007] Download call for ClientId Contoso']
+
+- id: NOISE-WU-RESET-BLOCKS
+  severity: noise
+  reason: "Nothing to do: before a download Windows Update clears the leftover blocks of an earlier one; the folder of a new download does not exist yet."
+  title: "Windows Update (ETL): no leftover blocks to clear"
+  match:
+    source: '^etl:'
+    regex: '(?i)ResetPendingBlocks[^\n]*0x80070002'
+  cause: "Housekeeping of the download folder."
+  fix: "No action needed."
+  refs: []
+  tests:
+    source: 'etl:windowsupdate'
+    match: ['[ETW] WUTraceLogging · Handler: Info=ResetPendingBlocks: Directory C:\Windows\SoftwareDistribution\Download\00 failed, 0x80070002']
+    no_match: ['[ETW] WUTraceLogging · Handler: Info=ResetPendingBlocks: Directory C:\Windows\SoftwareDistribution\Download\00 failed, 0x80070005']
+
 - id: ETL-WU-FAILED-CALL
   severity: context
-  reason: "The Windows Update Agent logs many internal *FAILED* calls that it handles itself (e.g. 0x80070032 for non-applicable rules); only clusters or a link to a scan/install failure are relevant."
+  reason: "The Windows Update Agent logs every internal call that returns an error, also the ones it expects and handles itself. Such a line matters only if a scan, download or installation failed with the same code; norn-trace compares them."
   title: "Windows Update (ETL): internal call failed"
   match:
     source: '^etl:'
     regex: '\*FAILED\* \[0x[8C][0-9A-F]{7}\]'
-  cause: "Internal error path of the Windows Update Agent (WindowsUpdate.log line '*FAILED* [code]'); see the code explanation for its meaning."
-  fix: "Only follow up if the same code appears with a failed scan, download or installation."
+    not: '0x8024001E'
+  matters_with: [ETL-WU-SCAN-FAILED, ETL-WU-DOWNLOAD-FAILED, ETL-WU-INSTALL-FAILED, WU-EVENT-INSTALL-FAILED]
+  matters_with_text: "failed scan, download or installation"
+  code_context: windows-update
+  cause: "Internal error path of the Windows Update Agent (WindowsUpdate.log line '*FAILED* [code]')."
+  fix: "Nothing, unless a failed scan, download or installation with the same code is named above."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs
   tests:
@@ -606,16 +805,40 @@
 
 - id: ETL-USO-ERROR
   severity: warning
-  title: "Update Orchestrator (USO) reports an error"
+  title: "Update Orchestrator (USO): an update action failed"
   match:
     source: '^etl:'
     component: '(?i)Update\.Orchestrator|Update\.Ux'
-    regex: '(?i)(FallbackError|Error\w*|Fail\w*)\b[^\n]{0,400}\b(wilResult\.hresult|hr|hresult|LastResult)=0x[8C][0-9A-F]{7}'
-  cause: "The Update Session Orchestrator (UsoSvc) or the update UI reports an error; it drives scan, download, installation and restart for Windows Update for Business."
-  fix: "Look up the code; compare the timestamp in the timeline with Windows Update ETL and restarts; review update ring policies (active hours, deadlines)."
+    regex: '(?i)\bstate=\w*Failed\b[^\n]*\b(hr|hresult)=0x[8C][0-9A-F]{7}'
+  resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
+  code_context: windows-update
+  cause: "The Update Session Orchestrator (UsoSvc) finished an action on an update with an error; the state names the step."
+  fix: "Look up the code; the same update and time appear in the Windows Update ETL. Nothing to do if a later attempt succeeded."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+  tests:
+    source: 'etl:updatesessionorchestration'
+    component: 'Microsoft.Windows.Update.Orchestrator.Worker.Errors'
+    match: ['[ETW] Microsoft.Windows.Update.Orchestrator · Message: message=ManagerDiagnostics: ActionCompleted - update=00000000-0000-0000-0000-000000000001:1, state=DownloadFailed, hr=0x80070003']
+    no_match: ['[ETW] Microsoft.Windows.Update.Orchestrator.Worker.Errors · FallbackError: wilResult.hresult=0x80070490; wilResult.fileName=x']
+
+- id: ETL-USO-INTERNAL
+  severity: context
+  reason: "FallbackError and ActivityError are the trace of internal calls, also of ones that were handled (0x80240024 means no updates were found). Such a line matters only if an update action failed with the same code; norn-trace compares them."
+  title: "Update Orchestrator (USO): internal call returned an error"
+  match:
+    source: '^etl:'
+    component: '(?i)Update\.Orchestrator|Update\.Ux'
+    regex: '(?i)(FallbackError|ActivityError|Error\w*|Fail\w*)\b[^\n]{0,400}\b(wilResult\.hresult|hr|hresult|LastResult)=0x[8C][0-9A-F]{7}'
+    not: '(?i)\bstate=\w*Failed\b'
+  matters_with: [ETL-USO-ERROR, ETL-WU-SCAN-FAILED, ETL-WU-DOWNLOAD-FAILED, ETL-WU-INSTALL-FAILED]
+  matters_with_text: "failed update action"
+  code_context: windows-update
+  cause: "Internal error path of the Update Orchestrator."
+  fix: "Nothing, unless a failed update action with the same code is named above."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
   tests:
     source: 'etl:updatesessionorchestration'
     component: 'Microsoft.Windows.Update.Orchestrator.Worker.Errors'
@@ -630,9 +853,14 @@
     component: '(?i)ModernDeployment|Autopilot|CloudExperienceHost'
     level: error
     regex: '(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}'
-    not: '(?i)0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp'
+    not: '(?i)(0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp|FallbackError|ActivityError|0x8007029C)'
+  confidence: possible
   cause: "The Autopilot/ModernDeployment provider reports an error (e.g. profile download, ZTD registration, self-deploying/TPM attestation)."
   fix: "Look up the code; check Autopilot profile assignment and hardware hash in Intune, TPM state and network reachability (ztd.dds.microsoft.com, login.microsoftonline.com)."
+  needs:
+    rules: [ENROLL-DEVICE-NOT-SUPPORTED, ENROLL-AUTO-MDM-FAILED, ENROLL-USER-LICENSE, ENROLL-MDM-BLOCKED, AUTOPILOT-TPM, ESP-TIMEOUT, ESP-POLICY-PROVIDERS-TIMEOUT]
+    within: 60
+    without: "No failed enrollment or provisioning within an hour of it in this package: the line alone does not show that Autopilot failed."
   refs:
     - https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors
@@ -640,7 +868,26 @@
     source: 'etl:diagnosticlogcsp_collector_autopilot'
     component: 'Microsoft-Windows-ModernDeployment-Diagnostics-Provider'
     match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x80070774']
-    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x00000000', '[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x8007000D; File=onecoreuap\admin\moderndeployment\autopilot\commonutils\jsonhelpers.cpp; Line=146; Message=NULL']
+    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x00000000', '[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x8007000D; File=onecoreuap\admin\moderndeployment\autopilot\commonutils\jsonhelpers.cpp; Line=146; Message=NULL', '[ETW] Microsoft.Windows.Shell.CloudExperienceHost.Common · FallbackError: wilResult.hresult=0x80070002']
+
+- id: ETL-AUTOPILOT-INTERNAL
+  severity: context
+  reason: "Trace of internal calls (FallbackError, ActivityError) or the TPM check for an optional key type (0x8007029C). They appear on devices that were set up long ago as well and do not show that Autopilot failed; a failed enrollment or provisioning has findings of its own."
+  title: "Autopilot (ETL): internal call returned an error"
+  match:
+    source: '^etl:'
+    component: '(?i)ModernDeployment|Autopilot|CloudExperienceHost'
+    level: error
+    regex: '(?i)((FallbackError|ActivityError)[^\n]*(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}|\b(hresult|hr|result|error\w*)=0x8007029C)'
+  cause: "Internal error path of the setup experience or of the TPM check."
+  fix: "Nothing, unless this report has a finding about a failed enrollment, a failed ESP or the TPM."
+  refs:
+    - https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_autopilot'
+    component: 'Microsoft.Windows.Shell.CloudExperienceHost.Common'
+    match: ['[ETW] Microsoft.Windows.Shell.CloudExperienceHost.Common · FallbackError: wilResult.hresult=0x80070002; wilResult.fileName=x']
+    no_match: ['[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x80070774']
 
 - id: NOISE-AUTOPILOT-JSON
   severity: noise
@@ -667,6 +914,8 @@
     component: '(?i)DeviceManagement-Enterprise-Diagnostics-Provider|EnterpriseDesktopAppManagement'
     level: warning
     regex: '(?i)\b(hresult|hr|result|error\w*|status)=0x[8C][0-9A-F]{7}'
+    not: '\[EventID 224\]'
+  confidence: possible
   cause: "The MDM client (OMA-DM, CSP processing, Win32/MSI deployment via EnterpriseDesktopAppManagement) reports an error with a code."
   fix: "Look up the code; find the affected policy/CSP in the message and compare it with the device's configuration status in Intune."
   refs:
@@ -678,6 +927,25 @@
     match: ['[EventID 404] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider: MDM ConfigurationManager: Command failure status. | HRESULT=0x86000011']
     no_match: ['[EventID 401] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider: HRESULT=0x00000000']
 
+- id: ETL-MDM-USER-TOKEN
+  severity: context
+  reason: "The MDM client asked for the token of the signed-in user and got none. Without a signed-in user (0x80070520) this is normal; the device token is separate. It is a hint only when it goes on while a user works."
+  title: "MDM (ETL): no Entra user token for the sync"
+  match:
+    source: '^etl:'
+    component: '(?i)DeviceManagement-Enterprise-Diagnostics-Provider'
+    level: warning
+    regex: '\[EventID 224\][^\n]*HRESULT=0x[8C][0-9A-F]{7}'
+  cause: "No user token at that moment: nobody signed in (0x80070520) or the sign-in needs the user (0xCAA10001)."
+  fix: "Only if user-targeted policies are missing: have the user lock and unlock the device or sign in again, then sync."
+  refs:
+    - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_autopilot'
+    component: 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider'
+    match: ['[EventID 224] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider: HexInt1=0x00000000; HRESULT=0x80070520']
+    no_match: ['[EventID 404] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider: HRESULT=0x86000011']
+
 - id: ETL-CSP-COMMAND-FAILED
   severity: warning
   title: "MDM (ETL): CSP command failed (ConfigManager2)"
@@ -686,6 +954,8 @@
     component: '(?i)ConfigManager2'
     level: warning
     regex: '(?i)\bResult=0x[8C][0-9A-F]{7}'
+    not: '(?i)(ICSPNode_Get|ICSPNode_Move|CmdType=Get\b)'
+  confidence: possible
   cause: "ConfigManager2 processes the OMA-URI/CSP commands from Intune; a command ended with an error (e.g. 0x86000011 node not found, 0x80070005 access denied, 0x82B00006 not supported)."
   fix: "Compare the URI in the event with the profile in Intune (typo? does the Windows edition/version support the CSP?); look up the code."
   refs:
@@ -695,7 +965,26 @@
     source: 'etl:diagnosticlogcsp_collector_deviceprovisioning'
     component: 'Microsoft-WindowsPhone-ConfigManager2'
     match: ['[EventID 15] Microsoft-WindowsPhone-ConfigManager2: Result=0x86000011']
-    no_match: ['[EventID 15] Microsoft-WindowsPhone-ConfigManager2: Result=0x00000000']
+    no_match: ['[EventID 139] Microsoft-WindowsPhone-ConfigManager2 · ICSPNode_GetChildNodeNames_Task/Stop: ChildCount=0; Result=0x80070002', '[EventID 15] Microsoft-WindowsPhone-ConfigManager2: Result=0x00000000']
+
+- id: ETL-CSP-READ
+  severity: context
+  reason: "Before it writes, the MDM client asks whether a setting exists; \"not found\" is the usual answer for one that is not configured. Only a failed write or command has a finding of its own."
+  title: "MDM (ETL): a setting that was read does not exist"
+  match:
+    source: '^etl:'
+    component: '(?i)ConfigManager2'
+    level: warning
+    regex: '(?i)(ICSPNode_Get|CmdType=Get\b)[^\n]*\bResult=0x[8C][0-9A-F]{7}'
+  cause: "Read access of the MDM client to a CSP node."
+  fix: "No action needed."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/client-management/mdm/configuration-service-provider-reference
+  tests:
+    source: 'etl:diagnosticlogcsp_collector_deviceprovisioning'
+    component: 'Microsoft-WindowsPhone-ConfigManager2'
+    match: ['[EventID 139] Microsoft-WindowsPhone-ConfigManager2 · ICSPNode_GetChildNodeNames_Task/Stop: ChildCount=0; Result=0x80070002']
+    no_match: ['[EventID 127] Microsoft-WindowsPhone-ConfigManager2 · ICSPNode_Add_Task/Stop: URICHILD=Version; Result=0x80070002']
 
 - id: ETL-EVENTS-LOST
   severity: context
@@ -787,6 +1076,7 @@
     before: 2
     after: 15
   title: "Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)"
+  confidence: confirmed
   cause: "The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error."
   fix: "Microsoft workaround for KB5132043: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix."
   refs:
@@ -800,15 +1090,67 @@
   severity: blocker
   detector: reboot_during_install
   title: "Restart or service restart in the middle of an installation"
+  resolved_by: { app: true }
   cause: "A system boot or IME restart occurred between the start of an installer and its result. The installation result was lost; the IME will retry later."
   fix: "Check what triggered the restart (event 1074) and whether an installer restarts the device itself (exit 1641); reconcile maintenance windows/restart policies."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
 
+- id: SCRIPT-STDERR
+  severity: warning
+  detector: script_stderr
+  title: "Script wrote errors and did not end with exit code 0"
+  cause: "AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1."
+  fix: "Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit)."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
+
+- id: SCRIPT-STDERR-EXIT-0
+  severity: context
+  reason: "Error output alone is no failure: the script ended with exit code 0."
+  detector: script_stderr_exit_0
+  title: "Script wrote to the error stream and ended with exit code 0"
+  cause: "The script produced error output (stderr), but its exit code is 0. The IME takes the exit code as the result."
+  fix: "Read the error text in the evidence line: check that the script really reached its result and does not report 0 after an exception."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension
+
+- id: REMEDIATION-FAILED
+  severity: warning
+  detector: remediation_failed
+  confidence: confirmed
+  title: "Remediation did not fix the issue"
+  cause: "In the last run with a result the remediation script ended with an error, or the detection script after it still reports 'not compliant'. The count is the number of such runs in the logs."
+  fix: "Compare the output of the detection before and after the remediation (section Remediations): it names what is still wrong. Test both scripts together locally in the same context (System/User)."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
+
+- id: REMEDIATION-SCRIPT-ERROR
+  severity: warning
+  detector: remediation_script_error
+  confidence: confirmed
+  title: "Remediation script did not run properly"
+  cause: "In the last run with a result a script of the remediation has a syntax error, its exit code could not be read, or the run ended with an error and no result. The compliance state in Intune then says nothing about the device: exit 1 of a script that cannot be parsed counts as 'not compliant'."
+  fix: "Open the script named in the evidence line and correct the error; for an unreadable result check whether the script cache (IMECache\\HealthScripts) was removed during the run."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
+
+- id: REMEDIATION-FAILED-BEFORE
+  severity: context
+  reason: "Earlier runs only; the last run with a result has another state."
+  detector: remediation_failed_before
+  confidence: confirmed
+  title: "Remediation failed in earlier runs"
+  cause: "One or more earlier runs ended with a failed remediation, a script error or a timeout. The section Remediations shows the state of the last run and the history."
+  fix: "No action needed when the last run is compliant and the failure does not come back; otherwise compare the output of the failed runs."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
+
 - id: DETECTION-AFTER-SUCCESS
   severity: blocker
   detector: detection_after_success
   title: "Installer reports success, but detection does not find the app"
+  resolved_by: { app: true }
   cause: "The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C."
   fix: "Check the detection rule against the actual installation result (version, path, 32/64-bit, user context)."
   refs:
@@ -818,6 +1160,7 @@
   severity: warning
   detector: time_jump
   title: "Time jump in a log source"
+  confidence: possible
   cause: "Consecutive entries of a source jump back in time by more than 90 minutes (clock correction, wrong time zone, BIOS clock), or entries lie in the future. Sequences around this point are unreliable. Backward jumps of up to 90 minutes (e.g. end of daylight saving time) are not reported."
   fix: "Check the device's time synchronization (w32time) and time zone."
   refs:
@@ -845,7 +1188,29 @@
   severity: warning
   detector: dsreg_no_mdm
   title: "No MDM URL in dsregcmd"
+  confidence: possible
   cause: "dsregcmd /status shows no MdmUrl: the tenant does not provide an MDM enrollment URL for this user/device (MDM user scope, license)."
   fix: "Entra ID > Mobility (MDM and WIP) > Microsoft Intune: check the MDM user scope."
   refs:
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
+
+- id: PMPC-INSTALL-FAILED
+  severity: warning
+  detector: pmpc_install_failed
+  confidence: confirmed
+  title: "Patch My PC installation failed"
+  cause: "The Patch My PC ScriptRunner started the installer and it ended with an error. In the period of the logs no later installation of the app succeeded and the target version was not found again."
+  fix: "Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one. Repeat the installation as SYSTEM and check whether the previous version is still present."
+  refs:
+    - https://docs.patchmypc.com/get-help/log-reference-guide
+
+- id: PMPC-INSTALL-FAILED-RESOLVED
+  severity: context
+  detector: pmpc_install_failed_resolved
+  confidence: confirmed
+  reason: "The installation failed once; the app was installed or found again later, so it is no current problem."
+  title: "Earlier Patch My PC installation failed, app found or installed again later"
+  cause: "The Patch My PC ScriptRunner ended an installation with an error; a later check or installation of the same app was successful."
+  fix: "Nothing to do now. If the app was reported missing in that period, compare the times with this run and with the checks after it."
+  refs:
+    - https://docs.patchmypc.com/get-help/log-reference-guide

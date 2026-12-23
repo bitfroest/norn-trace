@@ -3,17 +3,20 @@
 //!
 //! What a Windows client keeps about a remediation (see docs/DESIGN.md,
 //! "Remediations"):
-//! - `HealthScripts.log` (IME, CMTrace format): one run starts with
-//!   `[HS] Processing policy with id = <policy>`; the detection exit code
-//!   (`[HS] exit code of the script is N`), the compliance result before
-//!   remediation (`[HS] the pre-remdiation detection script compliance result
-//!   for <policy> is True|False`, typo as written by the IME), the remediation
-//!   exit code (`[HS] remediation script exit code is N`) and the result of
-//!   the detection after remediation (`[HS] the post detection script result
-//!   for <policy> is True|False`). Output lines (`std output = …`,
-//!   `err output = …`), versions (`IMECache\HealthScripts\<policy>_<ver>`),
-//!   run context and errors/timeouts are taken when present; their wording
-//!   varies between IME versions, so the patterns are lenient.
+//! - `HealthScripts.log` (IME, CMTrace format). One run of a policy starts with
+//!   `[HS] ProcessScript PolicyId: <policy>`. Inside it every script start
+//!   writes `[HS] Processing policy with id = <policy>`: detection, then (not
+//!   compliant) the remediation script, then the detection afterwards. That
+//!   line is a script start, not a run; only logs without `ProcessScript` lines
+//!   use it as the start of a run. Results: `[HS] exit code of the script is N`,
+//!   `[HS] the pre-remdiation detection script compliance result for <policy>
+//!   is True|False` (typo as written by the IME), `[HS] remediation script exit
+//!   code is N`, `[HS] the post detection script result for <policy> is
+//!   True|False`. After a remediation script with an exit code other than 0 the
+//!   IME runs no detection.
+//! - `AgentExecutor.log`: every script process with its real exit code and its
+//!   error stream. Both logs name the output files of one process
+//!   (`<guid>_PreDetectScript.output`), which connects them.
 //! - Registry `HKLM\SOFTWARE\Microsoft\IntuneManagementExtension\SideCarPolicies\Scripts\Reports\<user>\<policy>\Result`,
 //!   value `Result`: JSON of the last reported result with
 //!   `PreRemediationDetectScriptOutput/Error`, `RemediationScriptErrorDetails`,
@@ -31,6 +34,7 @@
 
 use crate::model::{Event, Level};
 use crate::parse::reg::RegValue;
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -39,6 +43,8 @@ use std::sync::OnceLock;
 const G: &str = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
 /// Characters kept of one script output / error text.
 pub const MAX_OUTPUT: usize = 600;
+/// Characters kept of an output that AgentExecutor.log has in full.
+const MAX_FULL_OUTPUT: usize = 2048;
 /// Lines shown of a cached script.
 pub const SCRIPT_HEAD_LINES: usize = 12;
 const MAX_ERRORS: usize = 6;
@@ -67,18 +73,26 @@ pub struct Remediation {
     /// system | user
     pub context: Option<String>,
     pub schedule: Option<String>,
-    /// Runs seen in the logs (`Processing policy with id`).
+    /// Runs seen in the logs.
     pub runs: usize,
+    /// Runs of them with a result.
+    pub complete_runs: usize,
     /// Time of the first and last run (filled by the report).
     pub first_run: Option<String>,
     pub last_run: Option<String>,
     /// Event index of the start of the first/last run.
     pub first_event: Option<usize>,
     pub last_event: Option<usize>,
+    /// Start of the last run with a result; everything below describes it.
+    pub result_run: Option<String>,
+    pub result_event: Option<usize>,
+    pub duration_s: Option<f64>,
     pub detect_exit: Option<i64>,
     /// Compliance result before remediation (true = compliant).
     pub pre_detect: Option<bool>,
     pub remediation_ran: bool,
+    /// Why no remediation script ran, or that it has no result.
+    pub remediation_note: Option<String>,
     pub remediate_exit: Option<i64>,
     pub post_exit: Option<i64>,
     /// Compliance result after remediation.
@@ -89,21 +103,98 @@ pub struct Remediation {
     pub remediate_error: Option<String>,
     pub post_output: Option<String>,
     pub post_error: Option<String>,
-    /// Errors and timeouts (first line, newest last, max. a few).
+    /// Error lines of that run (first line, newest last, max. a few).
     pub errors: Vec<String>,
     pub timeout: bool,
-    /// error | failing | issue | unknown | remediated | ok
+    /// compliant | not compliant | remediated | remediation failed |
+    /// script error | timeout | unknown, from the last run with a result.
     pub state: String,
     /// Why the state was chosen (one line).
     pub reason: String,
+    /// Whether the problem was still there after that run (none: not known).
+    pub problem_present: Option<bool>,
+    /// Number of runs per state, with the last time of each.
+    pub history: Vec<StateCount>,
+    /// Every run, oldest first.
+    pub run_list: Vec<Run>,
     /// All events attributed to this policy (timeline links).
     pub events: Vec<usize>,
     /// Further registry values (`Reports`/`Execution` keys, `Result` fields).
     pub registry: Vec<(String, String)>,
     pub scripts: Vec<ScriptFile>,
-    /// The last run carried an error/timeout line.
+}
+
+/// How often a state occurred over all runs.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct StateCount {
+    pub state: String,
+    pub count: usize,
+    pub last_event: Option<usize>,
+    /// Filled by the report.
+    pub last: Option<String>,
+}
+
+/// One run of a remediation: detection, remediation, detection afterwards.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Run {
+    /// log | reported result
+    pub source: String,
+    /// Filled by the report.
+    pub start: Option<String>,
+    pub event: Option<usize>,
+    /// The log begins within this run: `start` is its first line there.
+    pub cut: bool,
+    pub duration_s: Option<f64>,
+    pub version: Option<String>,
+    /// system | user: the account the scripts ran with.
+    pub context: Option<String>,
+    /// User id of the session the runner worked on.
+    pub user_id: Option<String>,
+    pub detect_exit: Option<i64>,
+    pub pre_detect: Option<bool>,
+    pub remediation_ran: bool,
+    pub remediation_note: Option<String>,
+    pub remediate_exit: Option<i64>,
+    pub post_exit: Option<i64>,
+    pub post_detect: Option<bool>,
+    /// The run has a result (see [`Run::finish`]).
+    pub complete: bool,
+    pub state: String,
+    pub reason: String,
+    /// The line the state rests on.
     #[serde(skip)]
-    pub last_run_error: bool,
+    pub evidence: Option<usize>,
+    #[serde(skip)]
+    w: Work,
+}
+
+/// What is only needed while a run is read.
+#[derive(Debug, Clone, Default)]
+struct Work {
+    key: (String, String),
+    /// 0 detection, 1 remediation, 2 detection afterwards
+    phase: usize,
+    /// a script start was seen
+    started: bool,
+    remediation_started: bool,
+    no_script: bool,
+    first: Option<DateTime<Utc>>,
+    /// output and error text per phase
+    out: [Option<String>; 3],
+    err: [Option<String>; 3],
+    exit_event: [Option<usize>; 3],
+    /// (event, line) of an exit code that could not be read, per phase
+    unread: [Option<usize>; 3],
+    /// exit code of the process ("Powershell execution is done"), per phase
+    done: [Option<i64>; 3],
+    /// first message line of a syntax error, per phase
+    syntax: [Option<(Option<usize>, String)>; 3],
+    /// process id (output file GUID) per phase
+    process: [Option<String>; 3],
+    timeout: Option<(usize, String)>,
+    errors: Vec<(Option<usize>, String)>,
+    /// a result JSON was applied
+    reported: bool,
 }
 
 impl Remediation {
@@ -127,25 +218,43 @@ pub fn short(id: &str) -> &str {
 }
 
 struct Re {
-    start: Regex,
+    run_start: Regex,
+    script_start: Regex,
     for_user: Regex,
+    process: Regex,
+    session: Regex,
+    kick_off: Regex,
+    no_script: Regex,
+    run_over: Regex,
     detect_exit: Regex,
     pre: Regex,
     rem_exit: Regex,
     post: Regex,
+    returned: Regex,
+    process_done: Regex,
+    unread_exit: Regex,
+    detect_stderr: Regex,
+    new_result: Regex,
+    syntax: Regex,
     stdout: Regex,
     stderr: Regex,
     version_path: Regex,
     version_kv: Regex,
     context: Regex,
-    run_as: Regex,
     schedule: Regex,
     name_after: Regex,
     name_before: Regex,
     timeout: Regex,
+    no_timeout: Regex,
     failure: Regex,
     reg_key: Regex,
     script_path: Regex,
+    rotated: Regex,
+    agent_arg: Regex,
+    agent_id: Regex,
+    agent_exit: Regex,
+    agent_stderr: Regex,
+    agent_output: Regex,
 }
 
 fn re() -> &'static Re {
@@ -153,25 +262,47 @@ fn re() -> &'static Re {
     R.get_or_init(|| {
         let r = |s: &str| Regex::new(&s.replace("GUID", G)).unwrap();
         Re {
-            start: r(r"(?i)\[HS\]\s*Processing policy with id\s*=\s*GUID"),
+            run_start: r(r"(?i)\[HS\]\s*ProcessScript PolicyId:\s*GUID"),
+            script_start: r(r"(?i)\[HS\]\s*Processing policy with id\s*=\s*GUID"),
             for_user: r(r"(?i)\bfor user(?: id)?\s*[=:]?\s*GUID"),
+            process: r(r"(?i)[\\/]GUID_(?:PreDetect|Remediation|PostDetect)Script\.output"),
+            session: r(r"(?i)\bProcessing user session \d+, userId:\s*GUID"),
+            kick_off: r(r"(?i)\[HS\].*\bkick off remediation script"),
+            no_script: r(r"(?i)\[HS\]\s*no remediation script"),
+            // the runner goes on with the next policy or sends the results
+            run_over: r(r"(?i)^\s*\[HS\]\s*(?:inspect \w+ schedule|\w+ handler: last execution|(?:Runner|Scheduler)\b|ProcessScripts\b|starting to send report|There is no report to send|(?:new|old) result\s*=|Load \w+ user|script GUID needs)"),
             detect_exit: r(r"(?i)\[HS\]\s*exit code of the (?:detection )?script is (-?\d+)"),
             pre: r(r"(?i)pre-?rem[e]?diation detection script compliance result for GUID is (True|False)"),
             rem_exit: r(r"(?i)\[HS\]\s*remediation script exit code is (-?\d+)"),
             post: r(r"(?i)post(?:-remediation)? detection script (?:compliance )?result for GUID is (True|False)"),
+            returned: r(r"(?i)\[HS\]\s*Returned exit ?code from child process is (-?\d+)"),
+            process_done: r(r"(?i)^\s*Powershell execution is done, exitCode = (-?\d+)"),
+            unread_exit: r(r"(?i)\[HS\]\s*failed to (?:get|read) exit ?code"),
+            detect_stderr: r(r"(?i)\[HS\]\s*Detect error even if exit code is"),
+            new_result: r(r"(?i)^\s*\[HS\]\s*new result\s*="),
+            // the script did not run at all: PowerShell could not parse it
+            syntax: r(r"(?is)HealthScripts[\\/]+GUID_\d+[\\/]+[^\\/:]+\.ps1:\d+.*CategoryInfo\s*:\s*ParserError"),
             stdout: r(r"(?is)\[HS\]\s*(?:std(?:out)?|standard) ?output\s*(?:=|:|is)\s*(.*)"),
             stderr: r(r"(?is)\[HS\]\s*(?:err(?:or)?|stderr|std ?err) ?output\s*(?:=|:|is)\s*(.*)"),
             version_path: r(r"(?i)HealthScripts[\\/]+GUID_(\d+)"),
             version_kv: r(r#"(?i)(?:policy ?version\s*(?:=|:|is)\s*|"(?:Policy)?Version"\s*:\s*"?)(\d+)"#),
             context: r(r"(?i)\b(?:run(?:s|ning)?\s+(?:as|in)\s+(?:the\s+)?(system|user)\b|\b(system|user)\s+context)"),
-            run_as: r(r#"(?i)"(?:RunAsAccount|ExecutionContext)"\s*:\s*"?(\w+)"?"#),
             schedule: r(r#"(?i)"RunSchedule"\s*:\s*(\{[^{}]*\})"#),
             name_after: r(r#"(?i)"(?:PolicyId|Id)"\s*:\s*"GUID"[^{}]{0,600}?"(?:PolicyName|DisplayName|Name)"\s*:\s*"([^"]+)""#),
             name_before: r(r#"(?i)"(?:PolicyName|DisplayName|Name)"\s*:\s*"([^"]+)"[^{}]{0,600}?"(?:PolicyId|Id)"\s*:\s*"GUID""#),
-            timeout: r(r"(?i)\btim(?:ed|e)[ -]?out\b|\btimeout\b"),
+            // an event, not the word: every call of agentexecutor.exe carries
+            // the path of a file `<guid>_PreDetectScript.timeout`
+            timeout: r(r"(?i)\b(?:script|powershell|executor|execution|process)\b.*\b(?:timed[ -]?out|time-?out (?:was |has been )?(?:reached|expired|occurred|exceeded|hit)|exceeded the (?:time ?-?out|time ?limit))\b"),
+            no_timeout: r(r"(?i)-remediationScript\b|agentexecutor\.exe|\b(?:not|never|n't)(?: \w+)? timed[ -]?out|\btimed[ -]?out\s*[=:]\s*(?:false|no|0)\b"),
             failure: r(r"(?i)\b(?:exception|failed|failure|error)\b"),
             reg_key: r(r"(?i)\\SideCarPolicies\\Scripts\\(Reports|Execution)\\GUID\\GUID(?:\\(.+))?$"),
             script_path: r(r"(?i)(?:^|[\\/])HealthScripts[\\/]+GUID_(\d+)[\\/]+([^\\/]+\.ps1)$"),
+            rotated: r(r"(?i)-\d{8}-\d{6}(\.log)$"),
+            agent_arg: r(r"(?i)^\s*Adding argument (remediationScript|powershellDetection|powershell) with value (.*)"),
+            agent_id: r(r"(?i)GUID_\d+(?:[\\/]|\.ps1)"),
+            agent_exit: r(r"(?i)^\s*Powershell exit code is (-?\d+)"),
+            agent_output: r(r"(?is)^\s*write output done\. output =(.*)"),
+            agent_stderr: r(r"(?i)error from script =\s*\S"),
         }
     })
 }
@@ -187,50 +318,387 @@ fn is_hs(e: &Event) -> bool {
 }
 
 fn clip(s: &str) -> String {
+    clip_to(s, MAX_OUTPUT)
+}
+
+fn clip_to(s: &str, max: usize) -> String {
     let t = s.trim();
-    if t.chars().count() <= MAX_OUTPUT {
+    if t.chars().count() <= max {
         t.to_string()
     } else {
-        let mut o: String = t.chars().take(MAX_OUTPUT).collect();
+        let mut o: String = t.chars().take(max).collect();
         o.push_str(" …");
         o
     }
 }
 
-fn push_error(r: &mut Remediation, s: &str) {
-    let line: String = s.lines().next().unwrap_or("").chars().take(300).collect();
-    if line.is_empty() || r.errors.contains(&line) {
-        return;
+fn error_line(s: &str) -> String {
+    s.lines().next().unwrap_or("").chars().take(300).collect()
+}
+
+fn is_timeout(line: &str) -> bool {
+    let r = re();
+    r.timeout.is_match(line) && !r.no_timeout.is_match(line)
+}
+
+/// One log over its rotated files, and the thread: the lines of one run.
+fn log_key(e: &Event) -> (String, String) {
+    (
+        re().rotated.replace(&e.file, "$1").to_lowercase(),
+        e.thread.clone(),
+    )
+}
+
+/// `RunAsAccount` of a result: 1 system, 2 user (the same policies write
+/// "needs be run as System" / "as User").
+fn account(v: &serde_json::Value) -> Option<&'static str> {
+    match v.as_str().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("system" | "1") => Some("system"),
+        Some("user" | "2") => Some("user"),
+        Some(_) => None,
+        None => match v.as_i64() {
+            Some(1) => Some("system"),
+            Some(2) => Some("user"),
+            _ => None,
+        },
     }
-    if r.errors.len() >= MAX_ERRORS {
-        r.errors.remove(0);
+}
+
+/// One script process of AgentExecutor.log.
+#[derive(Debug, Clone, Default)]
+struct AgentRun {
+    /// policy or app the script belongs to
+    id: Option<String>,
+    /// GUID of the output files (remediation scripts)
+    process: Option<String>,
+    exit: Option<i64>,
+    stderr: Option<usize>,
+    /// everything the script wrote; HealthScripts.log has the last line only
+    output: Option<String>,
+    timeout: Option<(usize, String)>,
+    /// lines of another process in between: which line belongs to which
+    /// process is not certain
+    unsure: bool,
+}
+
+fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
+    let r = re();
+    let mut out: Vec<AgentRun> = Vec::new();
+    // log -> open process
+    let mut open: HashMap<(String, String), usize> = HashMap::new();
+    for e in events.iter().filter(|e| e.source == "agentexecutor") {
+        let line = e.first_line();
+        let key = log_key(e);
+        if let Some(c) = r.agent_arg.captures(line) {
+            let unsure = match open.get(&key) {
+                Some(&i) if out[i].exit.is_none() && out[i].timeout.is_none() => {
+                    out[i].unsure = true;
+                    true
+                }
+                _ => false,
+            };
+            open.insert(key, out.len());
+            out.push(AgentRun {
+                id: r.agent_id.captures(&c[2]).map(|c| c[1].to_lowercase()),
+                unsure,
+                ..Default::default()
+            });
+            continue;
+        }
+        if let Some(c) = r.agent_output.captures(&e.message) {
+            if let Some(&i) = open.get(&key) {
+                // "output = …, error = …"; the error stream has its own line
+                let text = c[1].rsplit_once(", error =").map_or(&c[1], |x| x.0);
+                let t = clip_to(text, MAX_FULL_OUTPUT);
+                if !t.is_empty() && out[i].exit.is_some() {
+                    out[i].output.get_or_insert(t);
+                }
+            }
+            continue;
+        }
+        let exit = r.agent_exit.captures(line);
+        let stderr = exit.is_none() && r.agent_stderr.is_match(&e.message);
+        let timeout = is_timeout(line);
+        let process = r.process.captures(line);
+        if exit.is_none() && !stderr && !timeout && process.is_none() {
+            continue;
+        }
+        let done =
+            |a: &AgentRun| a.exit.is_some() && exit.is_some() || a.stderr.is_some() && stderr;
+        let i = match open.get(&key) {
+            Some(&i) if !done(&out[i]) => i,
+            // a call without a known argument line
+            _ => {
+                open.insert(key, out.len());
+                out.push(AgentRun::default());
+                out.len() - 1
+            }
+        };
+        let a = &mut out[i];
+        if let Some(c) = exit {
+            a.exit = c[1].parse().ok();
+        } else if let Some(c) = process {
+            a.process = Some(c[1].to_lowercase());
+        } else if stderr {
+            a.stderr = Some(e.idx);
+        } else if timeout {
+            a.timeout = Some((e.idx, error_line(line)));
+        }
     }
-    r.errors.push(line);
+    out
+}
+
+impl Run {
+    /// State of this run with a one-line reason. `complete` is set when the run
+    /// has a result: compliant; not compliant and no remediation script
+    /// started; a remediation script that failed or was followed by a
+    /// detection; a script error or a timeout.
+    fn finish(&mut self) {
+        const WHAT: [&str; 3] = [
+            "detection script",
+            "remediation script",
+            "detection script after the remediation",
+        ];
+        let ex = |c: Option<i64>| c.map(|c| format!(" (exit {c})")).unwrap_or_default();
+        let exits = [self.detect_exit, self.remediate_exit, self.post_exit];
+        let post = self.post_detect.or(self.post_exit.map(|c| c == 0));
+        let pre = self.pre_detect.or(self.detect_exit.map(|c| c == 0));
+        let unread = (0..3).find_map(|p| self.w.unread[p].map(|e| (p, e)));
+        let syntax = (0..3)
+            .filter(|p| exits[*p].is_some_and(|c| c != 0))
+            .find_map(|p| self.w.syntax[p].clone().map(|(e, t)| (p, e, t)));
+        let (state, reason, evidence, complete) = if let Some((e, t)) = &self.w.timeout {
+            ("timeout", format!("script timed out: {t}"), Some(*e), true)
+        } else if let Some((p, e)) = unread {
+            let real = exits[p]
+                .map(|c| format!("; the process ended with exit {c}"))
+                .unwrap_or_default();
+            (
+                "script error",
+                format!(
+                    "the result of the {} could not be read, the exit code 0 in HealthScripts.log is not its result{real}",
+                    WHAT[p]
+                ),
+                Some(e),
+                true,
+            )
+        } else if let Some((p, e, t)) = syntax {
+            (
+                "script error",
+                format!(
+                    "the {} has a syntax error and did not run{}: {t}",
+                    WHAT[p],
+                    ex(exits[p])
+                ),
+                e,
+                true,
+            )
+        } else if self.remediation_ran && self.remediate_exit.is_some_and(|c| c != 0) {
+            let after = match post {
+                Some(true) => ", detection afterwards compliant",
+                Some(false) => ", detection afterwards still not compliant",
+                None => ", no detection afterwards",
+            };
+            (
+                "remediation failed",
+                format!(
+                    "remediation script failed{}{after}",
+                    ex(self.remediate_exit)
+                ),
+                self.w.exit_event[1],
+                true,
+            )
+        } else if self.remediation_ran && post == Some(false) {
+            (
+                "remediation failed",
+                format!(
+                    "remediation ran{}, detection afterwards still not compliant{}",
+                    ex(self.remediate_exit),
+                    ex(self.post_exit)
+                ),
+                self.w.exit_event[2],
+                true,
+            )
+        } else if self.remediation_ran && post == Some(true) {
+            (
+                "remediated",
+                format!(
+                    "not compliant before, compliant after remediation{}",
+                    ex(self.remediate_exit)
+                ),
+                self.w.exit_event[2],
+                true,
+            )
+        } else if self.remediation_ran {
+            (
+                "unknown",
+                format!(
+                    "remediation ran{}, no detection result afterwards",
+                    ex(self.remediate_exit)
+                ),
+                None,
+                false,
+            )
+        } else if self.w.remediation_started {
+            (
+                "unknown",
+                "remediation script started, no result in the log".into(),
+                None,
+                false,
+            )
+        } else if pre == Some(true) {
+            (
+                "compliant",
+                format!("detection compliant{}", ex(self.detect_exit)),
+                self.w.exit_event[0],
+                true,
+            )
+        } else if pre == Some(false) {
+            let why = if self.w.no_script {
+                "the policy has no remediation script"
+            } else {
+                "no remediation run seen"
+            };
+            (
+                "not compliant",
+                format!("detection not compliant{}, {why}", ex(self.detect_exit)),
+                self.w.exit_event[0],
+                true,
+            )
+        } else if let Some((e, t)) = self.w.errors.last() {
+            (
+                "script error",
+                format!("no result, error in the run: {t}"),
+                *e,
+                true,
+            )
+        } else {
+            (
+                "unknown",
+                "the run has no result in the log".into(),
+                None,
+                false,
+            )
+        };
+        self.remediation_note = if self.remediation_ran {
+            None
+        } else if self.w.remediation_started {
+            Some("started, no result".into())
+        } else if pre == Some(true) && unread.is_none() {
+            Some("not needed".into())
+        } else if self.w.no_script {
+            Some("no remediation script".into())
+        } else {
+            Some("not run".into())
+        };
+        self.state = state.into();
+        self.reason = reason;
+        self.evidence = evidence;
+        self.complete = complete;
+    }
+
+    /// Whether the problem was still there after this run.
+    fn problem_present(&self) -> Option<bool> {
+        match self.state.as_str() {
+            "compliant" | "remediated" => Some(false),
+            "not compliant" => Some(true),
+            "remediation failed" => {
+                Some(self.post_detect.or(self.post_exit.map(|c| c == 0)) != Some(true))
+            }
+            _ => None,
+        }
+    }
+
+    /// Fill what the log lines did not show from a result JSON.
+    fn apply_result(&mut self, j: &serde_json::Value) {
+        self.w.reported = true;
+        let t = |k: &str| find_key(j, k).and_then(text_of);
+        let n = |k: &str| find_key(j, k).and_then(int_of);
+        fn fill<T>(slot: &mut Option<T>, v: Option<T>) {
+            if slot.is_none() {
+                *slot = v;
+            }
+        }
+        fill(&mut self.w.out[0], t("PreRemediationDetectScriptOutput"));
+        fill(&mut self.w.err[0], t("PreRemediationDetectScriptError"));
+        fill(&mut self.w.out[1], t("RemediationScriptOutputDetails"));
+        fill(&mut self.w.err[1], t("RemediationScriptErrorDetails"));
+        fill(&mut self.w.out[2], t("PostRemediationDetectScriptOutput"));
+        fill(&mut self.w.err[2], t("PostRemediationDetectScriptError"));
+        if self.complete {
+            return;
+        }
+        for (p, k) in [
+            "PreRemediationDetectScriptError",
+            "RemediationScriptErrorDetails",
+            "PostRemediationDetectScriptError",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(v) = find_key(j, k).and_then(|v| v.as_str()) {
+                if re().syntax.is_match(v) {
+                    self.w.syntax[p] = Some((self.event, syntax_message(v)));
+                }
+            }
+        }
+        fill(
+            &mut self.detect_exit,
+            n("FirstDetectExitCode").or_else(|| n("DetectionScriptExitCode")),
+        );
+        fill(&mut self.post_exit, n("LastDetectExitCode"));
+        if let Some(rx) = n("RemediationExitCode").or_else(|| n("RemediationScriptExitCode")) {
+            self.remediation_ran = true;
+            // RemediationStatus 2 (detection afterwards still not compliant)
+            // comes with RemediationExitCode 1 also when the script ended with
+            // exit 0: not the exit code of the script
+            if n("RemediationStatus") != Some(2) {
+                fill(&mut self.remediate_exit, Some(rx));
+            }
+        }
+        if let Some(ec) = n("ErrorCode").filter(|c| *c != 0) {
+            let line = format!(
+                "ErrorCode {ec} (0x{:08X}) in the reported result",
+                ec as u32
+            );
+            self.w.errors.push((self.event, line));
+        }
+        fill(
+            &mut self.context,
+            find_key(j, "RunAsAccount")
+                .and_then(account)
+                .map(|s| s.to_string()),
+        );
+    }
 }
 
 fn set_context(r: &mut Remediation, v: &str) {
     let v = v.to_ascii_lowercase();
     let c = match v.as_str() {
-        "system" | "0" => "system",
-        "user" | "1" => "user",
+        "system" => "system",
+        "user" => "user",
         _ => return,
     };
     r.context = Some(c.to_string());
+}
+
+fn entry<'a>(out: &'a mut BTreeMap<String, Remediation>, id: &str) -> &'a mut Remediation {
+    let id = id.to_lowercase();
+    out.entry(id.clone())
+        .or_insert_with(|| Remediation::new(&id))
+}
+
+fn set_log_name(r: &mut Remediation, n: &str) {
+    if r.name.is_none() {
+        r.name = Some(n.trim().to_string());
+        r.name_source = Some("log".into());
+    }
 }
 
 fn add_version(r: &mut Remediation, v: &str) {
     if !r.versions.iter().any(|x| x == v) {
         r.versions.push(v.to_string());
     }
-}
-
-/// Per-run position: 0 detection, 1 remediation, 2 detection after
-/// remediation. The IME writes `std output`/`err output` after the exit code
-/// of the same script, so output lines belong to the phase of the last exit
-/// code seen.
-#[derive(Default, Clone, Copy)]
-struct RunPos {
-    phase: u8,
 }
 
 /// Build the remediation summaries from the events (HealthScripts and [HS]
@@ -244,156 +712,255 @@ pub fn build(
 ) -> Vec<Remediation> {
     let r = re();
     let mut out: BTreeMap<String, Remediation> = BTreeMap::new();
-    let mut pos: HashMap<String, RunPos> = HashMap::new();
-    let mut ctx: HashMap<(String, String), String> = HashMap::new();
+    let agent: HashMap<String, AgentRun> = agent_runs(events)
+        .into_iter()
+        .filter(|a| !a.unsure)
+        .filter_map(|a| a.process.clone().map(|p| (p, a)))
+        .collect();
+    // log and thread -> policy of the run that is open there
+    let mut open: HashMap<(String, String), String> = HashMap::new();
+    let mut session: HashMap<(String, String), String> = HashMap::new();
 
     for e in events.iter().filter(|e| is_hs(e)) {
         let m = e.message.as_str();
         let first = e.first_line();
-        let key = (e.file.clone(), e.thread.clone());
+        let key = log_key(e);
+        if let Some(c) = r.session.captures(first) {
+            session.insert(key.clone(), c[1].to_lowercase());
+        }
         // names and versions may sit in any [HS] line (JSON fragments)
         for c in r.name_after.captures_iter(m) {
-            let rem = out
-                .entry(c[1].to_lowercase())
-                .or_insert_with(|| Remediation::new(&c[1].to_lowercase()));
-            if rem.name.is_none() {
-                rem.name = Some(c[2].trim().to_string());
-                rem.name_source = Some("log".into());
-            }
+            set_log_name(entry(&mut out, &c[1]), &c[2]);
         }
         for c in r.name_before.captures_iter(m) {
-            let rem = out
-                .entry(c[2].to_lowercase())
-                .or_insert_with(|| Remediation::new(&c[2].to_lowercase()));
-            if rem.name.is_none() {
-                rem.name = Some(c[1].trim().to_string());
-                rem.name_source = Some("log".into());
-            }
+            set_log_name(entry(&mut out, &c[2]), &c[1]);
         }
         for c in r.version_path.captures_iter(m) {
-            let id = c[1].to_lowercase();
-            add_version(
-                out.entry(id.clone())
-                    .or_insert_with(|| Remediation::new(&id)),
-                &c[2],
-            );
+            add_version(entry(&mut out, &c[1]), &c[2]);
         }
 
-        let id = if let Some(c) = r.start.captures(first) {
-            let id = c[1].to_lowercase();
-            ctx.insert(key.clone(), id.clone());
-            let rem = out
-                .entry(id.clone())
-                .or_insert_with(|| Remediation::new(&id));
-            rem.runs += 1;
-            if rem.first_event.is_none() {
-                rem.first_event = Some(e.idx);
+        // results are written for all policies after the last run: each one
+        // belongs to the policy it names, not to the run before it
+        if m.contains("PreRemediationDetectScript") || m.contains("RemediationScriptErrorDetails") {
+            for v in json_objects(m) {
+                let id = find_key(&v, "PolicyId")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_lowercase())
+                    .or_else(|| open.get(&key).cloned());
+                let Some(id) = id.filter(|i| is_guid(i)) else {
+                    continue;
+                };
+                let rem = entry(&mut out, &id);
+                if rem.events.last() != Some(&e.idx) {
+                    rem.events.push(e.idx);
+                }
+                // `old result` and sent reports describe earlier runs
+                if !r.new_result.is_match(first) {
+                    continue;
+                }
+                if rem.run_list.is_empty() {
+                    rem.run_list.push(Run {
+                        source: "reported result".into(),
+                        event: Some(e.idx),
+                        ..Default::default()
+                    });
+                }
+                if let Some(run) = rem.run_list.last_mut().filter(|x| !x.w.reported) {
+                    run.finish();
+                    run.apply_result(&v);
+                }
             }
-            rem.last_event = Some(e.idx);
-            rem.last_run_error = false;
-            // a new run: results of the previous run no longer describe the state
-            rem.detect_exit = None;
-            rem.pre_detect = None;
-            rem.remediation_ran = false;
-            rem.remediate_exit = None;
-            rem.post_exit = None;
-            rem.post_detect = None;
-            pos.insert(id.clone(), RunPos::default());
-            if let Some(u) = r.for_user.captures(first) {
-                set_context(
-                    rem,
-                    if u[1].eq_ignore_ascii_case(SYSTEM_USER) {
-                        "system"
-                    } else {
-                        "user"
-                    },
-                );
-            }
-            id
-        } else if let Some(c) = r.pre.captures(first).or_else(|| r.post.captures(first)) {
-            c[1].to_lowercase()
-        } else if let Some(id) = ctx.get(&key) {
-            id.clone()
-        } else {
+            open.remove(&key);
             continue;
+        }
+
+        let run_start = r.run_start.captures(first).map(|c| c[1].to_lowercase());
+        let script_start = r.script_start.captures(first).map(|c| c[1].to_lowercase());
+        if let Some(id) = run_start.clone().or_else(|| script_start.clone()) {
+            let rem = entry(&mut out, &id);
+            let goes_on = run_start.is_none()
+                && open.get(&key) == Some(&id)
+                && rem.run_list.last().is_some_and(|x| {
+                    // the first script of a run, or the next one after a
+                    // detection that was not compliant
+                    x.w.key == key && (!x.w.started || x.w.phase > 0)
+                });
+            if !goes_on {
+                if rem.first_event.is_none() {
+                    rem.first_event = Some(e.idx);
+                }
+                rem.last_event = Some(e.idx);
+                rem.runs += 1;
+                rem.run_list.push(Run {
+                    source: "log".into(),
+                    event: Some(e.idx),
+                    user_id: session.get(&key).cloned(),
+                    w: Work {
+                        key: key.clone(),
+                        first: e.utc,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                open.insert(key.clone(), id.clone());
+            }
+            if let Some(x) = rem.run_list.last_mut() {
+                x.w.started |= script_start.is_some();
+            }
+        } else if r.run_over.is_match(first) {
+            open.remove(&key);
+            continue;
+        }
+
+        let named = r.pre.captures(first).or_else(|| r.post.captures(first));
+        let id = match (open.get(&key), &named) {
+            (Some(id), None) => id.clone(),
+            (Some(id), Some(c)) if c[1].eq_ignore_ascii_case(id) => id.clone(),
+            // the start of the run is not in the log
+            (_, Some(c)) => {
+                let id = c[1].to_lowercase();
+                let rem = entry(&mut out, &id);
+                rem.first_event.get_or_insert(e.idx);
+                rem.last_event = Some(e.idx);
+                rem.runs += 1;
+                rem.run_list.push(Run {
+                    source: "log".into(),
+                    event: Some(e.idx),
+                    cut: true,
+                    user_id: session.get(&key).cloned(),
+                    w: Work {
+                        key: key.clone(),
+                        started: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                open.insert(key.clone(), id.clone());
+                id
+            }
+            (None, None) => continue,
         };
-        let rem = out
-            .entry(id.clone())
-            .or_insert_with(|| Remediation::new(&id));
+        let rem = entry(&mut out, &id);
         if rem.events.last() != Some(&e.idx) {
             rem.events.push(e.idx);
-        }
-        let p = pos.entry(id.clone()).or_default();
-
-        let mut is_output = false;
-        if let Some(c) = r.detect_exit.captures(first) {
-            let v = c[1].parse().ok();
-            // output lines follow their exit-code line: after the remediation
-            // exit code, the next script exit code is the detection afterwards
-            if p.phase >= 2 || (p.phase == 1 && rem.remediation_ran) {
-                rem.post_exit = v;
-                p.phase = 2;
-            } else {
-                rem.detect_exit = v;
-            }
-        } else if let Some(c) = r.pre.captures(first) {
-            rem.pre_detect = Some(c[2].eq_ignore_ascii_case("true"));
-            p.phase = 1;
-        } else if let Some(c) = r.rem_exit.captures(first) {
-            rem.remediation_ran = true;
-            rem.remediate_exit = c[1].parse().ok();
-            p.phase = 1;
-        } else if let Some(c) = r.post.captures(first) {
-            rem.post_detect = Some(c[2].eq_ignore_ascii_case("true"));
-            p.phase = 2;
-        } else if let Some(c) = r.stderr.captures(m) {
-            is_output = true;
-            let t = clip(&c[1]);
-            if !t.is_empty() {
-                match p.phase {
-                    0 => rem.detect_error = Some(t),
-                    1 => rem.remediate_error = Some(t),
-                    _ => rem.post_error = Some(t),
-                }
-            }
-        } else if let Some(c) = r.stdout.captures(m) {
-            is_output = true;
-            let t = clip(&c[1]);
-            if !t.is_empty() {
-                match p.phase {
-                    0 => rem.detect_output = Some(t),
-                    1 => rem.remediate_output = Some(t),
-                    _ => rem.post_output = Some(t),
-                }
-            }
         }
         if let Some(c) = r.version_kv.captures(first) {
             add_version(rem, &c[1]);
         }
-        if let Some(c) = r.context.captures(first) {
-            set_context(rem, c.get(1).or(c.get(2)).map_or("", |x| x.as_str()));
-        }
-        if let Some(c) = r.run_as.captures(m) {
-            set_context(rem, &c[1]);
-        }
         if let Some(c) = r.schedule.captures(m) {
             rem.schedule = Some(c[1].chars().take(200).collect());
         }
-        // script output is shown as such; it does not make the run an error
-        if is_output {
-        } else if r.timeout.is_match(first) {
-            rem.timeout = true;
-            rem.last_run_error = true;
-            push_error(rem, first);
+        let Some(x) = rem.run_list.last_mut() else {
+            continue;
+        };
+        if let (Some(a), Some(b)) = (x.w.first, e.utc) {
+            x.duration_s = Some((b - a).num_milliseconds() as f64 / 1000.0);
+        }
+        if let Some(c) = r.for_user.captures(first) {
+            let system = c[1].eq_ignore_ascii_case(SYSTEM_USER);
+            x.context = Some(if system { "system" } else { "user" }.into());
+        }
+        if let Some(c) = r.context.captures(first) {
+            let v = c.get(1).or(c.get(2)).map_or("", |x| x.as_str());
+            x.context = Some(v.to_ascii_lowercase());
+        }
+        if let Some(c) = r.version_path.captures(first) {
+            x.version.get_or_insert_with(|| c[2].to_string());
+        }
+        if let Some(c) = r.process.captures(first) {
+            x.w.process[x.w.phase] = Some(c[1].to_lowercase());
+        }
+
+        let p = x.w.phase;
+        if let Some(c) = r.pre.captures(first) {
+            let ok = c[2].eq_ignore_ascii_case("true");
+            x.pre_detect = Some(ok);
+            x.w.exit_event[0] = Some(e.idx);
+            if ok {
+                open.remove(&key);
+            } else {
+                x.w.phase = 1;
+            }
+        } else if let Some(c) = r.post.captures(first) {
+            x.post_detect = Some(c[2].eq_ignore_ascii_case("true"));
+            x.remediation_ran = true;
+            x.w.exit_event[2] = Some(e.idx);
+            open.remove(&key);
+        } else if r.no_script.is_match(first) {
+            x.w.no_script = true;
+            open.remove(&key);
+        } else if r.kick_off.is_match(first) {
+            x.w.remediation_started = true;
+        } else if let Some(c) = r.rem_exit.captures(first) {
+            x.remediation_ran = true;
+            x.remediate_exit = c[1].parse().ok();
+            x.w.exit_event[1] = Some(e.idx);
+            x.w.phase = 2;
+        } else if let Some(c) = r.detect_exit.captures(first) {
+            let v = c[1].parse().ok();
+            if x.remediation_ran {
+                x.post_exit = v;
+                x.w.exit_event[2] = Some(e.idx);
+            } else {
+                x.detect_exit = v;
+                x.w.exit_event[0] = Some(e.idx);
+            }
+        } else if let Some(c) = r.returned.captures(first) {
+            // the only exit code the IME writes for the detection afterwards
+            if p == 2 {
+                x.post_exit = c[1].parse().ok();
+                x.w.exit_event[2] = Some(e.idx);
+            }
+        } else if let Some(c) = r.process_done.captures(first) {
+            x.w.done[p] = c[1].parse().ok();
+        } else if r.unread_exit.is_match(first) {
+            x.w.unread[p] = Some(e.idx);
+            x.w.errors.push((Some(e.idx), error_line(first)));
+        } else if let Some(c) = r.stderr.captures(m) {
+            if r.syntax.is_match(m) {
+                x.w.syntax[p] = Some((Some(e.idx), syntax_message(&c[1])));
+            }
+            let t = clip(&c[1]);
+            if !t.is_empty() {
+                x.w.err[p] = Some(t);
+            }
+        } else if let Some(c) = r.stdout.captures(m) {
+            let t = clip(&c[1]);
+            if !t.is_empty() {
+                x.w.out[p] = Some(t);
+            }
+        } else if r.detect_stderr.is_match(first) {
+            // the error stream again; no error of the run
+        } else if is_timeout(first) {
+            x.w.timeout = Some((e.idx, error_line(first)));
+            x.w.errors.push((Some(e.idx), error_line(first)));
         } else if e.level == Level::Error
             || (e.level == Level::Warning && r.failure.is_match(first))
         {
-            rem.last_run_error = true;
-            push_error(rem, first);
+            x.w.errors.push((Some(e.idx), error_line(first)));
         }
-        if m.contains("PreRemediationDetectScript") || m.contains("RemediationScriptErrorDetails") {
-            for v in json_objects(m) {
-                apply_result(rem, &v);
+    }
+
+    // what AgentExecutor.log knows about the processes of a run
+    for x in out.values_mut().flat_map(|r| r.run_list.iter_mut()) {
+        for p in 0..3 {
+            let a = x.w.process[p].as_ref().and_then(|g| agent.get(g));
+            if let Some(t) = a.and_then(|a| a.timeout.clone()) {
+                x.w.timeout.get_or_insert(t);
+            }
+            if let Some(t) = a.and_then(|a| a.output.clone()) {
+                x.w.out[p] = Some(t);
+            }
+            if x.w.unread[p].is_none() {
+                continue;
+            }
+            // without its exit code file the IME goes on with 0: right when the
+            // process did end with 0, otherwise no result
+            let real = a.and_then(|a| a.exit).or(x.w.done[p]);
+            if real == Some(0) {
+                x.w.unread[p] = None;
+            } else {
+                x.set_exit(p, real);
             }
         }
     }
@@ -422,9 +989,7 @@ pub fn build(
             // a platform script (same registry tree) or nothing remediation-specific
             continue;
         }
-        let rem = out
-            .entry(id.clone())
-            .or_insert_with(|| Remediation::new(&id));
+        let rem = entry(&mut out, &id);
         if rem.context.is_none() {
             set_context(
                 rem,
@@ -437,7 +1002,7 @@ pub fn build(
         }
         match json {
             Some(j) if is_remediation_json || v.name.eq_ignore_ascii_case("Result") => {
-                apply_result(rem, &j);
+                registry_result(rem, &j);
             }
             _ => {
                 if rem.registry.len() < MAX_REGISTRY {
@@ -459,9 +1024,7 @@ pub fn build(
         };
         let id = c[1].to_lowercase();
         // scripts of policies without any other trace still form an entry
-        let rem = out
-            .entry(id.clone())
-            .or_insert_with(|| Remediation::new(&id));
+        let rem = entry(&mut out, &id);
         add_version(rem, &c[2]);
         let sf = script_file(path, &c[2], &c[3], data);
         if !rem.scripts.contains(&sf) {
@@ -480,9 +1043,7 @@ pub fn build(
         rem.versions.sort_by_key(|v| v.parse::<u64>().unwrap_or(0));
         rem.scripts
             .sort_by(|a, b| (&a.version, &a.role).cmp(&(&b.version, &b.role)));
-        let (s, why) = state(rem);
-        rem.state = s.into();
-        rem.reason = why;
+        conclude(rem);
     }
     list.sort_by_key(|x| (state_rank(&x.state), std::cmp::Reverse(x.runs)));
     list
@@ -498,7 +1059,8 @@ fn script_file(path: &str, ver: &str, file: &str, data: &[u8]) -> ScriptFile {
     } else {
         "other"
     };
-    let text = crate::text::decode(data);
+    // before the lines are cut
+    let (text, _) = crate::secrets::clean_text(crate::text::decode(data));
     let hash = Sha256::digest(data);
     ScriptFile {
         role: role.into(),
@@ -587,52 +1149,31 @@ fn int_of(v: &serde_json::Value) -> Option<i64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-/// Apply a result JSON (registry `Result` value or a log fragment). Values
-/// from the logs win; the JSON fills what the logs did not show.
-fn apply_result(rem: &mut Remediation, j: &serde_json::Value) {
+/// The last reported result in the registry: its fields, and the only run when
+/// the logs have none. A run in the logs keeps its own result; only output
+/// texts are filled, when the registry shows the same exit codes.
+fn registry_result(rem: &mut Remediation, j: &serde_json::Value) {
     let t = |k: &str| find_key(j, k).and_then(text_of);
     let n = |k: &str| find_key(j, k).and_then(int_of);
-    fn fill<T>(slot: &mut Option<T>, v: Option<T>) {
-        if slot.is_none() {
-            *slot = v;
-        }
-    }
-    fill(
-        &mut rem.detect_output,
-        t("PreRemediationDetectScriptOutput"),
-    );
-    fill(&mut rem.detect_error, t("PreRemediationDetectScriptError"));
-    fill(&mut rem.remediate_error, t("RemediationScriptErrorDetails"));
-    fill(&mut rem.post_output, t("PostRemediationDetectScriptOutput"));
-    fill(&mut rem.post_error, t("PostRemediationDetectScriptError"));
-    fill(
-        &mut rem.detect_exit,
-        n("FirstDetectExitCode").or_else(|| n("DetectionScriptExitCode")),
-    );
-    let rx = n("RemediationExitCode").or_else(|| n("RemediationScriptExitCode"));
-    if rem.remediate_exit.is_none() && rx.is_some() {
-        rem.remediate_exit = rx;
-        rem.remediation_ran = true;
-    }
-    fill(&mut rem.post_exit, n("LastDetectExitCode"));
     if rem.name.is_none() {
         if let Some(nm) = t("PolicyName").or_else(|| t("DisplayName")) {
             rem.name = Some(nm);
             rem.name_source = Some("registry".into());
         }
     }
-    if let Some(ec) = n("ErrorCode").filter(|c| *c != 0) {
-        push_error(
-            rem,
-            &format!(
-                "ErrorCode {ec} (0x{:08X}) in the reported result",
-                ec as u32
-            ),
-        );
-        rem.last_run_error = true;
+    if rem.run_list.is_empty() {
+        rem.run_list.push(Run {
+            source: "reported result".into(),
+            ..Default::default()
+        });
     }
-    if let Some(d) = t("ErrorDetails") {
-        push_error(rem, &d);
+    if let Some(x) = rem.run_list.last_mut() {
+        x.finish();
+        let same = n("FirstDetectExitCode").is_none_or(|c| Some(c) == x.detect_exit)
+            && n("LastDetectExitCode").is_none_or(|c| Some(c) == x.post_exit);
+        if !x.complete || same {
+            x.apply_result(j);
+        }
     }
     for k in [
         "Result",
@@ -640,92 +1181,199 @@ fn apply_result(rem: &mut Remediation, j: &serde_json::Value) {
         "RemediationStatus",
         "ComplianceStateLastSync",
         "InternalVersion",
+        "ErrorCode",
+        "ErrorDetails",
     ] {
         if let Some(v) = find_key(j, k).filter(|v| !v.is_object() && !v.is_array()) {
             if rem.registry.len() < MAX_REGISTRY {
-                rem.registry.push((
-                    format!("Result · {k}"),
-                    v.to_string().trim_matches('"').to_string(),
-                ));
+                rem.registry
+                    .push((format!("Result · {k}"), text_of(v).unwrap_or_default()));
             }
         }
     }
 }
 
-/// State of the last known run, with a one-line reason.
-fn state(r: &Remediation) -> (&'static str, String) {
-    let ex = |c: Option<i64>| c.map(|c| format!(" (exit {c})")).unwrap_or_default();
-    if r.last_run_error || r.timeout {
-        let what = if r.timeout { "timeout" } else { "error" };
-        return (
-            "error",
-            format!(
-                "{what} in the last run: {}",
-                r.errors.last().cloned().unwrap_or_default()
-            ),
-        );
+impl Run {
+    fn set_exit(&mut self, phase: usize, v: Option<i64>) {
+        match phase {
+            0 => {
+                self.detect_exit = v;
+                if self.w.unread[0].is_some() {
+                    self.pre_detect = None;
+                }
+            }
+            1 => self.remediate_exit = v,
+            _ => {
+                self.post_exit = v;
+                if self.w.unread[2].is_some() {
+                    self.post_detect = None;
+                }
+            }
+        }
     }
-    if r.remediation_ran {
-        if r.post_detect == Some(false) {
-            return (
-                "failing",
-                format!(
-                    "remediation ran{}, detection afterwards still not compliant{}",
-                    ex(r.remediate_exit),
-                    ex(r.post_exit)
-                ),
-            );
-        }
-        if r.remediate_exit.is_some_and(|c| c != 0) {
-            return (
-                "failing",
-                format!("remediation script failed{}", ex(r.remediate_exit)),
-            );
-        }
-        if r.post_detect == Some(true) || r.post_exit == Some(0) {
-            return (
-                "remediated",
-                format!(
-                    "not compliant before, compliant after remediation{}",
-                    ex(r.remediate_exit)
-                ),
-            );
-        }
-        return (
-            "unknown",
-            format!(
-                "remediation ran{}, no detection result afterwards",
-                ex(r.remediate_exit)
-            ),
-        );
+}
+
+/// Message of a syntax error: the line before `CategoryInfo`.
+fn syntax_message(t: &str) -> String {
+    let lines: Vec<&str> = t.lines().map(|l| l.trim()).collect();
+    lines
+        .iter()
+        .position(|l| l.contains("CategoryInfo"))
+        .and_then(|i| i.checked_sub(1))
+        .map(|i| lines[i])
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// State of the policy from its last run with a result; the other runs are
+/// history.
+fn conclude(rem: &mut Remediation) {
+    for x in rem.run_list.iter_mut() {
+        x.finish();
     }
-    match (r.pre_detect, r.detect_exit) {
-        (Some(true), _) => ("ok", format!("detection compliant{}", ex(r.detect_exit))),
-        (Some(false), _) => (
-            "issue",
-            format!(
-                "detection not compliant{}, no remediation run seen",
-                ex(r.detect_exit)
-            ),
-        ),
-        (None, Some(0)) => ("ok", "detection exit 0".into()),
-        (None, Some(c)) => ("issue", format!("detection exit {c}")),
-        (None, None) if r.detect_error.is_some() || r.remediate_error.is_some() => {
-            ("error", "script error output reported".into())
+    for x in &rem.run_list {
+        match rem.history.iter_mut().find(|h| h.state == x.state) {
+            Some(h) => {
+                h.count += 1;
+                h.last_event = x.event;
+            }
+            None => rem.history.push(StateCount {
+                state: x.state.clone(),
+                count: 1,
+                last_event: x.event,
+                last: None,
+            }),
         }
-        _ => ("unknown", "no result in the sources".into()),
     }
+    rem.history.sort_by_key(|h| std::cmp::Reverse(h.count));
+    rem.complete_runs = rem
+        .run_list
+        .iter()
+        .filter(|x| x.complete && x.source == "log")
+        .count();
+    if let Some(c) = rem.run_list.iter().rev().find_map(|x| x.context.clone()) {
+        rem.context = Some(c);
+    }
+    let pick = rem
+        .run_list
+        .iter()
+        .rposition(|x| x.complete)
+        .or(rem.run_list.len().checked_sub(1));
+    let Some(i) = pick else {
+        rem.state = "unknown".into();
+        rem.reason = "no run in the sources".into();
+        return;
+    };
+    let x = &rem.run_list[i];
+    rem.result_event = x.event;
+    rem.duration_s = x.duration_s;
+    rem.detect_exit = x.detect_exit;
+    rem.pre_detect = x.pre_detect;
+    rem.remediation_ran = x.remediation_ran;
+    rem.remediation_note = x.remediation_note.clone();
+    rem.remediate_exit = x.remediate_exit;
+    rem.post_exit = x.post_exit;
+    rem.post_detect = x.post_detect;
+    [rem.detect_output, rem.remediate_output, rem.post_output] = x.w.out.clone();
+    [rem.detect_error, rem.remediate_error, rem.post_error] = x.w.err.clone();
+    let mut errors: Vec<String> = Vec::new();
+    for (_, t) in &x.w.errors {
+        if !errors.contains(t) {
+            errors.push(t.clone());
+        }
+    }
+    errors.drain(..errors.len().saturating_sub(MAX_ERRORS));
+    rem.errors = errors;
+    rem.timeout = x.state == "timeout";
+    rem.problem_present = x.problem_present();
+    rem.state = x.state.clone();
+    rem.reason = x.reason.clone();
+    if x.source != "log" {
+        rem.reason += " (last reported result, no run in the logs)";
+    } else if i + 1 < rem.run_list.len() {
+        rem.reason += "; a later run has no result in the log";
+    }
+}
+
+pub fn is_failed(state: &str) -> bool {
+    matches!(state, "timeout" | "script error" | "remediation failed")
 }
 
 pub fn state_rank(s: &str) -> u8 {
     match s {
-        "error" => 0,
-        "failing" => 1,
-        "issue" => 2,
+        "timeout" | "script error" => 0,
+        "remediation failed" => 1,
+        "not compliant" => 2,
         "unknown" => 3,
         "remediated" => 4,
         _ => 5,
     }
+}
+
+/// `54 of 55 runs compliant (last 2026-12-18 …)`, most frequent state first.
+pub fn history_text(x: &Remediation) -> String {
+    let n = x.run_list.len();
+    x.history
+        .iter()
+        .map(|h| {
+            let last = h.last.as_ref().map(|t| format!(", last {t}"));
+            format!(
+                "{} in {} of {n} runs{}",
+                h.state,
+                h.count,
+                last.unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Detector hits: (detector, subject, events). A failure of the last run with a
+/// result is reported as such, failures before it as history. Error stream
+/// output counts by the exit code of its script.
+pub fn detector_hits(
+    events: &[Event],
+    list: &[Remediation],
+) -> Vec<(&'static str, Option<String>, Vec<usize>)> {
+    let mut out = Vec::new();
+    for x in list {
+        let of = |s: &dyn Fn(&str) -> bool| -> Vec<usize> {
+            x.run_list
+                .iter()
+                .filter(|r| s(&r.state))
+                .filter_map(|r| r.evidence)
+                .collect()
+        };
+        let id = Some(x.id.clone());
+        for (state, det) in [
+            ("remediation failed", "remediation_failed"),
+            ("script error", "remediation_script_error"),
+        ] {
+            let ev = of(&|s| s == state);
+            if !ev.is_empty() && x.state == state {
+                out.push((det, id.clone(), ev));
+            }
+        }
+        let before = of(&|s| is_failed(s) && s != x.state);
+        if !before.is_empty() {
+            out.push(("remediation_failed_before", id, before));
+        }
+    }
+    let mut std: BTreeMap<(&'static str, Option<String>), Vec<usize>> = BTreeMap::new();
+    for a in agent_runs(events) {
+        let Some(e) = a.stderr else { continue };
+        let det = if a.exit == Some(0) {
+            "script_stderr_exit_0"
+        } else {
+            "script_stderr"
+        };
+        let id = a.id.filter(|_| !a.unsure);
+        std.entry((det, id)).or_default().push(e);
+    }
+    out.extend(std.into_iter().map(|((d, i), v)| (d, i, v)));
+    out
 }
 
 // ---------------------------------------------------------------- names file
@@ -1001,10 +1649,11 @@ mod tests {
         let list = build(&ev, &[], &[], &BTreeMap::new());
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].id, P3);
-        assert_eq!(list[0].state, "error");
+        assert_eq!(list[0].state, "timeout");
         assert!(list[0].timeout);
         let p1 = list.iter().find(|r| r.id == P1).unwrap();
-        // the error line of P1 makes the run an error: it is shown first after the timeout
+        // the error stream is no error of its own
+        assert_eq!(p1.state, "remediation failed");
         assert_eq!(p1.detect_exit, Some(1));
         assert_eq!(p1.pre_detect, Some(false));
         assert!(p1.remediation_ran);
@@ -1021,7 +1670,7 @@ mod tests {
         assert_eq!(p1.runs, 1);
         assert_eq!(p1.events.len(), 9);
         let p2 = list.iter().find(|r| r.id == P2).unwrap();
-        assert_eq!(p2.state, "ok");
+        assert_eq!(p2.state, "compliant");
         assert_eq!(p2.name.as_deref(), Some("Contoso Cleanup"));
         assert_eq!(p2.context.as_deref(), Some("user"));
         assert_eq!(p2.versions, vec!["2".to_string()]);
@@ -1082,7 +1731,7 @@ mod tests {
         let ev = events(&s);
         let l = build(&ev, &[], &[], &BTreeMap::new());
         assert_eq!(l[0].runs, 2);
-        assert_eq!(l[0].state, "failing");
+        assert_eq!(l[0].state, "remediation failed");
         assert_eq!(l[0].label(), "Remediation 11111111");
         // detection-only (no remediation script)
         let mut s = String::new();
@@ -1102,7 +1751,7 @@ mod tests {
             1,
         );
         let l = build(&events(&s), &[], &[], &BTreeMap::new());
-        assert_eq!(l[0].state, "issue");
+        assert_eq!(l[0].state, "not compliant");
     }
 
     #[test]
@@ -1133,7 +1782,7 @@ mod tests {
         assert_eq!(r.remediate_exit, Some(1));
         assert_eq!(r.detect_exit, Some(1));
         assert_eq!(r.post_exit, Some(1));
-        assert_eq!(r.state, "failing");
+        assert_eq!(r.state, "remediation failed");
         assert!(r
             .registry
             .iter()
@@ -1207,6 +1856,387 @@ mod tests {
         let l = build(&events(&s), &[], &[], &BTreeMap::new());
         assert_eq!(l[0].detect_output.as_deref(), Some("found {x}"));
         assert_eq!(l[0].detect_exit, Some(1));
-        assert_eq!(l[0].state, "issue");
+        assert_eq!(l[0].state, "not compliant");
+    }
+
+    // ---- runs in the line format of the current IME
+
+    /// Lines of one log with a running clock; `t` is seconds after 10:00:00.
+    struct Log {
+        source: &'static str,
+        s: String,
+        t: u32,
+    }
+    impl Log {
+        fn new(source: &'static str) -> Log {
+            Log {
+                source,
+                s: String::new(),
+                t: 0,
+            }
+        }
+        fn add(&mut self, msg: &str) -> &mut Log {
+            self.typed(msg, 1)
+        }
+        fn typed(&mut self, msg: &str, ty: u8) -> &mut Log {
+            let (h, m, sec) = (10 + self.t / 3600, self.t / 60 % 60, self.t % 60);
+            self.s += &rec(msg, &format!("{h:02}:{m:02}:{sec:02}"), "10", ty);
+            self
+        }
+        fn wait(&mut self, s: u32) -> &mut Log {
+            self.t += s;
+            self
+        }
+        /// Start of a run up to the first script.
+        fn run(&mut self, id: &str) -> &mut Log {
+            self.add(&format!(
+                "[HS] inspect hourly schedule for policy {id}: UTC = False, Interval = 1, Time = "
+            ));
+            self.add(&format!(
+                "[HS] Runner: script {id} will try to execute now."
+            ));
+            self.add("[HS] ProcessScripts: EnableUserSessionFix = False");
+            self.add(&format!("[HS] ProcessScript PolicyId: {id} PolicyType: 6"))
+        }
+        /// One script of a run: detect | remediate, process number, exit code.
+        fn script(&mut self, id: &str, file: &str, n: u32, exit: i64, err: &str) -> &mut Log {
+            let dir = format!("C:\\Windows\\IMECache\\HealthScripts\\{id}_3");
+            let kind = if file == "detect" {
+                "PreDetectScript"
+            } else {
+                "RemediationScript"
+            };
+            let out = format!("{dir}\\{}_{kind}", process(n));
+            self.add(&format!("[HS] Processing policy with id = {id}"));
+            self.add("[HS] The policy needs be run as System");
+            self.add(&format!("\"C:\\Program Files (x86)\\Microsoft Intune Management Extension\\agentexecutor.exe\"  -remediationScript  \"\"{dir}\\{file}.ps1\"\" \"\"{out}.output\"\" \"\"{out}.error\"\" \"\"{out}.timeout\"\" 3600 \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\" 0 \"\"{out}.exit\"\""));
+            self.wait(4);
+            self.add(&format!("Powershell execution is done, exitCode = {exit}"));
+            self.wait(5);
+            self.add(&format!("[HS] err output = {err}"));
+            self.add(&format!("[HS] std output = output {n}"));
+            self.add(&format!("[HS] {kind} parsing result is done "));
+            self.add(&format!(
+                "[HS] Returned exitcode from child process is {exit}"
+            ))
+        }
+        fn pre(&mut self, id: &str, n: u32, exit: i64, err: &str) -> &mut Log {
+            self.script(id, "detect", n, exit, err);
+            self.add(&format!("[HS] exit code of the script is {exit}"));
+            let ok = if exit == 0 { "True" } else { "False" };
+            self.add(&format!(
+                "[HS] the pre-remdiation detection script compliance result for {id} is {ok}"
+            ))
+        }
+        fn remediate(&mut self, id: &str, n: u32, exit: i64) -> &mut Log {
+            self.add("[HS] remediation is not optional, kick off remediation script");
+            self.script(id, "remediate", n, exit, "");
+            self.add(&format!("[HS] remediation script exit code is {exit}"))
+        }
+        fn post(&mut self, id: &str, n: u32, exit: i64, err: &str) -> &mut Log {
+            self.script(id, "detect", n, exit, err);
+            let ok = if exit == 0 { "True" } else { "False" };
+            self.add(&format!(
+                "[HS] the post detection script result for {id} is {ok}"
+            ))
+        }
+        fn events(&self) -> Vec<Event> {
+            let mut ev =
+                cmtrace::parse(&self.s, self.source, &format!("{}.log", self.source), false);
+            for (i, e) in ev.iter_mut().enumerate() {
+                e.idx = i;
+                e.utc = e.local.map(|t| t.and_utc());
+            }
+            ev
+        }
+        fn build(&self) -> Vec<Remediation> {
+            build(&self.events(), &[], &[], &BTreeMap::new())
+        }
+    }
+
+    fn process(n: u32) -> String {
+        format!("77777777-aaaa-4bbb-8ccc-{n:012}")
+    }
+
+    fn result(id: &str, status: i64, first: i64, rem: &str, last: &str, account: u8) -> String {
+        format!("[HS] new result = {{\"PolicyId\":\"{id}\",\"UserId\":\"{U1}\",\"Result\":4,\"ErrorCode\":0,\"PreRemediationDetectScriptOutput\":\"json\",\"PreRemediationDetectScriptError\":\"\",\"RemediationScriptErrorDetails\":null,\"RemediationStatus\":{status},\"Info\":{{\"RemediationExitCode\":{rem},\"FirstDetectExitCode\":{first},\"LastDetectExitCode\":{last}}},\"RunAsAccount\":{account}}}")
+    }
+
+    fn one<'a>(l: &'a [Remediation], id: &str) -> &'a Remediation {
+        l.iter().find(|r| r.id == id).unwrap()
+    }
+
+    #[test]
+    fn call_with_timeout_file_is_no_timeout() {
+        let mut g = Log::new("healthscripts");
+        g.run(P1).pre(P1, 1, 0, "");
+        let l = g.build();
+        assert_eq!(l[0].state, "compliant");
+        assert!(!l[0].timeout);
+        assert!(l[0].errors.is_empty());
+        assert_eq!(l[0].problem_present, Some(false));
+        assert_eq!(l[0].remediation_note.as_deref(), Some("not needed"));
+        // only an event counts
+        assert!(is_timeout(
+            "[HS] Script execution timed out after 3600 seconds"
+        ));
+        assert!(is_timeout(
+            "Powershell script timeout reached, killing the process"
+        ));
+        assert!(!is_timeout(
+            "[HS] failed to get timeout info, ex = System.IO.IOException"
+        ));
+        assert!(!is_timeout("script timed out = False"));
+        assert!(!is_timeout("the script has not timed out"));
+        assert!(!is_timeout("[HS] script timeout is 3600"));
+        let mut g = Log::new("healthscripts");
+        g.run(P1);
+        g.add(&format!("[HS] Processing policy with id = {P1}"));
+        g.typed("[HS] Script execution timed out after 3600 seconds", 3);
+        assert_eq!(g.build()[0].state, "timeout");
+    }
+
+    #[test]
+    fn three_script_starts_are_one_run() {
+        let mut g = Log::new("healthscripts");
+        g.run(P1)
+            .pre(P1, 1, 1, "")
+            .remediate(P1, 2, 0)
+            .post(P1, 3, 1, "");
+        g.add(&format!("[HS] Runner..................... Processing user session 1, userId: {U1}, userSID:  ..................... "));
+        g.run(P2).pre(P2, 4, 0, "");
+        g.wait(3600);
+        g.run(P1)
+            .pre(P1, 5, 1, "")
+            .remediate(P1, 6, 0)
+            .post(P1, 7, 0, "");
+        let l = g.build();
+        let x = one(&l, P1);
+        assert_eq!((x.runs, x.complete_runs), (2, 2));
+        let a = &x.run_list[0];
+        assert_eq!(a.state, "remediation failed");
+        assert_eq!((a.detect_exit, a.pre_detect), (Some(1), Some(false)));
+        assert_eq!((a.remediation_ran, a.remediate_exit), (true, Some(0)));
+        assert_eq!((a.post_exit, a.post_detect), (Some(1), Some(false)));
+        assert_eq!(a.duration_s, Some(27.0));
+        assert_eq!(a.version.as_deref(), Some("3"));
+        assert_eq!(a.context.as_deref(), Some("system"));
+        // the last run counts, the failure before it is history
+        assert_eq!(x.state, "remediated");
+        assert_eq!(x.problem_present, Some(false));
+        assert_eq!(x.detect_output.as_deref(), Some("output 5"));
+        assert_eq!(x.remediate_output.as_deref(), Some("output 6"));
+        assert_eq!(x.post_output.as_deref(), Some("output 7"));
+        assert_eq!(x.history.len(), 2);
+        let hits = detector_hits(&g.events(), &l);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "remediation_failed_before");
+        assert_eq!(hits[0].1.as_deref(), Some(P1));
+        assert_eq!(one(&l, P2).runs, 1);
+        assert_eq!(one(&l, P2).run_list[0].user_id.as_deref(), Some(U1));
+        assert_eq!(one(&l, P2).state, "compliant");
+    }
+
+    #[test]
+    fn results_belong_to_the_policy_they_name() {
+        let mut g = Log::new("healthscripts");
+        g.run(P1)
+            .pre(P1, 1, 1, "Get-Item : x")
+            .remediate(P1, 2, 0)
+            .post(P1, 3, 1, "");
+        g.run(P2).pre(P2, 4, 0, "");
+        // all results are written after the last run
+        g.add("[HS] starting to send report");
+        g.add(
+            &result(P1, 2, 1, "1", "1", 1)
+                .replace("ScriptError\":\"\"", "ScriptError\":\"Get-Item : x\""),
+        );
+        g.add(&result(P2, 4, 0, "null", "null", 1));
+        let l = g.build();
+        let b = one(&l, P2);
+        assert_eq!(b.state, "compliant");
+        assert!(!b.remediation_ran);
+        assert_eq!((b.remediate_exit, b.post_exit), (None, None));
+        // nor the error text of another script (#21)
+        assert_eq!((&b.detect_error, &b.post_error), (&None, &None));
+        assert_eq!(one(&l, P1).detect_error.as_deref(), Some("Get-Item : x"));
+        let a = one(&l, P1);
+        // the log has the exit code of the script, the JSON has not
+        assert_eq!(a.remediate_exit, Some(0));
+        assert_eq!(a.state, "remediation failed");
+        assert_eq!(a.problem_present, Some(true));
+        assert_eq!(a.context.as_deref(), Some("system"));
+        // without a run in the log: from the result alone
+        let mut g = Log::new("healthscripts");
+        g.add(&result(P3, 2, 1, "1", "1", 2));
+        let l = g.build();
+        assert_eq!(l[0].state, "remediation failed");
+        assert_eq!(l[0].remediate_exit, None);
+        assert_eq!(l[0].context.as_deref(), Some("user"));
+        assert_eq!(l[0].runs, 0);
+    }
+
+    #[test]
+    fn unfinished_run_does_not_replace_the_last_result() {
+        let mut g = Log::new("healthscripts");
+        g.run(P1).pre(P1, 1, 0, "");
+        g.wait(3600);
+        g.run(P1).pre(P1, 2, 1, "");
+        g.add("[HS] remediation is not optional, kick off remediation script");
+        let l = g.build();
+        assert_eq!((l[0].runs, l[0].complete_runs), (2, 1));
+        assert_eq!(l[0].state, "compliant");
+        assert!(l[0].reason.contains("a later run has no result"));
+        assert_eq!(l[0].run_list[1].state, "unknown");
+        // the log begins within a run
+        let mut g = Log::new("healthscripts");
+        g.add(&format!(
+            "[HS] the pre-remdiation detection script compliance result for {P1} is True"
+        ));
+        let l = g.build();
+        assert_eq!(l[0].state, "compliant");
+        assert!(l[0].run_list[0].cut);
+        assert_eq!(l[0].duration_s, None);
+        // alone it is unknown
+        let mut g = Log::new("healthscripts");
+        g.run(P1);
+        let l = g.build();
+        assert_eq!(l[0].state, "unknown");
+        assert_eq!(l[0].problem_present, None);
+    }
+
+    #[test]
+    fn failed_script_and_detection_only() {
+        let mut g = Log::new("healthscripts");
+        g.run(P1).pre(P1, 1, 1, "").remediate(P1, 2, 1);
+        g.run(P2).pre(P2, 3, 1, "");
+        g.add("[HS] no remediation script, skip remediation script");
+        g.run(P3).pre(P3, 4, 0, "Get-Item : Cannot find path");
+        g.typed(
+            "[HS] Detect error even if exit code is 0, error = Get-Item : Cannot find path",
+            3,
+        );
+        let l = g.build();
+        assert_eq!(one(&l, P1).state, "remediation failed");
+        assert!(one(&l, P1).reason.contains("no detection afterwards"));
+        assert_eq!(one(&l, P2).state, "not compliant");
+        assert_eq!(
+            one(&l, P2).remediation_note.as_deref(),
+            Some("no remediation script")
+        );
+        assert_eq!(one(&l, P2).problem_present, Some(true));
+        // error stream alone
+        assert_eq!(one(&l, P3).state, "compliant");
+        assert!(one(&l, P3).errors.is_empty());
+        assert_eq!(
+            one(&l, P3).detect_error.as_deref(),
+            Some("Get-Item : Cannot find path")
+        );
+    }
+
+    #[test]
+    fn syntax_error_is_a_script_error() {
+        let err = format!("At C:\\Windows\\IMECache\\HealthScripts\\{P1}_3\\detect.ps1:16 char:1\n+ }}\n+ ~\nUnexpected token '}}' in expression or statement.\n    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : UnexpectedToken");
+        let mut g = Log::new("healthscripts");
+        g.run(P1)
+            .pre(P1, 1, 1, &err)
+            .remediate(P1, 2, 0)
+            .post(P1, 3, 1, &err);
+        let l = g.build();
+        assert_eq!(l[0].state, "script error");
+        assert!(
+            l[0].reason.contains("Unexpected token '}'"),
+            "{}",
+            l[0].reason
+        );
+        assert_eq!(l[0].problem_present, None);
+        assert_eq!((l[0].detect_exit, l[0].post_exit), (Some(1), Some(1)));
+        let h = detector_hits(&g.events(), &l);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].0, "remediation_script_error");
+    }
+
+    #[test]
+    fn unreadable_exit_code_is_not_compliant_by_default() {
+        let run = |real: i64| {
+            let mut g = Log::new("healthscripts");
+            g.run(P1);
+            let dir = format!("C:\\Windows\\IMECache\\HealthScripts\\{P1}_3");
+            g.add(&format!("[HS] Processing policy with id = {P1}"));
+            g.add(&format!("\"agentexecutor.exe\"  -remediationScript  \"\"{dir}\\detect.ps1\"\" \"\"{dir}\\{}_PreDetectScript.output\"\"", process(1)));
+            g.typed(&format!("[HS] failed to get exitcode, ex = System.IO.DirectoryNotFoundException: Could not find a part of the path '{dir}\\{}_PreDetectScript.exit'.", process(1)), 3);
+            g.add("[HS] Returned exitcode from child process is 0");
+            g.add("[HS] exit code of the script is 0");
+            g.add(&format!(
+                "[HS] the pre-remdiation detection script compliance result for {P1} is True"
+            ));
+            let mut a = Log::new("agentexecutor");
+            a.add(&format!("Adding argument remediationScript with value {dir}\\detect.ps1 to the named argument list."));
+            a.add(&format!("{dir}\\{}_PreDetectScript.output", process(1)));
+            a.add(&format!("Powershell exit code is {real}"));
+            a.add("write output done. output = [NOK] first\n[OK] last\n, error = \n");
+            let mut ev = g.events();
+            ev.extend(a.events());
+            for (i, e) in ev.iter_mut().enumerate() {
+                e.idx = i;
+            }
+            build(&ev, &[], &[], &BTreeMap::new())
+        };
+        let l = run(-196608);
+        assert_eq!(l[0].state, "script error");
+        assert_eq!((l[0].detect_exit, l[0].pre_detect), (Some(-196608), None));
+        // the whole output, not only its last line
+        assert_eq!(
+            l[0].detect_output.as_deref(),
+            Some("[NOK] first\n[OK] last")
+        );
+        // the script did end with 0: the result is right
+        assert_eq!(run(0)[0].state, "compliant");
+    }
+
+    #[test]
+    fn run_over_a_rotated_log() {
+        let mut g = Log::new("healthscripts");
+        g.run(P1)
+            .pre(P1, 1, 1, "")
+            .remediate(P1, 2, 0)
+            .post(P1, 3, 0, "");
+        let mut ev = g.events();
+        let n = ev.len() / 2;
+        for e in ev[..n].iter_mut() {
+            e.file = "x/HealthScripts-20261214-052434.log".into();
+        }
+        for e in ev[n..].iter_mut() {
+            e.file = "x/HealthScripts.log".into();
+        }
+        let l = build(&ev, &[], &[], &BTreeMap::new());
+        assert_eq!(l[0].runs, 1);
+        assert_eq!(l[0].state, "remediated");
+    }
+
+    #[test]
+    fn error_stream_by_exit_code() {
+        let mut a = Log::new("agentexecutor");
+        for (id, exit, err) in [
+            (P1, 0, "Get-Item : x"),
+            (P2, 1, "Get-Item : y"),
+            (P3, 1, "\n"),
+        ] {
+            a.add(&format!("Adding argument remediationScript with value C:\\Windows\\IMECache\\HealthScripts\\{id}_1\\detect.ps1 to the named argument list."));
+            a.add(&format!("Powershell exit code is {exit}"));
+            a.add(&format!("error from script ={err}"));
+        }
+        let h = detector_hits(&a.events(), &[]);
+        let h: Vec<_> = h
+            .iter()
+            .map(|(d, s, e)| (*d, s.as_deref(), e.len()))
+            .collect();
+        assert_eq!(
+            h,
+            vec![
+                ("script_stderr", Some(P2), 1),
+                ("script_stderr_exit_0", Some(P1), 1)
+            ]
+        );
     }
 }

@@ -1,0 +1,825 @@
+//! Secrets that are not written as `name=value`: values that go on in the
+//! next line, headers, passwords by position on a command line, registry
+//! output, prose. Every function reads the text once: what was looked at and
+//! left alone is not read again for the next match.
+
+use super::{
+    at_record_end, ends_at_name, error_code, harmless, is_secret_name, kind_of, line_len, quoted,
+    value_len, word_len, Put, KEYS, LINE_END, SHORT,
+};
+use regex::Regex;
+use std::sync::OnceLock;
+
+struct Forms {
+    tag: Regex,
+    named_tag: Regex,
+    cookie: Regex,
+    authorization: Regex,
+    parameter: Regex,
+    last_name: Regex,
+    told: Regex,
+    url_token: Regex,
+    host_cred: Regex,
+    registry: Regex,
+    net: Regex,
+    user_switch: Regex,
+    p_switch: Regex,
+    prose: Regex,
+    prefixed: Regex,
+}
+
+fn forms() -> &'static Forms {
+    static F: OnceLock<Forms> = OnceLock::new();
+    let re = |s: &str| Regex::new(s).unwrap();
+    F.get_or_init(|| Forms {
+        // <Password>x</Password>, <Password><Value>x</Value>
+        tag: re(&format!(
+            r"(?i)<(?:\w+:)?\w*?({KEYS}|keymaterial)(?:\s[^<>]*)?>\s*(?:<value>\s*)?(<!\[CDATA\[)?"
+        )),
+        // <setting name="Password" …><value>x</value>, <Data Name='Password'>x</Data>
+        named_tag: re(&format!(
+            r#"(?i)<[\w:.-]+\s[^<>]*?\b(?:name|key)\s*=\s*["'][^"'<>]*?({KEYS})["'](?:[^<>]*[^<>/])?>\s*(?:<value>\s*)?(<!\[CDATA\[)?"#
+        )),
+        cookie: re(
+            r#"(?i)\b(?:(set-cookie2?)|cookies?)(?:\\*["'])?[ \t]*[:=][ \t]*(?:\\*["'])?"#,
+        ),
+        authorization: re(
+            r#"(?i)\b(?:proxy-)?(?:(authorization)|authenticate)(?:\\*["'])?[ \t]*[:=][ \t]*(?:\\*["'])?"#,
+        ),
+        // the next `name=value` of a header, with what separates it from the last
+        parameter: re(
+            r#"^(?:[ \t]*,\s*|[ \t]+)?([A-Za-z]+)\*?[ \t]*=[ \t]*(\\*["'])?"#,
+        ),
+        // a word that ends with a name later steps look for, or with the one
+        // command they look for
+        last_name: re(&format!(
+            r"(?i)(?:{KEYS}|{SHORT}|authorization|authenticate|cookie2?|convertto-securestring)\d{{0,2}}=*$"
+        )),
+        // what follows a name whose value is told in words, see `prose`
+        told: re(r"(?i)^[ \t]+(?:is|was|ist|lautet):?[ \t]+\S"),
+        url_token: re(r"(?i)\b[a-z][a-z0-9+.-]*://([a-z0-9_-]{20,})@"),
+        // user:password@host, user:password@host:8080
+        host_cred: re(
+            r#"(?:^|[\s"'=;,(])([\w.%+\\-]+):([^\s"',;<>]+)@[\w.-]*\w(:\d{2,5}\b)?"#,
+        ),
+        registry: re(&format!(
+            r"(?i)({KEYS})\d{{0,2}}[ \t]+REG_(?:(?:EXPAND_|MULTI_)?SZ|BINARY)[ \t]+"
+        )),
+        // net use [X:] \\server\share [/option …] <password>, net user <name> <password>
+        net: re(concat!(
+            r#"(?i)\bnet1?(?:\.exe)?["']?[ \t]+(?:"#,
+            r#"use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:"\\\\[^"\r\n]*"|\\\\[^\s"]+)(?:[ \t]+/[^\s"]+)*"#,
+            r#"|user[ \t]+(?:"[^"\r\n]+"|[^\s"/]+))[ \t]+(\\*["'])?"#,
+        )),
+        user_switch: re(
+            r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)(?:u|usr|user|user-?name|login)(?:[ \t]|[:=])"#,
+        ),
+        p_switch: re(r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)p(?:[ \t]+|[:=])(\\*["'])?"#),
+        prose: re(&format!(
+            r#"(?i)({KEYS})(?:[ \t]+(?:is|was|ist|lautet):?[ \t]+|([ \t]+))(\\*["'])?"#
+        )),
+        // access tokens whose issuer marks them with a prefix
+        prefixed: re(concat!(
+            r"\b(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}",
+            r"|glpat-[A-Za-z0-9_-]{20,}|xox[abeoprs]-[A-Za-z0-9-]{20,}",
+            r"|npm_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9]{32,}|AIza[A-Za-z0-9_-]{35})",
+        )),
+    })
+}
+
+/// The text with parts replaced by placeholders, built from left to right; a
+/// copy is made with the first of them.
+pub(super) struct Out<'a, 'b> {
+    s: &'a str,
+    text: Option<String>,
+    copied: usize,
+    put: Put<'b>,
+}
+
+impl<'a, 'b> Out<'a, 'b> {
+    pub(super) fn new(s: &'a str, put: Put<'b>) -> Self {
+        Out {
+            s,
+            text: None,
+            copied: 0,
+            put,
+        }
+    }
+    pub(super) fn redact(&mut self, start: usize, end: usize, kind: &str) {
+        let new = || String::with_capacity(self.s.len());
+        let text = self.text.get_or_insert_with(new);
+        text.push_str(&self.s[self.copied..start]);
+        text.push_str(&(self.put)(kind, &self.s[start..end]));
+        self.copied = end;
+    }
+    /// The new text; None when nothing was replaced.
+    pub(super) fn done(self) -> Option<String> {
+        let mut text = self.text?;
+        text.push_str(&self.s[self.copied..]);
+        Some(text)
+    }
+}
+
+/// Is the value long enough and none of the usual words?
+fn is_value(v: &str) -> bool {
+    v.chars().nth(3).is_some() && !harmless(v)
+}
+
+/// Letters together with digits or special characters, at least eight. For
+/// places where an ordinary word is more likely than a secret.
+pub(super) fn secret_like(v: &str) -> bool {
+    let v = v.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+    let special = |c: char| c.is_ascii_digit() || "!#$%&*+=?@^~|".contains(c);
+    v.chars().nth(7).is_some()
+        && v.contains(char::is_alphabetic)
+        && v.contains(special)
+        && !harmless(v)
+        && !is_path(v)
+        && !v.contains("://")
+        && !v.to_ascii_lowercase().starts_with("s-1-")
+        && !starts_with_date(v)
+}
+
+/// `C:\x`, `\\server\share`, `/x`, `./x`, `%TEMP%\x`
+fn is_path(v: &str) -> bool {
+    let b = v.as_bytes();
+    v.starts_with(r"\\")
+        || v.starts_with('/')
+        || v.starts_with("./")
+        || v.starts_with(r".\")
+        || (v.starts_with('%') && v.contains(r"%\"))
+        || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+}
+
+fn starts_with_date(v: &str) -> bool {
+    let b = v.as_bytes();
+    b.len() >= 8 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[7] == b'-'
+}
+
+/// Characters of base64 and of access tokens.
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "+/_.~-=".contains(c)
+}
+
+fn token_len(s: &str) -> usize {
+    s.find(|c| !is_token_char(c)).unwrap_or(s.len())
+}
+
+/// A line this long may have been wrapped (base64 blocks: 64, console: 80).
+const FULL_LINE: usize = 60;
+const FULL_VALUE: usize = 20;
+
+/// Bytes of a binary value in a registry export after `start`: `hex:01,02,\`,
+/// the backslash at the end of a line continues it in the next one.
+fn hex_lines_end(s: &str, start: usize, end: usize) -> usize {
+    let head = s.as_bytes()[start..end].get(..3);
+    if !head.is_some_and(|h| h.eq_ignore_ascii_case(b"hex")) {
+        return end;
+    }
+    let mut end = end;
+    // `hex:\`: a long name leaves no room for the first byte on its line
+    let mut at = end - usize::from(s[..end].ends_with('\\'));
+    let line_end = |r: &str| r.starts_with(['\r', '\n']);
+    loop {
+        let rest = &s[at..];
+        let rest = rest.strip_prefix(',').unwrap_or(rest);
+        let Some(next) = rest.strip_prefix('\\').filter(|r| line_end(r)) else {
+            return end;
+        };
+        let next = next.trim_start_matches(['\r', '\n']);
+        let len = hex_bytes_len(next);
+        if len == 0 {
+            return end;
+        }
+        end = s.len() - next.len() + len;
+        at = end;
+    }
+}
+
+/// Length of the bytes (`  01,02,`) at the start of a line of a registry
+/// export, 0 for any other text (`  apikey=`, `  add x`).
+fn hex_bytes_len(line: &str) -> usize {
+    let blank = [' ', '\t'];
+    let mut len = 0;
+    loop {
+        let at = line.len() - line[len..].trim_start_matches(blank).len();
+        let rest = &line[at..];
+        let digits = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let behind = &rest[digits..];
+        let last = behind.trim_start_matches(blank);
+        // a single digit: the file was cut there
+        let whole = digits == 2 || (digits == 1 && last.is_empty());
+        if !whole || !(last.is_empty() || last.starts_with([',', '\\', '\r', '\n'])) {
+            return len;
+        }
+        len = at + digits;
+        if !behind.starts_with(',') {
+            return len;
+        }
+        // the comma before the backslash is left to `hex_lines_end`
+        if !behind[1..].starts_with(|c: char| c.is_ascii_hexdigit() || blank.contains(&c)) {
+            return len;
+        }
+        len += 1;
+    }
+}
+
+/// End of a value at `start..end` that goes on in the next lines (output of
+/// `Format-List`, base64 blocks, binary values of a registry export). Only when it fills its line and the next
+/// one is indented and holds nothing but token characters.
+pub(super) fn wrapped_end(s: &str, start: usize, end: usize) -> usize {
+    let end = hex_lines_end(s, start, end);
+    if !s[end..].starts_with(['\r', '\n']) || s[start..end].chars().count() < FULL_VALUE {
+        return end;
+    }
+    let line = s[..start].rfind('\n').map_or(0, |i| i + 1);
+    let column = s[line..start].chars().count();
+    let mut width = column + s[start..end].chars().count();
+    let mut end = end;
+    while width >= FULL_LINE {
+        let rest = &s[end..];
+        let Some(next) = rest.strip_prefix("\r\n").or(rest.strip_prefix('\n')) else {
+            break;
+        };
+        let text = next.trim_start_matches([' ', '\t']);
+        let indent = next.len() - text.len();
+        let part = &text[..token_len(text)];
+        let at_end = text[part.len()..].trim_start_matches([' ', '\t']);
+        if indent == 0
+            || !(at_end.is_empty()
+                || at_end.starts_with(LINE_END)
+                || at_end.starts_with(super::CMTRACE_END))
+            || !continues(part, indent == column)
+        {
+            break;
+        }
+        width = indent + part.len();
+        end = s.len() - text.len() + part.len();
+    }
+    end
+}
+
+/// Can `part` be the rest of a token? Not a word, a date, a path, a field.
+fn continues(part: &str, aligned: bool) -> bool {
+    let body = part.trim_end_matches('=');
+    !body.is_empty()
+        && !body.contains('=')
+        && !starts_with_date(part)
+        && !(part.contains('/') && part.contains('.'))
+        && (aligned || !part.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// Replace group `group` of every match, with what follows in wrapped lines.
+pub(super) fn mask_group(
+    s: &str,
+    re: &Regex,
+    group: usize,
+    kind: &str,
+    put: Put,
+) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut pos = 0;
+    while let Some(c) = re.captures_at(s, pos) {
+        let Some(m) = c.get(group) else { break };
+        pos = wrapped_end(s, m.start(), m.end()).max(pos + 1);
+        while !s.is_char_boundary(pos) {
+            pos += 1;
+        }
+        out.redact(m.start(), pos, kind);
+    }
+    out.done()
+}
+
+pub(super) fn mask_prefixed(s: &str, put: Put) -> Option<String> {
+    mask_group(s, &forms().prefixed, 0, "access-token", put)
+}
+
+/// Text of XML elements named like a secret, by tag or by attribute.
+pub(super) fn mask_tags(s: &str, put: Put) -> Option<String> {
+    let first = mask_tag(s, &forms().tag, 1, &mut *put);
+    let s = first.as_deref().unwrap_or(s);
+    mask_tag(s, &forms().named_tag, 4, put).or(first)
+}
+
+fn mask_tag(s: &str, re: &Regex, min: usize, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    for c in re.captures_iter(s) {
+        let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        // "<redacted:password>" looks like a tag with a namespace
+        if all.as_str().starts_with("<redacted:") {
+            continue;
+        }
+        let start = all.end();
+        let rest = &s.as_bytes()[start..];
+        // an end that is missing must not be searched in the whole file
+        let len = if c.get(2).is_some() {
+            let near = &rest[..rest.len().min(4096)];
+            near.windows(3).position(|w| w == b"]]>")
+        } else {
+            // the next tag; a placeholder of an earlier step is none
+            let mut n = 0;
+            let n = loop {
+                let Some(i) = rest[n..].iter().position(|b| *b == b'<') else {
+                    break None;
+                };
+                n += i;
+                match super::masked_len(&s[start + n..]) {
+                    Some(len) => n += len,
+                    None => break Some(n),
+                }
+            };
+            n.filter(|n| rest[*n..].starts_with(b"</"))
+        };
+        let Some(v) = len.map(|n| s[start..start + n].trim_end()) else {
+            continue;
+        };
+        if v.chars().count() < min || harmless(v) || !is_secret_name(s, name.start(), name.as_str())
+        {
+            continue;
+        }
+        out.redact(start, start + v.len(), &kind_of(name.as_str()));
+    }
+    out.done()
+}
+
+/// `Cookie: a=x; b=y`: every value; `Set-Cookie: a=x; Path=/`: the first.
+pub(super) fn mask_cookies(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut pos = 0;
+    while let Some(c) = forms().cookie.captures_at(s, pos) {
+        pos = c.get(0).map_or(pos, |m| m.end());
+        while let Some((start, len)) = cookie_value(&s[pos..]) {
+            let v = pos + start..pos + start + len;
+            if is_value(&s[v.clone()]) {
+                out.redact(v.start, v.end, "cookie");
+            }
+            pos = v.end;
+            let after = s[pos..].trim_start_matches(['"', '\\']);
+            let Some(next) = after.strip_prefix(';') else {
+                break;
+            };
+            if c.get(1).is_some() {
+                break;
+            }
+            pos = s.len() - next.trim_start_matches([' ', '\t']).len();
+        }
+    }
+    out.done()
+}
+
+/// Start and length of the value in `name=value`, None = something else.
+fn cookie_value(s: &str) -> Option<(usize, usize)> {
+    let name = s.find(|c: char| c.is_whitespace() || "=;:,\"'\\<>()[]{}".contains(c))?;
+    let v = s[name..].strip_prefix('=').filter(|_| name > 0)?;
+    let v = v.trim_start_matches(['\\', '"']);
+    let end = v
+        .char_indices()
+        .find(|(i, c)| c.is_whitespace() || ";\"'\\<>".contains(*c) || at_record_end(v, *i, *c));
+    Some((s.len() - v.len(), end.map_or(v.len(), |(i, _)| i)))
+}
+
+/// Parameters of `Digest` that nobody needs for a diagnosis. `response` is a
+/// hash of the password and the others: enough to guess it offline.
+const DIGEST_SECRET: &[&str] = &["response", "nonce", "cnonce", "opaque"];
+const DIGEST_OTHER: &[&str] = &[
+    "algorithm",
+    "charset",
+    "domain",
+    "nc",
+    "qop",
+    "realm",
+    "stale",
+    "uri",
+    "userhash",
+    "username",
+];
+
+/// The parameters of a Digest header that starts at `start`: ranges to mask,
+/// end of what was read, and whether it is such a header at all.
+fn digest(s: &str, start: usize) -> (Vec<(usize, usize)>, usize, bool) {
+    let (mut found, mut pos, mut known) = (Vec::new(), start, false);
+    while let Some(c) = forms().parameter.captures(&s[pos..]) {
+        let quote = c.get(2).map(|m| m.as_str());
+        let from = pos + c.get(0).map_or(0, |m| m.end());
+        let rest = &s[from..];
+        let closed = quote.and_then(|q| {
+            let found = quoted(rest, q);
+            found.len.or(found.last)
+        });
+        let len = closed.unwrap_or_else(|| {
+            let mut chars = rest.char_indices();
+            let end = chars.find(|(i, c)| {
+                c.is_whitespace()
+                    || ",\"'\\".contains(*c)
+                    || rest[*i..].starts_with("</")
+                    || at_record_end(rest, *i, *c)
+            });
+            end.map_or(rest.len(), |(i, _)| i)
+        });
+        let is = |names: &[&str]| names.iter().any(|n| c[1].eq_ignore_ascii_case(n));
+        let secret = is(DIGEST_SECRET);
+        known |= secret || is(DIGEST_OTHER);
+        if secret && is_value(&rest[..len]) {
+            found.push((from, from + len));
+        }
+        // a value that ends before the next name has no quote to step over
+        let closing = quote.filter(|q| closed.is_some() && rest[len..].starts_with(q));
+        pos = from + len + closing.map_or(0, str::len);
+    }
+    (found, pos, known)
+}
+
+/// `Authorization: <scheme> <value>` for any scheme, and a bare value.
+pub(super) fn mask_authorization(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let (mut pos, mut read) = (0, 0);
+    while let Some(c) = forms().authorization.captures_at(s, pos) {
+        let first = c.get(0).map_or(pos, |m| m.end());
+        let word = &s[first..first + token_len(&s[first..])];
+        let end = first + word.len();
+        pos = end;
+        let request = c.get(1).is_some();
+        let is_word = word.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-');
+        if is_word {
+            pos = first; // may be the name of the next header
+        }
+        // what was read as parameters is not read again for a header inside it
+        if word.eq_ignore_ascii_case("digest") && first >= read {
+            let (found, to, known) = digest(s, end);
+            read = to;
+            for (from, to) in found {
+                out.redact(from, to, "auth-header");
+                pos = to;
+            }
+            if known {
+                continue;
+            }
+        }
+        let after = s[end..].trim_start_matches([' ', '\t']);
+        let second = s.len() - after.len();
+        let value = &after[..token_len(after)];
+        let known = match word.to_ascii_lowercase().as_str() {
+            "negotiate" | "ntlm" => true,
+            "basic" | "bearer" | "token" | "apikey" => request,
+            _ => false,
+        };
+        let (start, end) = if !is_word {
+            if !request || word.len() < 8 || !is_blob(word) {
+                continue;
+            }
+            (first, end)
+        } else {
+            let min = if known { 4 } else { 16 };
+            if second == end || !(known || request) || value.len() < min || !is_blob(value) {
+                continue;
+            }
+            let len = if known {
+                value.len()
+            } else {
+                credentials_len(value, &s[second + value.len()..])
+            };
+            if len == 0 {
+                continue;
+            }
+            (second, second + len)
+        };
+        pos = wrapped_end(s, start, end);
+        out.redact(start, pos, "auth-header");
+    }
+    out.done()
+}
+
+/// How much of `value`, the word behind a scheme that is not known, is the
+/// credentials. When the line goes on it may be the name of a field or the
+/// command a later step looks for: with that name gone, the value behind it
+/// would stay. Any other word is masked: a token without a digit looks like a
+/// command.
+fn credentials_len(value: &str, rest: &str) -> usize {
+    let quotes = ['"', '\'', '\\'];
+    let next = rest.trim_start_matches([' ', '\t']);
+    let goes_on = next.len() < rest.len()
+        && !(next.is_empty() || next.starts_with(LINE_END) || next.starts_with(super::CMTRACE_END));
+    let after = rest.trim_start_matches(quotes);
+    let named = after
+        .trim_start_matches([' ', '\t'])
+        .starts_with([':', '=', '%'])
+        || (value.ends_with('=') && rest.starts_with(quotes));
+    if !goes_on && !named {
+        return value.len();
+    }
+    // a token glued to the name; a longer name has no digits
+    let coded = |v: &str| v.bytes().any(|b| b.is_ascii_digit());
+    match forms().last_name.find(value) {
+        Some(m) if m.start() >= 8 && coded(&value[..m.start()]) => m.start(),
+        Some(_) => 0,
+        None => value.len(),
+    }
+}
+
+/// Does a name have a value of its own? `rest`: what follows the name. Only
+/// the start of it is read: a long row of names is not read once per name.
+fn value_follows(rest: &str) -> bool {
+    let v = rest.trim_start_matches([' ', '\t', '"', '\'', '\\', ':', '=', '>']);
+    let quoted = rest[..rest.len() - v.len()].ends_with(['"', '\'']);
+    let near = &v[..v.char_indices().nth(64).map_or(v.len(), |(i, _)| i)];
+    let mut chars = near.char_indices();
+    let end = chars.find(|(i, c)| {
+        let closes = if quoted {
+            matches!(c, '"' | '\'')
+        } else {
+            c.is_whitespace()
+        };
+        closes || at_record_end(near, *i, *c)
+    });
+    let value = &near[..end.map_or(near.len(), |(i, _)| i)];
+    // masked by an earlier step, or in an earlier pass
+    value.starts_with("<redacted:") || is_value(value)
+}
+
+/// Is a value nothing but the name of the next one? `rest`: what follows it.
+/// A name with no value behind it may be the secret itself (`password=secret:`).
+/// A name without a separator counts when its value is told in words
+/// (`password is x`). `inner`: the value was never masked before, so a longer
+/// name (`DbPassword:`) will do.
+pub(super) fn is_name(v: &str, rest: &str, inner: bool) -> bool {
+    let marks = [':', '=', '"', '\'', '\\'];
+    let name = v.trim_end_matches(marks);
+    let named = (name.len() < v.len()
+        || rest
+            .trim_start_matches(['"', '\'', '\\', ' ', '\t'])
+            .starts_with([':', '=']))
+        && value_follows(rest);
+    // a word this long is no name; it may be a long row, see `JUDGED`
+    let found = (name.len() <= 64).then(|| forms().last_name.find(name));
+    found.flatten().is_some_and(|m| match m.start() {
+        0 => named || (name.len() == v.len() && forms().told.is_match(rest)),
+        _ => named && inner,
+    })
+}
+
+/// Encoded data rather than a word: digits, or upper case inside. `realm=`
+/// and the like introduce a quoted parameter.
+fn is_blob(v: &str) -> bool {
+    let inner_upper = v.bytes().skip(1).any(|b| b.is_ascii_uppercase());
+    let lower = v.bytes().any(|b| b.is_ascii_lowercase());
+    (v.bytes().any(|b| b.is_ascii_digit()) || (inner_upper && lower))
+        && v.bytes().any(|b| b.is_ascii_alphabetic())
+        && !error_code(&v.to_ascii_lowercase())
+        && !starts_with_date(v)
+}
+
+/// `https://<token>@host`: a long user part with digits.
+pub(super) fn mask_url_tokens(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    for c in forms().url_token.captures_iter(s) {
+        let Some(m) = c.get(1) else { continue };
+        if m.as_str().bytes().any(|b| b.is_ascii_digit()) {
+            out.redact(m.start(), m.end(), "url-token");
+        }
+    }
+    out.done()
+}
+
+/// What stands before `:` in `x:name@host` when it is no user name.
+const LABELS: &[&str] = &[
+    "account", "address", "email", "from", "login", "mail", "mailto", "sip", "sips", "smtp", "tel",
+    "to", "upn", "user", "username", "xmpp",
+];
+
+/// `user:password@host:port`; without a port only for a proxy: `proxy` is the
+/// name of the field, or stands shortly before.
+pub(super) fn mask_host_creds(s: &str, proxy: bool, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    for c in forms().host_cred.captures_iter(s) {
+        let (Some(user), Some(m)) = (c.get(1), c.get(2)) else {
+            continue;
+        };
+        let (name, v) = (user.as_str(), m.as_str());
+        let near = || {
+            let from = user.start().saturating_sub(32);
+            let before = &s.as_bytes()[from..user.start()];
+            before.windows(5).any(|w| w.eq_ignore_ascii_case(b"proxy"))
+        };
+        if LABELS.iter().any(|l| name.eq_ignore_ascii_case(l))
+            || name.bytes().all(|b| b.is_ascii_digit())
+            // scheme://user@host, C:\folder@x
+            || v.starts_with("//")
+            || (name.len() == 1 && v.starts_with('\\'))
+            || !is_value(v)
+            || !(c.get(3).is_some() || proxy || near())
+        {
+            continue;
+        }
+        out.redact(m.start(), m.end(), "url-password");
+    }
+    out.done()
+}
+
+/// `DefaultPassword    REG_SZ    <value>`: the value ends with the line.
+pub(super) fn mask_registry(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut pos = 0;
+    while let Some(c) = forms().registry.captures_at(s, pos) {
+        let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
+            break;
+        };
+        pos = all.end();
+        if !is_secret_name(s, name.start(), name.as_str()) {
+            continue;
+        }
+        let rest = &s[pos..];
+        let mut chars = rest.char_indices();
+        let end = chars.find(|(i, c)| at_record_end(rest, *i, *c));
+        let v = rest[..end.map_or(rest.len(), |(i, _)| i)].trim_end();
+        if is_value(v) {
+            out.redact(pos, pos + v.len(), &kind_of(name.as_str()));
+        }
+        pos += v.len();
+    }
+    out.done()
+}
+
+/// Passwords without a name on a command line: `net use`, `net user`, and
+/// `-p` when the same command line names a user.
+pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, &mut *put);
+    let mut pos = 0;
+    while let Some(c) = forms().net.captures_at(s, pos) {
+        let start = c.get(0).map_or(pos, |m| m.end());
+        let quote = c.get(1).map(|m| m.as_str());
+        let len = value_len(s, start, quote);
+        pos = start + len;
+        let v = &s[start..pos];
+        // "net use \\s\h returned 2": in a command an option or nothing follows
+        let ends = |at: usize| {
+            let after = &s[at..];
+            let after = quote.and_then(|q| after.strip_prefix(q)).unwrap_or(after);
+            // a quote right behind the value closes the command line; behind a
+            // blank it opens another argument
+            let closed = after.starts_with(['"', '\'', '\\']);
+            let after = after.trim_start_matches([' ', '\t']);
+            after.is_empty()
+                || closed
+                || after.starts_with(LINE_END)
+                || after.starts_with(['/', '&', '|', '>', ';', ')'])
+                || after.starts_with(super::CMTRACE_END)
+        };
+        // the name of another secret ends it as well, see `Quoted`
+        let named = |q: &str| {
+            let found = quoted(&s[start..], q);
+            let first = found.first;
+            ends_at_name(s, pos) || first.is_some_and(|n| found.len.is_some() || ends(start + n))
+        };
+        let mut ends = ends(pos) || quote.is_some_and(named);
+        let mut v = v;
+        // closed on a later line with text behind it that ends no command: the
+        // quote is not the one of this value, which takes its line as an open
+        // one does
+        if !ends && quote.is_some() && v.contains('\n') {
+            pos = start + line_before_names(v);
+            v = &s[start..pos];
+            ends = true;
+        }
+        if ends && !v.starts_with(['/', '*']) && is_value(v) {
+            out.redact(start, pos, "password");
+        }
+    }
+    let first = out.done();
+    let s = first.as_deref().unwrap_or(s);
+    mask_p_switch(s, put).or(first)
+}
+
+/// Length of the first line of `v`, up to the first name of another secret on
+/// it: that name stays, a later step finds its value by it.
+fn line_before_names(v: &str) -> usize {
+    let line = &v[..line_len(v)];
+    let (p, f) = (super::pats(), forms());
+    let names = [&p.kv, &p.switch, &f.prose, &f.p_switch, &f.user_switch];
+    let first = names
+        .iter()
+        .filter_map(|re| re.find(line))
+        .map(|m| m.start());
+    let end = first.min().unwrap_or(line.len());
+    line[..end].trim_end_matches([' ', '\t']).len()
+}
+
+/// `-p <password>` within this distance of `-u <user>`, on the same line.
+const NEAR_USER: usize = 200;
+
+fn mask_p_switch(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut users: Option<Vec<usize>> = None;
+    let mut pos = 0;
+    while let Some(c) = forms().p_switch.captures_at(s, pos) {
+        let (at, start) = c.get(0).map_or((pos, pos), |m| (m.start(), m.end()));
+        let quote = c.get(1).map(|m| m.as_str());
+        let users = users.get_or_insert_with(|| {
+            let found = forms().user_switch.find_iter(s);
+            found.map(|m| m.end() - 1).collect()
+        });
+        pos = start;
+        let i = users.partition_point(|u| *u < at);
+        let same_line = |a: usize, b: usize| {
+            let between = &s.as_bytes()[a..b];
+            between.len() <= NEAR_USER && !between.contains(&b'\n')
+        };
+        let before = i.checked_sub(1).is_some_and(|i| same_line(users[i], at));
+        let len = value_len(s, start, quote);
+        let after = users.get(i);
+        if !before && !after.is_some_and(|u| same_line(start.min(*u), *u)) {
+            // the next switch may begin with the blank that ends this value
+            continue;
+        }
+        pos = start + len;
+        let v = &s[start..pos];
+        let port = v.len() <= 5 && v.bytes().all(|b| b.is_ascii_digit());
+        if port || is_path(v) || v.starts_with(['-', '%', '$']) || !is_value(v) {
+            continue;
+        }
+        out.redact(start, pos, "password");
+    }
+    out.done()
+}
+
+/// `password is <value>`, `password<TAB><value>`, `Using token '<value>'`.
+pub(super) fn mask_prose(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut pos = 0;
+    while let Some(c) = forms().prose.captures_at(s, pos) {
+        let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
+            break;
+        };
+        pos = all.end();
+        let quote = c.get(3).map(|m| m.as_str());
+        let blank = c.get(2).map(|m| m.as_str());
+        if quote.is_none() && blank.is_some_and(|b| !b.contains('\t')) {
+            continue;
+        }
+        let before = &s.as_bytes()[..name.start()];
+        // the wording of a script parser: "Unexpected token 'x' in expression"
+        let parser =
+            before.len() >= 11 && before[before.len() - 11..].eq_ignore_ascii_case(b"unexpected ");
+        if parser || !is_secret_name(s, name.start(), name.as_str()) {
+            continue;
+        }
+        let start = pos;
+        let end = start + value_len(s, start, quote);
+        let found = quote.map(|q| quoted(&s[start..], q));
+        let open = found.as_ref().is_some_and(|f| f.len.is_none());
+        let first = found.and_then(|f| f.first);
+        // A quote behind the bare name that stays open may be an apostrophe or
+        // an inch sign: the first word has to look like a secret then.
+        // A value that ends before the name of the next secret is judged with it.
+        let judged = if let Some(n) = first {
+            start + n
+        } else if open && blank.is_some() {
+            // a value replaced further on the line took the closing quote with
+            // it: all of the text before it counts then
+            let line = &s[start..start + line_len(&s[start..])];
+            let masked = line.find("<redacted:").filter(|n| *n > 0);
+            start + masked.unwrap_or_else(|| word_len(&s[start..]))
+        } else if open {
+            end.max(start + line_len(&s[start..]))
+        } else {
+            end
+        };
+        // the first word of an open value tells as well: the text behind it may
+        // hold an address, which is no secret by its look
+        let word = || &s[start..start + word_len(&s[start..])];
+        let tells = secret_like(&s[start..judged]) || (open && secret_like(word()));
+        // left alone, the text may hold the name of another value
+        pos = start;
+        if end > start && tells {
+            pos = end;
+            out.redact(start, pos, &kind_of(name.as_str()));
+        }
+    }
+    out.done()
+}
+
+/// Length of a value in URL-encoded text (`password%3D<value>%26…`).
+pub(super) fn encoded_len(rest: &str) -> usize {
+    for (i, c) in rest.char_indices() {
+        let ends = match c {
+            '%' => {
+                // encoded twice: %2526
+                let mut code = &rest[i + 1..];
+                for _ in 0..3 {
+                    code = code.strip_prefix("25").unwrap_or(code);
+                }
+                let code = code.as_bytes().get(..2).unwrap_or_default();
+                [b"26", b"22", b"0A", b"0D", b"7D"]
+                    .iter()
+                    .any(|e| code.eq_ignore_ascii_case(*e))
+            }
+            '&' | '"' | '\'' | '<' | '>' => true,
+            c => c.is_whitespace() || at_record_end(rest, i, c),
+        };
+        if ends {
+            return i;
+        }
+    }
+    rest.len()
+}

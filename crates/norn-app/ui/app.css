@@ -49,6 +49,8 @@ h2 { font-size: 14px; margin: 18px 0 6px; }
 .card.blocker { border-left-color: var(--blocker); }
 .card.warning { border-left-color: var(--warning); }
 .card.context { border-left-color: var(--context); }
+.card .say { display: block; margin: 3px 0 0; font-weight: normal; }
+.card .say.resolved, .card .say.historical { color: var(--muted); }
 .card h3 { margin: 0 0 4px; font-size: 13.5px; }
 .sev { font-size: 11px; font-weight: 700; text-transform: uppercase; margin-right: 6px; }
 .sev.blocker { color: var(--blocker); } .sev.warning { color: var(--warning); } .sev.context { color: var(--context); } .sev.noise { color: var(--noise); }

@@ -1,0 +1,920 @@
+//! What a hit means for this package: still open, resolved later, a stored
+//! state without time, or an echo that matters only next to a real failure.
+//!
+//! The mechanisms are generic and driven by rule fields (`resolved_by`,
+//! `matters_with`, `restart`, `correlate.found`/`none`); nothing here knows a
+//! provider or a code. A resolved hit is never dropped: it moves to Context
+//! and names the event that resolved it.
+
+use crate::analyze::Hit;
+use crate::codes;
+use crate::flows;
+use crate::model::{Event, Flow, Severity};
+use crate::rules::Rule;
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
+
+/// Lifecycle of a finding, from the times of its hits and later successes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// Seen in the last days of the package, no later success known.
+    #[default]
+    Active,
+    /// Active and seen on several days, or back after a success.
+    Recurring,
+    /// Last seen well before the end of the package, no success known.
+    Historical,
+    /// A later event shows success for the same thing.
+    Resolved,
+    /// Taken from entries without a time.
+    Unknown,
+}
+
+impl Standing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Standing::Active => "active",
+            Standing::Recurring => "recurring",
+            Standing::Historical => "historical",
+            Standing::Resolved => "resolved",
+            Standing::Unknown => "unknown",
+        }
+    }
+    /// Counts as a problem of today.
+    pub fn is_active(self) -> bool {
+        matches!(self, Standing::Active | Standing::Recurring)
+    }
+    /// Position within one severity: what is a problem now comes first.
+    pub fn order(self) -> u8 {
+        match self {
+            Standing::Active | Standing::Recurring => 0,
+            Standing::Unknown => 1,
+            Standing::Historical => 2,
+            Standing::Resolved => 3,
+        }
+    }
+}
+
+/// How well the package supports what a finding says about the cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    /// The entries themselves name the result and its reason.
+    Confirmed,
+    /// The entries show the failure; the cause is the usual one.
+    #[default]
+    Probable,
+    /// The entries carry a code or a symptom only.
+    Possible,
+    /// The entries cannot answer the question.
+    #[serde(rename = "insufficient evidence")]
+    Insufficient,
+}
+
+impl Confidence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Confidence::Confirmed => "confirmed",
+            Confidence::Probable => "probable",
+            Confidence::Possible => "possible",
+            Confidence::Insufficient => "insufficient evidence",
+        }
+    }
+    /// Heading of the cause: only a confirmed one is called the cause.
+    pub fn cause_label(self) -> &'static str {
+        match self {
+            Confidence::Confirmed => "Cause",
+            Confidence::Probable => "Likely cause",
+            _ => "Possible cause",
+        }
+    }
+}
+
+/// Confidence of a hit and the reason for it in one sentence.
+pub fn confidence(r: &Rule, h: &Hit) -> (Confidence, String) {
+    if !h.unsure.is_empty() {
+        return (Confidence::Insufficient, h.unsure.clone());
+    }
+    let base = r.def.confidence.unwrap_or_default();
+    if h.standing == Standing::Unknown && base != Confidence::Insufficient {
+        return (
+            Confidence::Possible,
+            "The entries carry no time; whether this still applies cannot be told.".into(),
+        );
+    }
+    let why = match base {
+        Confidence::Confirmed => "The entries themselves name the result and its reason.",
+        Confidence::Probable => {
+            "The entries show what happened; the cause given is the usual one, not proven by this package."
+        }
+        Confidence::Possible => {
+            "The entries carry an error code or a symptom; they do not show what it led to."
+        }
+        Confidence::Insufficient => "The entries cannot answer this question.",
+    };
+    (base, why.into())
+}
+
+/// Last seen longer than this before the end of the package: historical.
+pub const HISTORICAL_DAYS: i64 = 7;
+
+/// Active, recurring, historical or unknown, for hits not resolved.
+fn lifecycle(events: &[Event], end: Option<DateTime<Utc>>, h: &mut Hit) {
+    if h.standing != Standing::Active || h.events.is_empty() {
+        return;
+    }
+    let times: Vec<DateTime<Utc>> = h.events.iter().filter_map(|&i| events[i].utc).collect();
+    let (Some(last), Some(end)) = (times.iter().max(), end) else {
+        h.standing = Standing::Unknown;
+        return;
+    };
+    let days: BTreeSet<_> = times.iter().map(|t| t.date_naive()).collect();
+    if end - *last > chrono::Duration::days(HISTORICAL_DAYS) {
+        h.standing = Standing::Historical;
+    } else if days.len() > 1 {
+        h.standing = Standing::Recurring;
+    }
+}
+
+/// System starts and the part of the time the System event log covers.
+pub struct Boots {
+    pub starts: Vec<DateTime<Utc>>,
+    pub log: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// Start of Windows: Kernel-General 12, event log service 6005.
+pub fn boot_marker(e: &Event) -> bool {
+    e.source.starts_with("evtx:")
+        && (e.component.contains("Kernel-General") && e.thread == "12"
+            || e.component.contains("EventLog") && (e.thread == "6005" || e.thread == "6008")
+            || e.component.contains("Kernel-Power") && e.thread == "41")
+}
+
+impl Boots {
+    pub fn of(events: &[Event]) -> Boots {
+        let mut starts: Vec<DateTime<Utc>> = events
+            .iter()
+            .filter(|e| boot_marker(e))
+            .filter_map(|e| e.utc)
+            .collect();
+        starts.sort();
+        let sys = || {
+            events
+                .iter()
+                .filter(|e| e.source.starts_with("evtx:system"))
+                .filter_map(|e| e.utc)
+        };
+        Boots {
+            starts,
+            log: sys().min().zip(sys().max()),
+        }
+    }
+    pub fn next(&self, t: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.starts.iter().copied().find(|b| *b > t)
+    }
+    /// The System log covers `t`, so a missing start afterwards means none.
+    pub fn covers(&self, t: DateTime<Utc>) -> bool {
+        self.log.is_some_and(|(a, b)| a <= t && t <= b)
+    }
+}
+
+fn at(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
+fn s(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// First capture group that took part in the match (the whole match without
+/// groups), lower case.
+fn key_of(re: &Regex, text: &str) -> Option<String> {
+    let c = re.captures(text)?;
+    let m = c.iter().skip(1).flatten().next().or_else(|| c.get(0))?;
+    Some(m.as_str().trim().to_lowercase())
+}
+
+/// Success events of one `resolved_by`: by key, or by file.
+#[derive(Default)]
+struct Successes {
+    by_key: HashMap<String, Vec<usize>>,
+    by_file: HashMap<String, Vec<usize>>,
+}
+
+fn successes(r: &Rule, events: &[Event]) -> Successes {
+    let mut out = Successes::default();
+    let Some(d) = &r.def.resolved_by else {
+        return out;
+    };
+    for e in events {
+        if let (Some(re), Some(key)) = (&r.success_re, &r.success_key_re) {
+            if re.is_match(&e.message) {
+                if let Some(k) = key_of(key, &e.message) {
+                    out.by_key.entry(k).or_default().push(e.idx);
+                }
+            }
+        } else if let (Some(re), None) = (&r.success_re, &d.key) {
+            if re.is_match(&e.message) {
+                out.by_key.entry(String::new()).or_default().push(e.idx);
+            }
+        }
+        if let Some(re) = &r.success_file_re {
+            if re.is_match(&e.message) {
+                out.by_file.entry(e.file.clone()).or_default().push(e.idx);
+            }
+        }
+    }
+    out
+}
+
+/// The event that shows success after hit `i`, with the words for the note.
+fn resolution(
+    r: &Rule,
+    events: &[Event],
+    flow: Option<&Flow>,
+    ok: &Successes,
+    i: usize,
+) -> Option<(usize, String)> {
+    let d = r.def.resolved_by.as_ref()?;
+    let e = events.get(i)?;
+    if d.app {
+        if let Some(f) = flow {
+            if let Some(st) = flows::success_after(f, e.utc) {
+                return Some((
+                    st.event,
+                    format!(
+                        "the app log shows \"{}\" at {}",
+                        flows::step_text(st),
+                        st.utc.map(at).unwrap_or_default()
+                    ),
+                ));
+            }
+        }
+    }
+    let t = e.utc;
+    let later = |x: &&usize| match (t, events[**x].utc) {
+        (Some(a), Some(b)) => (b, **x) > (a, i),
+        _ => false,
+    };
+    let key = match &r.success_key_re {
+        Some(k) => key_of(k, &e.message),
+        None => Some(String::new()),
+    };
+    if let Some(x) = key
+        .and_then(|k| ok.by_key.get(&k))
+        .and_then(|v| v.iter().find(later))
+    {
+        return Some((
+            *x,
+            format!(
+                "success for the same item at {}",
+                events[*x].utc.map(at).unwrap_or_default()
+            ),
+        ));
+    }
+    // the file's own result: by line, it may have no time
+    ok.by_file
+        .get(&e.file)
+        .and_then(|v| v.iter().find(|x| events[**x].line > e.line))
+        .map(|x| (*x, "the same log ends with success".to_string()))
+}
+
+/// Judge every hit; may split one into an open and a resolved part.
+pub fn assess(
+    rules: &[Rule],
+    events: &[Event],
+    flows: &[Flow],
+    end: Option<DateTime<Utc>>,
+    hits: &mut Vec<Hit>,
+) {
+    let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
+    let boots = Boots::of(events);
+    let mut extra: Vec<Hit> = Vec::new();
+    for h in hits.iter_mut() {
+        let r = &rules[h.rule];
+        if r.def.resolved_by.is_some() {
+            if let Some(resolved) = split_resolved(r, events, &by_id, h) {
+                extra.push(resolved);
+            }
+        }
+        if r.def.restart {
+            restart_note(events, &boots, h);
+        }
+        if h.standing == Standing::Active
+            && !h.events.is_empty()
+            && h.events.iter().all(|&i| events[i].source == "registry")
+        {
+            h.standing = Standing::Unknown;
+            if h.severity(rules) == Severity::Blocker {
+                h.rated = Some(Severity::Warning);
+            }
+            push_note(h, "The registry keeps the last reported result without a time: it does not show when this happened or whether it still applies.");
+        }
+    }
+    hits.extend(extra);
+    let facts = network_facts(events);
+    if !facts.is_empty() {
+        for h in hits.iter_mut().filter(|h| rules[h.rule].def.network) {
+            push_note(h, &facts);
+        }
+    }
+    needs(rules, events, hits);
+    echoes(rules, events, hits);
+    for h in hits.iter_mut() {
+        lifecycle(events, end, h);
+    }
+}
+
+/// Proxy settings the package itself shows (netsh output, agent logs).
+fn network_facts(events: &[Event]) -> String {
+    static R: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [direct, server, pac] = R.get_or_init(|| {
+        [
+            Regex::new(r"(?i)Direct access \(no proxy server\)").unwrap(),
+            Regex::new(r"(?i)Proxy Server\(s\)\s*:\s*(\S+)").unwrap(),
+            Regex::new(r"(?i)autoconfiguration url\s*[=:]\s*(https?://\S+)").unwrap(),
+        ]
+    });
+    let (mut winhttp, mut script) = (None, None);
+    for e in events {
+        if e.source.starts_with("evtx:") || e.source.starts_with("etl:") {
+            continue;
+        }
+        if let Some(c) = server.captures(&e.message) {
+            winhttp = Some(format!("WinHTTP proxy {}", &c[1]));
+        } else if direct.is_match(&e.message) {
+            winhttp = Some("WinHTTP without proxy".to_string());
+        }
+        if let Some(c) = pac.captures(&e.message) {
+            script = Some(format!(
+                "proxy script {}",
+                c[1].trim_end_matches([',', ';', '.', ']'])
+            ));
+        }
+    }
+    let l: Vec<String> = winhttp.into_iter().chain(script).collect();
+    if l.is_empty() {
+        return String::new();
+    }
+    format!("Network settings in this package: {}.", l.join(", "))
+}
+
+/// `needs`: the severity of the rule holds only near a hit of the named
+/// rules, which show that the whole operation failed.
+fn needs(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
+    let times = |h: &Hit| -> Vec<DateTime<Utc>> {
+        h.events.iter().filter_map(|&i| events[i].utc).collect()
+    };
+    for k in 0..hits.len() {
+        let Some(n) = &rules[hits[k].rule].def.needs else {
+            continue;
+        };
+        let failed: Vec<DateTime<Utc>> = hits
+            .iter()
+            .filter(|h| {
+                n.rules.contains(&rules[h.rule].def.id) && h.severity(rules) <= Severity::Warning
+            })
+            .flat_map(times)
+            .collect();
+        let near = times(&hits[k]).iter().any(|t| {
+            failed
+                .iter()
+                .any(|f| (*f - *t).num_minutes().abs() <= n.within)
+        });
+        if !near {
+            hits[k].rated = Some(Severity::Context);
+            push_note(&mut hits[k], &n.without);
+        }
+    }
+}
+
+fn push_note(h: &mut Hit, text: &str) {
+    if !h.note.is_empty() {
+        h.note.push(' ');
+    }
+    h.note.push_str(text);
+}
+
+fn split_resolved(
+    r: &Rule,
+    events: &[Event],
+    by_id: &HashMap<&str, &Flow>,
+    h: &mut Hit,
+) -> Option<Hit> {
+    let flow = h.subject.as_deref().and_then(|x| by_id.get(x)).copied();
+    let ok = successes(r, events);
+    let none_at_all = flow.is_none() && ok.by_key.is_empty() && ok.by_file.is_empty();
+    let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
+    let mut good: Vec<usize> = Vec::new();
+    if app {
+        good.extend(flow.and_then(flows::last_success).map(|s| s.event));
+    }
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    for &i in &h.events {
+        keys.extend(match &r.success_key_re {
+            Some(k) => key_of(k, &events[i].message),
+            None => Some(String::new()),
+        });
+    }
+    good.extend(keys.iter().filter_map(|k| ok.by_key.get(k)).flatten());
+    h.last_success = good
+        .into_iter()
+        .filter(|&i| events[i].utc.is_some())
+        .max_by_key(|&i| events[i].utc);
+    // hits of a detector carry several events per case; the last one decides
+    let per_case = r.is_detector();
+    let judge: Vec<usize> = if per_case {
+        h.events.iter().copied().max().into_iter().collect()
+    } else {
+        h.events.clone()
+    };
+    let mut open = Vec::new();
+    let mut done = Vec::new();
+    let mut proof: Option<(usize, String)> = None;
+    for i in judge {
+        match resolution(r, events, flow, &ok, i) {
+            Some(p) => {
+                done.push(i);
+                if proof
+                    .as_ref()
+                    .is_none_or(|q| events[p.0].utc >= events[q.0].utc)
+                {
+                    proof = Some(p);
+                }
+            }
+            None => open.push(i),
+        }
+    }
+    let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
+    let Some((ev, words)) = proof else {
+        if let Some(t) = last(&h.events) {
+            push_note(
+                h,
+                &if none_at_all {
+                    format!("Last seen {}. The package records no success of this kind at all, so whether it was solved later cannot be told.", at(t))
+                } else {
+                    format!(
+                        "Open: no later success in this package (last seen {}).",
+                        at(t)
+                    )
+                },
+            );
+        }
+        return None;
+    };
+    let mark = |h: &mut Hit| {
+        h.standing = Standing::Resolved;
+        h.rated = Some(h.rated.unwrap_or(r.def.severity).max(Severity::Context));
+        let undated = h.events.iter().all(|&i| events[i].utc.is_none());
+        push_note(
+            h,
+            &if undated {
+                format!("Not current: the stored state carries no time, and {words}.")
+            } else {
+                format!("Resolved: {words}.")
+            },
+        );
+        if !h.events.contains(&ev) {
+            h.proof = Some(ev);
+        }
+    };
+    if open.is_empty() {
+        mark(h);
+        return None;
+    }
+    let mut old = h.clone();
+    old.events = done;
+    old.count = old.events.len();
+    mark(&mut old);
+    let n = old.count;
+    h.events = open;
+    h.count = h.events.len();
+    let t = last(&h.events).map(at).unwrap_or_else(|| "?".into());
+    let back = match (last(&h.events), last(&old.events)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    };
+    push_note(
+        h,
+        &format!("Open: no later success for these in this package (last seen {t}). {n} more hit{} {} resolved later (see Context).{}",
+            s(n),
+            if n == 1 { "was" } else { "were" },
+            if back { " It came back after a success." } else { "" }
+        ),
+    );
+    Some(old)
+}
+
+/// Did the restart that was asked for happen?
+fn restart_note(events: &[Event], boots: &Boots, h: &mut Hit) {
+    let Some(t) = h.events.iter().filter_map(|&i| events[i].utc).max() else {
+        return;
+    };
+    let text = match boots.next(t) {
+        Some(b) => format!(
+            "The restart took place: Windows started at {} ({} after the request).",
+            at(b),
+            span(b - t)
+        ),
+        None if boots.covers(t) => format!(
+            "No restart after {} in the System event log: it is still pending.",
+            at(t)
+        ),
+        None => "Whether the restart took place cannot be told: the System event log of that time is not in the package.".into(),
+    };
+    push_note(h, &text);
+}
+
+fn span(d: chrono::Duration) -> String {
+    let m = d.num_minutes();
+    if m < 1 {
+        format!("{} s", d.num_seconds())
+    } else if m < 120 {
+        format!("{m} min")
+    } else if m < 48 * 60 {
+        format!("{} h", m / 60)
+    } else {
+        format!("{} days", m / (24 * 60))
+    }
+}
+
+/// `matters_with`: internal messages count only when a real failure of the
+/// named rules carries the same code; the others are noise.
+fn echoes(rules: &[Rule], events: &[Event], hits: &mut Vec<Hit>) {
+    let codes_of = |i: usize| codes::extract_codes(&events[i].message);
+    let mut extra = Vec::new();
+    for k in 0..hits.len() {
+        let def = &rules[hits[k].rule].def;
+        if def.matters_with.is_empty() {
+            continue;
+        }
+        // code -> rule that failed with it
+        let mut failed: HashMap<u32, &str> = HashMap::new();
+        for h in hits.iter() {
+            let id = rules[h.rule].def.id.as_str();
+            if def.matters_with.iter().any(|m| m == id) {
+                for c in h.events.iter().flat_map(|&i| codes_of(i)) {
+                    failed.entry(c).or_insert(id);
+                }
+            }
+        }
+        let (mut same, mut rest) = (Vec::new(), Vec::new());
+        let mut shared: BTreeSet<(u32, &str)> = BTreeSet::new();
+        for &i in &hits[k].events {
+            let c: Vec<u32> = codes_of(i)
+                .into_iter()
+                .filter(|c| failed.contains_key(c))
+                .collect();
+            if c.is_empty() {
+                rest.push(i);
+            } else {
+                shared.extend(c.iter().map(|c| (*c, failed[c])));
+                same.push(i);
+            }
+        }
+        let what = if def.matters_with_text.is_empty() {
+            "failure"
+        } else {
+            def.matters_with_text.as_str()
+        };
+        let noise = |h: &mut Hit| {
+            h.rated = Some(Severity::Noise);
+            h.note = format!("Nothing to do: no {what} with these codes in this package.");
+        };
+        if same.is_empty() {
+            noise(&mut hits[k]);
+            continue;
+        }
+        let list: Vec<String> = shared
+            .iter()
+            .take(6)
+            .map(|(c, id)| format!("0x{c:08X} (see {id})"))
+            .collect();
+        let mut echo = hits[k].clone();
+        echo.note = format!(
+            "The same code also stands in a {what}: {}. Look at that finding first; these lines alone need nothing.",
+            list.join(", ")
+        );
+        echo.events = same;
+        echo.count = echo.events.len();
+        if rest.is_empty() {
+            hits[k] = echo;
+        } else {
+            hits[k].events = rest;
+            hits[k].count = hits[k].events.len();
+            noise(&mut hits[k]);
+            extra.push(echo);
+        }
+    }
+    hits.extend(extra);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze::judged;
+    use crate::parse::{cmtrace, dsreg};
+
+    const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+    const UPD: &str = "00000000-0000-0000-0000-000000000001";
+
+    fn at(source: &str, component: &str, id: &str, day: u32, hm: (u32, u32), msg: &str) -> Event {
+        let mut e = Event::new(source, "x.log", 0, msg.into());
+        e.component = component.into();
+        e.thread = id.into();
+        e.level = crate::model::Level::Error;
+        e.local = chrono::NaiveDate::from_ymd_opt(2026, 3, day)
+            .and_then(|d| d.and_hms_opt(hm.0, hm.1, 0));
+        e.offset_min = Some(0);
+        e
+    }
+    fn wu(day: u32, h: u32, msg: &str) -> Event {
+        at("etl:windowsupdate", "WUTraceLogging", "", day, (h, 0), msg)
+    }
+    fn ime(day: u32, t: &str, msg: &str) -> Vec<Event> {
+        cmtrace::parse(
+            &format!("<![LOG[{msg}]LOG]!><time=\"{t}.0000000\" date=\"3-{day}-2026\" component=\"AppWorkload\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\n"),
+            "appworkload",
+            "AppWorkload.log",
+            false,
+        )
+    }
+    fn attempt(day: u32, kind: &str, exit: &str, detected: &str) -> Vec<Event> {
+        let mut v = ime(day, "10:00:00", &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: {kind} for policy with id: {APP} and version: 1."));
+        v.extend(ime(
+            day,
+            "10:01:00",
+            &format!("[Win32App] lpExitCode {exit}"),
+        ));
+        if exit == "0" {
+            v.extend(ime(
+                day,
+                "10:01:00",
+                "[Win32App] lpExitCode is defined as Success",
+            ));
+        }
+        v.extend(ime(day, "10:01:20", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: {detected}.")));
+        v
+    }
+    /// (rule, severity, standing, note) of every hit.
+    type Row = (String, Severity, Standing, String);
+    fn rows(ev: Vec<Event>, ds: Option<&dsreg::DsregState>) -> Vec<Row> {
+        let (rules, _, hits) = judged(ev, ds);
+        hits.iter()
+            .map(|h| {
+                (
+                    rules[h.rule].def.id.clone(),
+                    h.severity(&rules),
+                    h.standing,
+                    h.note.clone(),
+                )
+            })
+            .collect()
+    }
+    fn of<'a>(r: &'a [Row], id: &str) -> Vec<&'a Row> {
+        r.iter().filter(|x| x.0 == id).collect()
+    }
+
+    #[test]
+    fn later_success_resolves_and_stays_visible() {
+        let mut ev = attempt(3, "Install", "1603", "NotDetected");
+        ev.extend(attempt(5, "Install", "0", "Detected"));
+        let r = rows(ev, None);
+        let h = of(&r, "WIN32-EXIT-1603");
+        assert_eq!(h.len(), 1, "{r:?}");
+        assert_eq!((h[0].1, h[0].2), (Severity::Context, Standing::Resolved));
+        assert!(
+            h[0].3.starts_with("Resolved: the app log shows"),
+            "{}",
+            h[0].3
+        );
+        // without a later success it stays what it is
+        let r = rows(attempt(3, "Install", "1603", "NotDetected"), None);
+        let h = of(&r, "WIN32-EXIT-1603");
+        assert_eq!((h[0].1, h[0].2), (Severity::Blocker, Standing::Active));
+        // a success before the failure resolves nothing
+        let mut ev = attempt(3, "Install", "0", "Detected");
+        ev.extend(attempt(5, "Install", "1603", "NotDetected"));
+        let r = rows(ev, None);
+        assert_eq!(of(&r, "WIN32-EXIT-1603")[0].1, Severity::Blocker);
+    }
+
+    #[test]
+    fn uninstall_wants_not_detected() {
+        let r = rows(attempt(3, "Uninstall", "0", "NotDetected"), None);
+        assert!(of(&r, "DETECTION-AFTER-SUCCESS").is_empty(), "{r:?}");
+        let r = rows(attempt(3, "Install", "0", "NotDetected"), None);
+        assert_eq!(of(&r, "DETECTION-AFTER-SUCCESS").len(), 1);
+    }
+
+    #[test]
+    fn age_decides_between_active_recurring_and_historical() {
+        let fail = |d| {
+            wu(d, 8, &format!("[ETW] WUTraceLogging · DownloadManager: Info=DO job {{9}} failed, updateId = {UPD}.200, hr = 0x80190193"))
+        };
+        let end = |d| wu(d, 23, "[ETW] WUTraceLogging · Agent: Info=idle");
+        let standing = |ev| of(&rows(ev, None), "ETL-WU-DOWNLOAD-FAILED")[0].2;
+        assert_eq!(standing(vec![fail(10), end(11)]), Standing::Active);
+        assert_eq!(
+            standing(vec![fail(9), fail(10), end(11)]),
+            Standing::Recurring
+        );
+        assert_eq!(standing(vec![fail(1), end(20)]), Standing::Historical);
+    }
+
+    #[test]
+    fn success_counts_only_for_the_same_update() {
+        let fail = wu(2, 8, &format!("[ETW] WUTraceLogging · DownloadManager: Info=DO job {{9}} failed, updateId = {UPD}.200, hr = 0x80190193"));
+        let ok = |id: &str| {
+            at("etl:updatesessionorchestration", "Microsoft.Windows.Update.Orchestrator.WuProvider", "", 3, (8, 0), &format!("[ETW] Microsoft.Windows.Update.Orchestrator.WuProvider · Commit: wilActivity.hresult=0; update={id}:1; scenario=Completed; disposition=succeeded"))
+        };
+        let r = rows(vec![fail.clone(), ok(UPD)], None);
+        assert_eq!(of(&r, "ETL-WU-DOWNLOAD-FAILED")[0].2, Standing::Resolved);
+        let r = rows(vec![fail, ok("00000000-0000-0000-0000-000000000002")], None);
+        assert_eq!(of(&r, "ETL-WU-DOWNLOAD-FAILED")[0].1, Severity::Warning);
+    }
+
+    #[test]
+    fn back_after_a_success_is_split() {
+        let fail = |d| {
+            at("evtx:system", "Microsoft-Windows-WindowsUpdateClient", "20", d, (8, 0), &format!("[EventID 20] Microsoft-Windows-WindowsUpdateClient (System): errorCode=0x80240016; updateTitle=Contoso Driver; updateGuid={UPD}; updateRevisionNumber=1"))
+        };
+        let ok = at("evtx:system", "Microsoft-Windows-WindowsUpdateClient", "19", 4, (8, 0), &format!("[EventID 19] Microsoft-Windows-WindowsUpdateClient (System): updateTitle=Contoso Driver; updateGuid={UPD}; updateRevisionNumber=1"));
+        let r = rows(vec![fail(3), ok, fail(5)], None);
+        let h = of(&r, "WU-EVENT-INSTALL-FAILED");
+        assert_eq!(h.len(), 2, "{r:?}");
+        assert_eq!((h[0].1, h[1].1), (Severity::Warning, Severity::Context));
+        assert!(
+            h[0].3.contains("It came back after a success"),
+            "{}",
+            h[0].3
+        );
+        assert_eq!(h[0].2, Standing::Active);
+    }
+
+    #[test]
+    fn internal_call_is_noise_without_a_failure_of_the_same_code() {
+        let call = |c: &str| {
+            wu(
+                3,
+                8,
+                &format!(
+                    "[ETW] WUTraceLogging · Handler: Info=*FAILED* [{c}] Method failed [X::Y:1]"
+                ),
+            )
+        };
+        let r = rows(vec![call("0x80070032")], None);
+        let h = of(&r, "ETL-WU-FAILED-CALL");
+        assert_eq!(h[0].1, Severity::Noise);
+        assert!(h[0]
+            .3
+            .starts_with("Nothing to do: no failed scan, download or installation"));
+        let scan = wu(
+            3,
+            9,
+            "[ETW] WUTraceLogging · Agent: Info=Exit code = 0x8024402C",
+        );
+        let r = rows(vec![call("0x80070032"), call("0x8024402C"), scan], None);
+        let h = of(&r, "ETL-WU-FAILED-CALL");
+        assert_eq!(h.len(), 2, "{r:?}");
+        assert!(h.iter().any(
+            |x| x.1 == Severity::Context && x.3.contains("0x8024402C (see ETL-WU-SCAN-FAILED)")
+        ));
+    }
+
+    #[test]
+    fn stopped_service_is_compared_with_the_shutdown() {
+        let stop = wu(3, 8, "[ETW] WUTraceLogging · ComApi: Info=*FAILED* [0x8024001E] Download call for ClientId Contoso");
+        let off = at(
+            "evtx:system",
+            "User32",
+            "1074",
+            3,
+            (7, 58),
+            "[EventID 1074] User32 (System): param1=x; param5=restart",
+        );
+        let r = rows(vec![stop.clone(), off], None);
+        let h = of(&r, "ETL-WU-SERVICE-STOP");
+        assert!(
+            h[0].3.starts_with("1 of 1 calls lie within 10 minutes"),
+            "{r:?}"
+        );
+        assert!(of(&r, "ETL-WU-DOWNLOAD-FAILED").is_empty());
+        let r = rows(vec![stop], None);
+        assert!(of(&r, "ETL-WU-SERVICE-STOP")[0]
+            .3
+            .contains("no shutdown within 10 minutes"));
+    }
+
+    #[test]
+    fn autopilot_error_blocks_only_next_to_a_failed_enrollment() {
+        let err = |h| {
+            at("etl:diagnosticlogcsp_collector_autopilot", "Microsoft-Windows-ModernDeployment-Diagnostics-Provider", "1005", 3, (h, 0), "[EventID 1005] Microsoft-Windows-ModernDeployment-Diagnostics-Provider: HRESULT=0x80070774")
+        };
+        let esp = at("evtx:microsoft-windows-shell-core/operational", "Microsoft-Windows-Shell-Core", "62407", 3, (9, 30), "[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut; Value={\"errorCode\":2147943860}");
+        let r = rows(vec![err(9)], None);
+        let h = of(&r, "ETL-AUTOPILOT-ERROR");
+        assert_eq!(h[0].1, Severity::Context);
+        assert!(h[0].3.contains("does not show that Autopilot failed"));
+        let r = rows(vec![err(9), esp.clone()], None);
+        assert_eq!(of(&r, "ETL-AUTOPILOT-ERROR")[0].1, Severity::Blocker);
+        // hours away is not the same run
+        let r = rows(vec![err(20), esp], None);
+        assert_eq!(of(&r, "ETL-AUTOPILOT-ERROR")[0].1, Severity::Context);
+    }
+
+    #[test]
+    fn dsregcmd_as_computer_account_says_nothing_about_the_user() {
+        let out = |who: &str| {
+            dsreg::parse(&format!("| Device State |\n AzureAdJoined : YES\n MdmUrl : https://contoso.example\n AzureAdPrt : NO\n Executing Account Name : {who}\n"))
+        };
+        let (rules, _, hits) = judged(
+            vec![],
+            Some(&out("WORKGROUP\\PC-CONTOSO$, PC-CONTOSO$@WORKGROUP")),
+        );
+        assert_eq!(hits[0].severity(&rules), Severity::Context);
+        let (c, why) = confidence(&rules[hits[0].rule], &hits[0]);
+        assert_eq!(c, Confidence::Insufficient);
+        assert!(why.contains("signed-in Entra user"));
+        // a local account of the device has no PRT either
+        let local = dsreg::parse("| Device State |\n AzureAdJoined : YES\n Device Name : PC-CONTOSO\n MdmUrl : https://contoso.example\n AzureAdPrt : NO\n Executing Account Name : PC-CONTOSO\\localadmin\n");
+        let (rules, _, hits) = judged(vec![], Some(&local));
+        assert_eq!(hits[0].severity(&rules), Severity::Context);
+        assert!(hits[0].note.contains("local account"), "{}", hits[0].note);
+        let (rules, _, hits) = judged(vec![], Some(&out("CONTOSO\\user, user@contoso.example")));
+        assert_eq!(hits[0].severity(&rules), Severity::Warning);
+    }
+
+    #[test]
+    fn registry_state_without_time_is_no_blocker() {
+        let ev = Event::new("registry", "x.reg", 0, format!("[IME-Registry] App {APP} (Revision 1) EnforcementStateMessage: {{\"EnforcementState\":5000,\"ErrorCode\":-2016345060}} 0x87D1041C"));
+        let r = rows(vec![ev], None);
+        let h = of(&r, "INSTALL-NOT-DETECTED");
+        assert_eq!(
+            (h[0].1, h[0].2),
+            (Severity::Warning, Standing::Unknown),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn unreachable_sync_is_over_after_the_next_good_one() {
+        let sync = |id: &str, h, hr: &str| {
+            at("evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider-sync", "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider", id, 3, (h, 0), &format!("[EventID {id}] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT={hr}"))
+        };
+        let r = rows(
+            vec![sync("201", 8, "0x80072ee2"), sync("209", 9, "0x0")],
+            None,
+        );
+        assert_eq!(of(&r, "MDM-SYNC-NETWORK")[0].2, Standing::Resolved);
+        let r = rows(
+            vec![sync("209", 7, "0x0"), sync("201", 8, "0x80072ee2")],
+            None,
+        );
+        let h = of(&r, "MDM-SYNC-NETWORK");
+        assert_eq!((h[0].1, h[0].2), (Severity::Warning, Standing::Active));
+        assert!(h[0].3.starts_with("Open:"), "{}", h[0].3);
+        // no success anywhere: the note does not claim that it is open
+        let r = rows(vec![sync("201", 8, "0x80072ee2")], None);
+        assert!(of(&r, "MDM-SYNC-NETWORK")[0].3.contains("cannot be told"));
+    }
+
+    #[test]
+    fn restart_after_3010_is_named() {
+        let mut ev = attempt(3, "Install", "3010", "Detected");
+        ev.push(at(
+            "evtx:system",
+            "Microsoft-Windows-Kernel-General",
+            "12",
+            3,
+            (11, 0),
+            "[EventID 12] Microsoft-Windows-Kernel-General (System): x",
+        ));
+        let r = rows(ev.clone(), None);
+        let h = of(&r, "WIN32-EXIT-3010");
+        assert!(h[0].3.starts_with("The restart took place"), "{r:?}");
+        ev.pop();
+        assert!(of(&rows(ev, None), "WIN32-EXIT-3010")[0]
+            .3
+            .contains("cannot be told"));
+    }
+
+    #[test]
+    fn only_a_confirmed_cause_is_called_the_cause() {
+        assert_eq!(Confidence::Confirmed.cause_label(), "Cause");
+        assert_eq!(Confidence::Probable.cause_label(), "Likely cause");
+        assert_eq!(Confidence::Possible.cause_label(), "Possible cause");
+        assert_eq!(
+            serde_json::to_string(&Confidence::Insufficient).unwrap(),
+            "\"insufficient evidence\""
+        );
+    }
+}

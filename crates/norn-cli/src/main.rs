@@ -259,6 +259,7 @@ fn main() -> ExitCode {
                 text: grep.unwrap_or_default(),
                 sort,
                 desc,
+                unmasked: no_mask,
             };
             events(inputs, &q, limit, json, !no_mask)
         }
@@ -382,6 +383,8 @@ fn run_analyze(
         a.masker
             .mask_file_name(&base_name(first))
             .replace(['<', '>'], "")
+            // "<redacted:KIND>": no colon in a file name on Windows
+            .replace(':', "-")
     } else {
         base_name(first)
     };
@@ -410,21 +413,15 @@ fn run_analyze(
         let s = &rep.summary;
         println!("{}", s.verdict);
         println!(
-            "Blockers {} · warnings {} · context {} · noise {} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
-            s.blockers, s.warnings, s.context, s.noise, s.flows, s.flows_failed, rep.gaps.len(), s.events, s.files, s.duration_ms
+            "Active: {} blockers, {} warnings · all: {} blockers, {} warnings, {} context · noise {} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
+            s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, s.flows, s.flows_failed, rep.gaps.len(), s.events, s.files, s.duration_ms
         );
         for x in rep
             .remediations
             .iter()
             .filter(|x| norn_core::remediations::state_rank(&x.state) < 2)
         {
-            println!(
-                "  Remediation {}: {} ({}) – {}",
-                x.state,
-                x.label(),
-                x.id,
-                x.reason
-            );
+            println!("  [{}] {} ({}) – {}", x.state, x.label(), x.id, x.reason);
         }
         for f in rep
             .findings
@@ -433,7 +430,8 @@ fn run_analyze(
             .take(10)
         {
             println!(
-                "  [BLOCKER] {}{} ({}×)",
+                "  [BLOCKER, {}] {}{} ({}×)",
+                f.standing.as_str(),
                 f.title,
                 f.subject
                     .as_ref()
@@ -441,9 +439,11 @@ fn run_analyze(
                     .unwrap_or_default(),
                 f.count
             );
-            let src: Vec<String> = f.sources.iter().map(report::origin_text).collect();
-            if !src.is_empty() {
-                println!("      source: {}", src.join("; "));
+            if !f.assessment.is_empty() {
+                println!("      {}", f.assessment);
+            }
+            if !f.sources.is_empty() {
+                println!("      source: {}", report::source_line(f));
             }
         }
         if !mask {
@@ -523,12 +523,12 @@ fn events(
             let v = serde_json::json!({
                 "time": time,
                 "level": eventlog::level_name(r.level),
-                "provider": r.provider,
-                "channel": r.channel,
+                "provider": m(&r.provider),
+                "channel": m(&r.channel),
                 "event_id": r.event_id,
                 "file": if mask { a.masker.mask_path(&r.file) } else { r.file.clone() },
                 "record": r.record,
-                "message": m(&r.message),
+                "message": m(r.text(mask)),
             });
             println!("{v}");
         } else {
@@ -536,8 +536,8 @@ fn events(
                 "{time}  {:<11} {:>6}  {}  {}",
                 eventlog::level_name(r.level),
                 r.event_id,
-                r.provider,
-                m(&r.message)
+                m(&r.provider),
+                m(r.text(mask))
             );
         }
     }

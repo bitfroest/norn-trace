@@ -347,12 +347,13 @@ struct EvPage {
 #[tauri::command]
 fn evlog_query(
     state: State<'_, AppState>,
-    q: eventlog::Query,
+    mut q: eventlog::Query,
     offset: usize,
     limit: usize,
 ) -> Result<EvPage, String> {
     let mut s = lock(&state);
     let s = &mut *s;
+    q.unmasked = !s.masked;
     let l = s.evlog.as_ref().ok_or("Event logs not loaded")?;
     if s.ev_key.as_ref() != Some(&q) {
         s.ev_filtered = eventlog::query(&l.records, &q)?;
@@ -381,8 +382,8 @@ fn evlog_query(
                     .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string()),
                 level: r.level,
                 level_name: eventlog::level_name(r.level),
-                provider: r.provider.clone(),
-                channel: r.channel.clone(),
+                provider: mask(&r.provider),
+                channel: mask(&r.channel),
                 event_id: r.event_id,
                 file_id: r.file_id,
                 file: if s.masked {
@@ -391,7 +392,7 @@ fn evlog_query(
                     r.file.clone()
                 },
                 record: r.record,
-                text: mask(&cut(&r.message, ROW_TEXT)),
+                text: mask(&cut(r.text(s.masked), ROW_TEXT)),
             }
         })
         .collect();
@@ -420,7 +421,7 @@ fn evlog_detail(state: State<'_, AppState>, pos: usize) -> Result<String, String
         r.provider,
         r.file,
         r.record,
-        r.message.replace("; ", "\n")
+        r.text(s.masked).replace("; ", "\n")
     );
     Ok(if s.masked { a.masker.mask(&text) } else { text })
 }
@@ -431,7 +432,7 @@ const MAX_COPY: usize = 5000;
 /// Selected rows of the current Event Logs result as text: `format` "text" =
 /// Event Viewer "Copy details as text" (one block per event), "tsv" = tab
 /// separated with a header. With Mask on the values are masked unless the
-/// window shows real values ("reveal", `real`).
+/// window shows real values ("reveal", `real`); secrets stay hidden then, too.
 #[tauri::command]
 fn evlog_copy(
     state: State<'_, AppState>,
@@ -453,11 +454,11 @@ fn evlog_copy(
         .collect();
     let text = if format == "tsv" {
         let mut out = vec![eventlog::TSV_HEADER.to_string()];
-        out.extend(recs.iter().map(|r| eventlog::tsv_line(r)));
+        out.extend(recs.iter().map(|r| eventlog::tsv_line(r, s.masked)));
         out.join("\n") + "\n"
     } else {
         recs.iter()
-            .map(|r| eventlog::details_text(r))
+            .map(|r| eventlog::details_text(r, s.masked))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -482,7 +483,7 @@ fn set_mask(state: State<'_, AppState>, masked: bool) -> Result<serde_json::Valu
     report_json(&s)
 }
 
-/// Unmasked key facts for the coordinates bar: copy buttons and "reveal"
+/// Key facts with the real names for the coordinates bar: copy buttons and "reveal"
 /// use them even with Mask on. They never go into the (masked) report JSON or
 /// an export.
 #[tauri::command]
@@ -557,10 +558,11 @@ fn cut(s: &str, max: usize) -> String {
 
 fn refilter(s: &mut Session, q: &Query) {
     let key = format!(
-        "{}\u{1}{}\u{1}{}",
+        "{}\u{1}{}\u{1}{}\u{1}{}",
         q.text,
         q.sources.join("\u{2}"),
-        q.min_level
+        q.min_level,
+        s.masked
     );
     if key == s.filter_key && !s.filtered.is_empty() {
         return;
@@ -579,7 +581,7 @@ fn refilter(s: &mut Session, q: &Query) {
         .filter(|e| q.sources.is_empty() || q.sources.contains(&e.source))
         .filter(|e| {
             needle.is_empty()
-                || e.message.to_lowercase().contains(&needle)
+                || e.text(s.masked).to_lowercase().contains(&needle)
                 || e.component.to_lowercase().contains(&needle)
         })
         .map(|e| e.idx)
@@ -624,7 +626,7 @@ fn log_query(state: State<'_, AppState>, q: Query) -> Result<Page, String> {
                 e.file.clone()
             },
             line: e.line,
-            text: mask(&cut(&e.message, ROW_TEXT)),
+            text: mask(&cut(e.text(s.masked), ROW_TEXT)),
         })
         .collect();
     Ok(Page {
@@ -650,6 +652,8 @@ fn log_locate(state: State<'_, AppState>, idx: usize) -> Option<usize> {
 #[derive(Serialize)]
 struct SourceCount {
     source: String,
+    /// Name to show; `source` is the value of the filter.
+    label: String,
     events: usize,
 }
 
@@ -665,6 +669,10 @@ fn log_sources(state: State<'_, AppState>) -> Vec<SourceCount> {
     m.into_iter()
         .map(|(k, v)| SourceCount {
             source: k.to_string(),
+            label: match s.analysis.as_ref() {
+                Some(a) if s.masked => a.masker.mask_file_name(k),
+                _ => k.to_string(),
+            },
             events: v,
         })
         .collect()
@@ -721,7 +729,7 @@ fn event_detail(state: State<'_, AppState>, idx: usize) -> Result<Detail, String
         component: e.component.clone(),
         thread: e.thread.clone(),
         level: level_str(e.level),
-        text: mask(&e.message),
+        text: mask(e.text(s.masked)),
         subject: a
             .subject
             .get(idx)
@@ -741,22 +749,23 @@ fn lookup_code(code: String) -> Vec<norn_core::model::CodeInfo> {
 
 #[tauri::command]
 fn export(app: tauri::AppHandle, format: String) -> Result<Option<String>, String> {
-    let (body, ext) = {
+    let (body, ext, stem) = {
         let state = app.state::<AppState>();
         let s = lock(&state);
         let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
         let r = report::build(a, s.masked);
+        let stem = report::file_stem(&r);
         match format.as_str() {
-            "html" => (render::html(&r), "html"),
-            "md" => (render::markdown(&r), "md"),
-            "json" => (report::to_json(&r), "json"),
+            "html" => (render::html(&r), "html", stem),
+            "md" => (render::markdown(&r), "md", stem),
+            "json" => (report::to_json(&r), "json", stem),
             other => return Err(format!("unknown format {other}")),
         }
     };
     let Some(path) = app
         .dialog()
         .file()
-        .set_file_name(format!("norn-trace-report.{ext}"))
+        .set_file_name(format!("{stem}.{ext}"))
         .add_filter(ext, &[ext])
         .blocking_save_file()
     else {

@@ -50,8 +50,8 @@ pub fn markdown(r: &Report) -> String {
     }
     let _ = writeln!(
         o,
-        "- Blockers: {} · Warnings: {} · Context: {} · Noise: {}",
-        s.blockers, s.warnings, s.context, s.noise
+        "- Active: {} blockers, {} warnings · All: {} blockers, {} warnings, {} context, {} noise",
+        s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise
     );
     let _ = writeln!(o, "- Flows: {} (failed: {})", s.flows, s.flows_failed);
     let _ = writeln!(
@@ -74,6 +74,9 @@ pub fn markdown(r: &Report) -> String {
             ", UNMASKED"
         }
     );
+    if !r.secrets.is_empty() {
+        let _ = writeln!(o, "Secrets removed: {}\n", counts(&r.secrets));
+    }
     for sev in [Severity::Blocker, Severity::Warning] {
         let list: Vec<&Finding> = r.findings.iter().filter(|f| f.severity == sev).collect();
         if list.is_empty() {
@@ -102,14 +105,14 @@ pub fn markdown(r: &Report) -> String {
         for f in ctx {
             let _ = writeln!(
                 o,
-                "- **{}**{} ({}×) – {}",
+                "- **{}**{} ({}×): {}",
                 f.title,
                 f.subject
                     .as_ref()
                     .map(|x| format!(" – {x}"))
                     .unwrap_or_default(),
                 f.count,
-                f.severity_reason
+                f.assessment
             );
         }
         let _ = writeln!(o);
@@ -119,16 +122,21 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o, "## Failed flows\n");
         let _ = writeln!(
             o,
-            "| Kind | App/script | Outcome | Last exit code |\n|---|---|---|---|"
+            "| Kind | App/script | Outcome | Last exit code | Last attempt |\n|---|---|---|---|---|"
         );
         for f in failed {
             let _ = writeln!(
                 o,
-                "| {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} |",
                 f.kind,
                 md_inline(&f.name.clone().unwrap_or_else(|| f.id.clone())),
                 f.outcome,
-                f.last_exit_code.map(|c| c.to_string()).unwrap_or_default()
+                f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
+                f.history
+                    .iter()
+                    .map(|g| format!("{}: {}", g.name, g.state))
+                    .collect::<Vec<_>>()
+                    .join(" → ")
             );
         }
         let _ = writeln!(o);
@@ -177,26 +185,77 @@ fn yes_no(b: Option<bool>) -> &'static str {
     }
 }
 
-fn exit_txt(c: Option<i64>) -> String {
-    c.map(|c| format!("exit {c}")).unwrap_or_default()
+/// Runs shown per remediation in the reports (all are in the JSON).
+const MAX_RUNS_SHOWN: usize = 10;
+
+fn result_cell(ok: Option<bool>, exit: Option<i64>) -> String {
+    match (ok, exit) {
+        (None, None) => "–".into(),
+        (None, Some(c)) => format!("exit {c}"),
+        (Some(_), None) => yes_no(ok).into(),
+        (Some(_), Some(c)) => format!("{}, exit {c}", yes_no(ok)),
+    }
+}
+
+fn ran_cell(ran: bool, exit: Option<i64>, note: Option<&str>) -> String {
+    match exit {
+        Some(c) if ran => format!("ran, exit {c}"),
+        _ if ran => "ran".into(),
+        _ => note.unwrap_or("not run").into(),
+    }
 }
 
 /// Detection/remediation/post columns of one remediation as short texts.
 pub fn remediation_cells(x: &crate::remediations::Remediation) -> (String, String, String) {
-    let det = format!("{} {}", yes_no(x.pre_detect), exit_txt(x.detect_exit))
-        .trim()
-        .to_string();
-    let rem = if x.remediation_ran {
-        format!("ran {}", exit_txt(x.remediate_exit))
-            .trim()
-            .to_string()
-    } else {
-        "not run".to_string()
-    };
-    let post = format!("{} {}", yes_no(x.post_detect), exit_txt(x.post_exit))
-        .trim()
-        .to_string();
-    (det, rem, post)
+    (
+        result_cell(x.pre_detect, x.detect_exit),
+        ran_cell(
+            x.remediation_ran,
+            x.remediate_exit,
+            x.remediation_note.as_deref(),
+        ),
+        result_cell(x.post_detect, x.post_exit),
+    )
+}
+
+/// The same columns for one run.
+pub fn run_cells(x: &crate::remediations::Run) -> (String, String, String) {
+    (
+        result_cell(x.pre_detect, x.detect_exit),
+        ran_cell(
+            x.remediation_ran,
+            x.remediate_exit,
+            x.remediation_note.as_deref(),
+        ),
+        result_cell(x.post_detect, x.post_exit),
+    )
+}
+
+/// Is the problem still there after the last run with a result?
+pub fn problem_text(x: &crate::remediations::Remediation) -> &'static str {
+    match x.problem_present {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "not known",
+    }
+}
+
+fn seconds(d: Option<f64>) -> String {
+    d.map(|d| format!("{d:.0} s")).unwrap_or_default()
+}
+
+/// "19 remediations: 17 compliant, 1 remediation failed", failing first.
+pub fn remediation_summary(list: &[crate::remediations::Remediation]) -> String {
+    let mut n: Vec<(&str, usize)> = Vec::new();
+    for x in list {
+        match n.iter_mut().find(|(s, _)| *s == x.state) {
+            Some(c) => c.1 += 1,
+            None => n.push((&x.state, 1)),
+        }
+    }
+    n.sort_by_key(|(s, _)| crate::remediations::state_rank(s));
+    let t: Vec<String> = n.iter().map(|(s, c)| format!("{c} {s}")).collect();
+    t.join(", ")
 }
 
 /// Output/error texts of one remediation: (label, text).
@@ -222,56 +281,113 @@ fn found(b: Option<bool>) -> &'static str {
     }
 }
 
+/// State of one checked version: older versions are history.
+fn pmpc_state(c: &crate::pmpc::Check) -> String {
+    if c.current {
+        c.state.clone()
+    } else {
+        format!("superseded ({})", c.state)
+    }
+}
+
+/// Something happened with this version (found, applied or installed).
+fn pmpc_active(c: &crate::pmpc::Check) -> bool {
+    !c.changes.is_empty() || c.install_exit.is_some()
+}
+
+fn opt(v: Option<i64>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_else(|| "–".into())
+}
+
+/// "Contoso Reader 26.1 (update)" of one ScriptRunner start.
+fn pmpc_run_name(x: &crate::pmpc::Run) -> String {
+    match &x.action {
+        Some(a) => format!("{} ({a})", x.label()),
+        None => x.label(),
+    }
+}
+
+/// What followed a failed run.
+fn pmpc_run_note(x: &crate::pmpc::Run) -> String {
+    let mut out: Vec<String> = Vec::new();
+    if x.failed {
+        out.push("failed".into());
+    }
+    if x.gone_after {
+        out.push(match &x.back {
+            Some(b) => format!("previous version no longer detected afterwards (until {b})"),
+            None => "previous version no longer detected afterwards".into(),
+        });
+    }
+    if x.failed && x.resolved {
+        out.push("found or installed again later".into());
+    }
+    if let Some(e) = x.errors.first() {
+        out.push(e.clone());
+    }
+    out.join("; ")
+}
+
+const PMPC_LEGEND: &str = "installed = the checked version is there; update needed = an older version is there; not applicable = neither this nor an older version is there, so nothing is installed.";
+
+fn pmpc_noise(p: &crate::pmpc::Pmpc) -> String {
+    let mut o = format!("{} warnings/errors", p.runner_warnings);
+    if p.runner_noise > 0 {
+        let _ = write!(
+            o,
+            ", {} harmless lines (module name of a process not readable)",
+            p.runner_noise
+        );
+    }
+    o
+}
+
 fn md_pmpc(o: &mut String, r: &Report) {
     let p = &r.pmpc;
     if p.is_empty() {
         return;
     }
     let _ = writeln!(o, "## Patch My PC\n");
-    if !p.checks.is_empty() {
+    if !p.apps.is_empty() {
         let _ = writeln!(
             o,
-            "| State | App | Version | Detection | Requirement | Checks | Last check | Install exit |\n|---|---|---|---|---|---|---|---|"
+            "| App | Checked version | State | Last check | Remark |\n|---|---|---|---|---|"
         );
-        for c in &p.checks {
+        for a in &p.apps {
             let _ = writeln!(
                 o,
-                "| {} | {} | {} | {} | {} | {} | {} | {} |",
-                c.state,
-                md_inline(&c.app),
-                md_inline(&c.version),
-                found(c.detection),
-                found(c.requirement),
-                c.checks,
-                c.last.as_deref().unwrap_or(""),
-                c.install_exit.map(|x| x.to_string()).unwrap_or_default()
+                "| {} | {} | {} | {} | {} |",
+                md_inline(&a.app),
+                md_inline(&a.version),
+                a.state,
+                a.last.as_deref().unwrap_or(""),
+                md_inline(&a.note)
             );
         }
-        let _ = writeln!(o);
+        let _ = writeln!(o, "\n{PMPC_LEGEND}\n");
     }
     if !p.runs.is_empty() {
         let _ = writeln!(
             o,
-            "ScriptRunner runs ({}; {} warning/error lines):\n",
+            "Installations by the ScriptRunner ({}; {}):\n",
             p.runs.len(),
-            p.runner_warnings
+            pmpc_noise(p)
         );
-        for x in &p.runs {
+        for x in p.runs.iter().rev() {
+            let note = pmpc_run_note(x);
             let _ = writeln!(
                 o,
-                "- {} · {} · install exit {} · runner exit {}{}",
+                "- {} · {} · exit {} · `{}`{}",
                 x.time.as_deref().unwrap_or("?"),
-                md_inline(x.file.as_deref().unwrap_or("(no update file)")),
-                x.install_exit
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "–".into()),
-                x.runner_exit
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "–".into()),
-                x.errors
-                    .first()
-                    .map(|e| format!(" · `{}`", md_inline(e).replace('`', "'")))
-                    .unwrap_or_default()
+                md_text(&pmpc_run_name(x)),
+                opt(x.install_exit.or(x.runner_exit)),
+                md_inline(x.file.as_deref().unwrap_or("no setup file in the log"))
+                    .replace('`', "'"),
+                if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · **{}**", md_text(&note))
+                }
             );
         }
         let _ = writeln!(o);
@@ -281,16 +397,73 @@ fn md_pmpc(o: &mut String, r: &Report) {
         for i in &p.installs {
             let _ = writeln!(
                 o,
-                "- {} · {} · status {} · {}",
+                "- {}{} · {} {} · status {} · {}",
                 i.time.as_deref().unwrap_or("?"),
+                if i.date_unclear {
+                    " (day/month unclear)"
+                } else {
+                    ""
+                },
                 md_inline(i.product.as_deref().unwrap_or("")),
-                i.status
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "–".into()),
+                md_inline(i.version.as_deref().unwrap_or("")),
+                opt(i.status),
                 md_inline(crate::report::file_name(&i.file))
             );
         }
         let _ = writeln!(o);
+    }
+    let old: Vec<_> = p.checks.iter().filter(|c| !c.current).collect();
+    if !old.is_empty() {
+        let active: Vec<_> = old.iter().filter(|c| pmpc_active(c)).collect();
+        let _ = writeln!(
+            o,
+            "Earlier versions: {} checked, {} of them never applied to this device.",
+            old.len(),
+            old.len() - active.len()
+        );
+        if !active.is_empty() {
+            let _ = writeln!(
+                o,
+                "\n| App | Version | State | Install exit | Last found | Last check |\n|---|---|---|---|---|---|"
+            );
+        }
+        for c in active {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} | {} | {} |",
+                md_inline(&c.app),
+                md_inline(&c.version),
+                pmpc_state(c),
+                opt(c.install_exit),
+                c.last_found.as_deref().unwrap_or("–"),
+                c.last.as_deref().unwrap_or("")
+            );
+        }
+        let _ = writeln!(o);
+    }
+    if !p.other_logs.is_empty() {
+        let _ = writeln!(
+            o,
+            "Other logs in these folders, not written by Patch My PC: {}\n",
+            pmpc_others(p, &|s| md_text(s))
+        );
+    }
+}
+
+fn pmpc_others(p: &crate::pmpc::Pmpc, f: &dyn Fn(&str) -> String) -> String {
+    p.other_logs
+        .iter()
+        .map(|(n, c)| format!("{} ({c} entries)", f(crate::report::file_name(n))))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// CSS class of a state.
+fn pmpc_class(state: &str) -> &'static str {
+    match crate::pmpc::state_rank(state) {
+        0..=2 => "bad",
+        7 => "good",
+        _ => "",
     }
 }
 
@@ -299,62 +472,124 @@ fn html_pmpc(o: &mut String, r: &Report) {
     if p.is_empty() {
         return;
     }
-    let _ = write!(o, "<h2>Patch My PC</h2><p class=\"muted\">Detection = target version found; Requirement = older version found (the update applies). Sorted: not found after install, update needed, then the rest.</p>");
-    if !p.checks.is_empty() {
-        let _ = write!(o, "<table><tr><th>State</th><th>App</th><th>Version</th><th>Detection</th><th>Requirement</th><th>Checks</th><th>First / last check</th><th>Context</th><th>Install exit</th></tr>");
-        for c in &p.checks {
-            let bad = crate::pmpc::state_rank(&c.state) < 2;
+    // one remark for the section instead of "local" behind every time
+    let plain = |s: &str| match r.summary.local_time {
+        true => s.replace(" local", ""),
+        false => s.to_string(),
+    };
+    let t = |v: &Option<String>| esc(&plain(v.as_deref().unwrap_or("–")));
+    let _ = write!(o, "<h2 id=\"pmpc\">Patch My PC</h2>");
+    if r.summary.local_time {
+        let _ = write!(
+            o,
+            "<p class=\"muted\">All times are local times of the device.</p>"
+        );
+    }
+    for x in p.runs.iter().filter(|x| x.failed && !x.resolved) {
+        let _ = write!(
+            o,
+            "<p class=\"bad\">{} · {} · exit {} · {}</p>",
+            t(&x.end),
+            esc(&pmpc_run_name(x)),
+            opt(x.install_exit.or(x.runner_exit)),
+            esc(&plain(&pmpc_run_note(x)))
+        );
+    }
+    if !p.apps.is_empty() {
+        let _ = write!(o, "<table class=\"stack\"><tr><th>App</th><th>Checked version</th><th>State</th><th>Last check</th><th>Remark</th></tr>");
+        for a in &p.apps {
             let _ = write!(
                 o,
-                "<tr><td class=\"{}\">{}</td><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"muted\">{} – {}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
-                if bad { "bad" } else { "" },
-                esc(&c.state),
-                esc(&c.app),
-                esc(&c.version),
-                found(c.detection),
-                found(c.requirement),
-                c.checks,
-                esc(c.first.as_deref().unwrap_or("")),
-                esc(c.last.as_deref().unwrap_or("")),
-                esc(c.context.as_deref().unwrap_or("")),
-                c.install_exit.map(|x| x.to_string()).unwrap_or_default()
+                "<tr{}><td data-l=\"App\"><b>{}</b></td><td data-l=\"Version\" class=\"mono\">{}</td><td data-l=\"State\" class=\"nw {}\">{}</td><td data-l=\"Last check\" class=\"nw\">{}</td><td data-l=\"Remark\" class=\"muted\">{}</td></tr>",
+                if a.stale { " class=\"old\"" } else { "" },
+                esc(&a.app),
+                esc(&a.version),
+                pmpc_class(&a.state),
+                esc(&a.state),
+                t(&a.last),
+                esc(&plain(&a.note))
             );
         }
-        let _ = write!(o, "</table>");
+        let _ = write!(o, "</table><p class=\"muted\">{PMPC_LEGEND}</p>");
     }
     if !p.runs.is_empty() {
-        let _ = write!(o, "<h3>ScriptRunner runs ({}, {} warning/error lines)</h3><table><tr><th>Time</th><th>Update file</th><th>Install exit</th><th>Runner exit</th><th>Errors</th></tr>", p.runs.len(), p.runner_warnings);
-        for x in &p.runs {
-            let bad = x.install_exit.is_some_and(|v| v != 0 && v != 3010)
-                || x.runner_exit.is_some_and(|v| v != 0 && v != 3010);
+        let failed = p.runs.iter().filter(|x| x.failed).count();
+        let _ = write!(
+            o,
+            "<details><summary>Installations ({}, {failed} failed)</summary><p class=\"muted\">ScriptRunner log: {}.</p><table class=\"stack\"><tr><th>Start</th><th>App</th><th>Exit</th><th>Setup file</th><th>Remark</th></tr>",
+            p.runs.len(),
+            pmpc_noise(p)
+        );
+        for x in p.runs.iter().rev() {
             let _ = write!(
                 o,
-                "<tr><td class=\"muted\">{}</td><td class=\"mono\">{}</td><td class=\"{}\">{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
-                esc(x.time.as_deref().unwrap_or("")),
-                esc(x.file.as_deref().unwrap_or("")),
-                if bad { "bad" } else { "" },
-                x.install_exit.map(|v| v.to_string()).unwrap_or_default(),
-                x.runner_exit.map(|v| v.to_string()).unwrap_or_default(),
-                esc(&x.errors.join("\n"))
+                "<tr><td data-l=\"Start\" class=\"nw\">{}</td><td data-l=\"App\">{}</td><td data-l=\"Exit\" class=\"{}\">{}</td><td data-l=\"Setup file\" class=\"mono\">{}</td><td data-l=\"Remark\">{}</td></tr>",
+                t(&x.time),
+                esc(&pmpc_run_name(x)),
+                if x.failed { "bad" } else { "" },
+                opt(x.install_exit.or(x.runner_exit)),
+                t(&x.file),
+                esc(&plain(&pmpc_run_note(x)))
             );
         }
-        let _ = write!(o, "</table>");
+        let _ = write!(o, "</table></details>");
     }
     if !p.installs.is_empty() {
-        let _ = write!(o, "<h3>Install logs</h3><table><tr><th>Time</th><th>Product</th><th>Status</th><th>File</th></tr>");
+        let _ = write!(o, "<details><summary>Install logs ({})</summary><table class=\"stack\"><tr><th>End</th><th>Product</th><th>Status</th><th>File</th></tr>", p.installs.len());
         for i in &p.installs {
-            let bad = i.status.is_some_and(|v| v != 0 && v != 3010);
+            let bad = i.status.is_some_and(|v| !crate::pmpc::exit_ok(v));
             let _ = write!(
                 o,
-                "<tr><td class=\"muted\">{}</td><td>{}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td></tr>",
-                esc(i.time.as_deref().unwrap_or("")),
+                "<tr><td data-l=\"End\">{}{}</td><td data-l=\"Product\">{} {}</td><td data-l=\"Status\" class=\"{}\">{}</td><td data-l=\"File\" class=\"mono\">{}</td></tr>",
+                t(&i.time),
+                if i.date_unclear { " (day/month unclear)" } else { "" },
                 esc(i.product.as_deref().unwrap_or("")),
+                esc(i.version.as_deref().unwrap_or("")),
                 if bad { "bad" } else { "" },
-                i.status.map(|v| v.to_string()).unwrap_or_default(),
+                opt(i.status),
                 esc(&i.file)
             );
         }
-        let _ = write!(o, "</table>");
+        let _ = write!(o, "</table></details>");
+    }
+    if !p.checks.is_empty() {
+        let mut list: Vec<_> = p.checks.iter().collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.last_event));
+        let _ = write!(o, "<details><summary>History: all checked versions ({})</summary><p class=\"muted\">Detection = target version found; Requirement = older version found (the update applies).</p><table class=\"stack\"><tr><th>App</th><th>Version</th><th>State</th><th>Detection</th><th>Requirement</th><th>Checks</th><th>First / last check</th><th>Last found</th><th>Install exit</th></tr>", list.len());
+        for c in list {
+            let codes = if c.product_codes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<div class=\"muted mono\">{}</div>",
+                    esc(&c.product_codes.join(" "))
+                )
+            };
+            let _ = write!(
+                o,
+                "<tr{}><td data-l=\"App\">{}{codes}</td><td data-l=\"Version\" class=\"mono\">{}</td><td data-l=\"State\">{}</td><td data-l=\"Detection\">{}</td><td data-l=\"Requirement\">{}</td><td data-l=\"Checks\">{}</td><td data-l=\"First / last check\" class=\"muted\">{} – {}</td><td data-l=\"Last found\" class=\"muted\">{}</td><td data-l=\"Install exit\" class=\"{}\">{}</td></tr>",
+                if pmpc_active(c) { "" } else { " class=\"old\"" },
+                esc(&c.app),
+                esc(&c.version),
+                esc(&pmpc_state(c)),
+                found(c.detection),
+                found(c.requirement),
+                c.checks,
+                t(&c.first),
+                t(&c.last),
+                t(&c.last_found),
+                if c.install_exit.is_some_and(|v| !crate::pmpc::exit_ok(v)) { "bad" } else { "" },
+                opt(c.install_exit)
+            );
+        }
+        let _ = write!(o, "</table></details>");
+    }
+    if !p.other_logs.is_empty() {
+        let _ = write!(
+            o,
+            "<p class=\"muted\">Other logs in these folders, not written by Patch My PC: {}</p>",
+            pmpc_others(p, &esc)
+        );
     }
 }
 
@@ -370,19 +605,25 @@ fn md_remediations(o: &mut String, r: &Report) {
     );
     let _ = writeln!(
         o,
-        "| State | Remediation | Version | Context | Runs | Last run | Detection | Remediation | After |\n|---|---|---|---|---|---|---|---|---|"
+        "{}. State, detection and remediation are those of the last run with a result.\n",
+        remediation_summary(&r.remediations)
+    );
+    let _ = writeln!(
+        o,
+        "| State | Problem present | Remediation | Version | Context | Runs | Last result | Detection | Remediation | Detection afterwards |\n|---|---|---|---|---|---|---|---|---|---|"
     );
     for x in &r.remediations {
         let (d, m, p) = remediation_cells(x);
         let _ = writeln!(
             o,
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             x.state,
+            problem_text(x),
             md_inline(&format!("{} ({})", x.label(), x.id)),
             x.versions.join(", "),
             x.context.as_deref().unwrap_or(""),
             x.runs,
-            x.last_run.as_deref().unwrap_or(""),
+            x.result_run.as_deref().unwrap_or(""),
             d,
             m,
             p
@@ -402,6 +643,11 @@ fn md_remediations(o: &mut String, r: &Report) {
             x.state
         );
         let _ = writeln!(o, "- Policy: `{}` · {}", x.id, md_inline(&x.reason));
+        let _ = writeln!(
+            o,
+            "- History: {}",
+            md_inline(&crate::remediations::history_text(x))
+        );
         for (k, v) in remediation_texts(x) {
             let _ = writeln!(o, "- {k}: `{}`", md_inline(v).replace('`', "'"));
         }
@@ -480,28 +726,22 @@ fn md_state(o: &mut String, r: &Report) {
         );
         let _ = writeln!(
             o,
-            "| Kind | ID | Name | Version | Status | Last error | Created | Package |\n|---|---|---|---|---|---|---|---|"
+            "| Kind | ID | Name | For | Version / revision | Status | Last error | Created | Package | App log |\n|---|---|---|---|---|---|---|---|---|---|"
         );
         for a in &r.apps {
             let _ = writeln!(
                 o,
-                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |",
                 a.kind,
                 md_inline(&a.id),
                 md_text(&a.name),
+                md_text(&a.context),
                 md_text(&a.version),
-                match (a.status, a.status_text.is_empty()) {
-                    (Some(v), false) => format!("{v} {}", a.status_text),
-                    (Some(v), true) => v.to_string(),
-                    _ => String::new(),
-                },
-                match a.last_error {
-                    Some(0) => "0".to_string(),
-                    Some(e) => format!("0x{e:08X} {}", md_text(&a.last_error_text)),
-                    None => String::new(),
-                },
+                app_status(a),
+                md_text(&app_error(a)),
                 a.created,
-                md_text(&a.package)
+                md_text(&a.package),
+                md_text(&a.log_state)
             );
         }
         let _ = writeln!(o);
@@ -543,19 +783,24 @@ pub fn llm(r: &Report) -> String {
          name the evidence (file, event ID, time) for every claim, separate facts from assumptions, \
          and propose concrete next steps. Personal data is {}.\n",
         r.version,
-        if r.masked { "masked (placeholders like <user-1>)" } else { "NOT masked" }
+        if r.masked { "masked (placeholders like <user-1>), secrets are replaced by <redacted:KIND>" } else { "NOT masked" }
     );
     let s = &r.summary;
     let _ = writeln!(
         o,
-        "- Result: {}\n- Period: {} to {}\n- Blockers {} · warnings {} · context {}\n",
+        "- Result: {}\n- Period: {} to {}\n- Active now: {} blockers, {} warnings\n- All: {} blockers, {} warnings, {} context\n",
         s.verdict,
         s.first.as_deref().unwrap_or("?"),
         s.last.as_deref().unwrap_or("?"),
+        s.active_blockers,
+        s.active_warnings,
         s.blockers,
         s.warnings,
         s.context
     );
+    if !r.secrets.is_empty() {
+        let _ = writeln!(o, "- Secrets removed: {}\n", counts(&r.secrets));
+    }
     if !r.coords.is_empty() {
         for c in &r.coords {
             let _ = writeln!(o, "- {}: {}", c.label, md_inline(&c.value));
@@ -574,7 +819,8 @@ pub fn llm(r: &Report) -> String {
     if !r.windows.is_empty() {
         let _ = writeln!(
             o,
-            "## Timeline around each blocker (±15 min, all sources, UTC)\n"
+            "## Timeline around each blocker (±15 min, all sources, {})\n",
+            if s.local_time { "local time" } else { "UTC" }
         );
         for w in &r.windows {
             let _ = writeln!(o, "### {}\n\n{} to {}\n\n```text", w.title, w.from, w.to);
@@ -608,6 +854,53 @@ pub fn llm(r: &Report) -> String {
     o
 }
 
+fn app_status(a: &crate::state::AppState) -> String {
+    match (a.status, a.status_text.is_empty()) {
+        (Some(v), false) => format!("{v} {}", a.status_text),
+        (Some(v), true) => v.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn app_error(a: &crate::state::AppState) -> String {
+    match a.last_error {
+        Some(0) => "0".to_string(),
+        Some(e) => format!("0x{e:08X} {}", a.last_error_text),
+        None => String::new(),
+    }
+}
+
+/// Stored deployment states with an error, one row per user, revision and app.
+fn html_apps(o: &mut String, r: &Report) {
+    let bad: Vec<_> = r
+        .apps
+        .iter()
+        .filter(|a| a.last_error.is_some_and(|e| e != 0) || a.status == Some(60))
+        .collect();
+    if bad.is_empty() {
+        return;
+    }
+    let _ = write!(
+        o,
+        "<h2>Stored app errors ({})</h2><p class=\"muted\">Last results in the registry of the package, one row per user and revision. They carry no time; the last column is what the app log shows.</p><table><tr><th>App</th><th>For</th><th>Revision</th><th>State</th><th>Last error</th><th>App log</th></tr>",
+        bad.len()
+    );
+    for a in bad {
+        let _ = write!(
+            o,
+            "<tr><td>{}<div class=\"muted mono\">{}</div></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(if a.name.is_empty() { "(name not in the logs)" } else { &a.name }),
+            esc(&a.id),
+            esc(&a.context),
+            esc(&a.version),
+            esc(&app_status(a)),
+            esc(&app_error(a)),
+            esc(if a.log_state.is_empty() { "–" } else { &a.log_state })
+        );
+    }
+    let _ = write!(o, "</table>");
+}
+
 fn md_finding(o: &mut String, f: &Finding) {
     let _ = writeln!(
         o,
@@ -618,31 +911,36 @@ fn md_finding(o: &mut String, f: &Finding) {
             .map(|x| format!(" – {x}"))
             .unwrap_or_default()
     );
+    if !f.assessment.is_empty() {
+        let _ = writeln!(o, "{}\n", f.assessment);
+    }
     let _ = writeln!(
         o,
-        "- Rule `{}` · {}× · {} to {}",
+        "- **{}** · Rule `{}` · {}× · {} to {}{}",
+        f.standing.as_str(),
         f.rule_id,
         f.count,
         f.first.as_deref().unwrap_or("?"),
-        f.last.as_deref().unwrap_or("?")
+        f.last.as_deref().unwrap_or("?"),
+        f.last_success
+            .as_ref()
+            .map(|t| format!(" · last success {t}"))
+            .unwrap_or_default()
     );
     if !f.sources.is_empty() {
-        let list: Vec<String> = f
-            .sources
-            .iter()
-            .map(|s| {
-                format!(
-                    "{} (`{}`)",
-                    md_text(&crate::report::origin_text(s)),
-                    md_inline(&s.path).replace('`', "'")
-                )
-            })
-            .collect();
+        let path = match f.sources.as_slice() {
+            [only] => format!(" (`{}`)", md_inline(&only.path).replace('`', "'")),
+            _ => String::new(),
+        };
         let _ = writeln!(
             o,
-            "- **{}:** {}",
-            if list.len() == 1 { "Source" } else { "Sources" },
-            list.join("; ")
+            "- **{}:** {}{path}",
+            if f.sources.len() == 1 {
+                "Source"
+            } else {
+                "Sources"
+            },
+            md_text(&crate::report::source_line(f))
         );
     }
     for c in &f.codes {
@@ -656,7 +954,13 @@ fn md_finding(o: &mut String, f: &Finding) {
             c.source_url
         );
     }
-    let _ = writeln!(o, "- **Cause:** {}", f.cause);
+    let _ = writeln!(o, "- **{}:** {}", f.cause_label, f.cause);
+    let _ = writeln!(
+        o,
+        "- **Evidence:** {}. {}",
+        f.confidence.as_str(),
+        f.confidence_reason
+    );
     let _ = writeln!(o, "- **Fix:** {}", f.fix);
     if !f.evidence.is_empty() {
         let _ = writeln!(o, "\nEvidence:\n```");
@@ -727,11 +1031,7 @@ fn html_badge(s: &SourceRef, loc: bool) -> String {
 }
 
 pub fn flow_failed(o: &str) -> bool {
-    o.starts_with("Failed")
-        || o.starts_with("Download failed")
-        || o.starts_with("Not detected after")
-        || o == "Not remediated"
-        || o.starts_with("Exit ")
+    crate::flows::failed_outcome(o)
 }
 
 const CSS: &str = r#"
@@ -751,10 +1051,14 @@ h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding
 .kpis{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:110px}
 .kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
+.say{margin:4px 0 8px;font-weight:600}td.mono,.src{overflow-wrap:anywhere}.say.ok{color:var(--ok)}.srcl summary{overflow-wrap:anywhere;color:var(--mut);font-size:12.5px}.srcl .srcs{margin-top:6px}
+.fgrp{margin:12px 0}.fgrp>summary{cursor:pointer;font-weight:600}
+.stages{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:4px}.stages i{color:var(--mut);font-style:normal}
 .card.blocker{border-left:5px solid var(--blk)}.card.warning{border-left:5px solid var(--wrn)}.card.context{border-left:5px solid var(--ctx)}.card.noise{border-left:5px solid var(--noi);opacity:.85}
-.card h3{margin:0 0 6px;font-size:15px}.sev{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 6px;border-radius:4px;margin-right:6px;color:#fff}
+.card{overflow-wrap:anywhere}.card h3{margin:0 0 6px;font-size:15px}.sev{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 6px;border-radius:4px;margin-right:6px;color:#fff}
 .sev.blocker{background:var(--blk)}.sev.warning{background:var(--wrn)}.sev.context{background:var(--ctx)}.sev.noise{background:var(--noi)}.sev.error{background:var(--blk)}.sev.step{background:var(--mut)}
 .muted{color:var(--mut);font-size:12px}pre{background:var(--code);padding:8px 10px;border-radius:6px;overflow:auto;font:12px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+.scroll{overflow-x:auto}.rem .scroll table{width:auto}.rem .scroll td:first-child{white-space:nowrap}.rem tr.head>td{border-bottom:0;padding-bottom:0}.rem tr.more>td{padding-top:0}@media(max-width:760px){.rem>tbody>tr:first-child{display:none}.rem,.rem>tbody,.rem>tbody>tr,.rem>tbody>tr>td{display:block}.rem>tbody>tr.head>td{padding:1px 0}.rem>tbody>tr.head>td[data-l]:before{content:attr(data-l) ": ";color:var(--mut)}.rem>tbody>tr.more>td{padding:0 0 10px}}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:5px 6px;vertical-align:top}th{color:var(--mut);font-weight:600}
 td.mono,span.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 .bad{color:var(--blk);font-weight:600}.good{color:var(--ok)}
@@ -762,7 +1066,9 @@ td.mono,span.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 details>summary{cursor:pointer;color:var(--ctx)}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}
 a{color:var(--ctx)}.code{font-family:ui-monospace,Consolas,monospace}
 .srcs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 4px}.src{display:inline-block;max-width:46em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font:11.5px/1.5 ui-monospace,Consolas,monospace;padding:0 6px;border-radius:4px;border:1px solid var(--line);background:var(--code);color:var(--fg);cursor:help}
-.src.evtx{border-color:var(--ctx)}.src.etl{border-color:var(--wrn)}
+tr.old td{color:var(--mut)}td.nw{white-space:nowrap}
+@media (max-width:700px){main{padding:14px}table:not(.stack){display:block;overflow-x:auto}table.stack td:empty{display:none!important}table.stack tr:first-child{display:none}table.stack tr{display:block;border-bottom:1px solid var(--line);padding:6px 0}table.stack td{display:flex;gap:8px;border:0;padding:1px 0;overflow-wrap:anywhere}table.stack td::before{content:attr(data-l);flex:0 0 92px;color:var(--mut);font:12px/1.6 system-ui,sans-serif}}
+.src.evtx{border-color:var(--ctx)}.src.etl{border-color:var(--wrn)}@media(max-width:700px){.src{white-space:normal}}
 "#;
 
 const JS: &str = r#"
@@ -822,8 +1128,8 @@ pub fn html(r: &Report) -> String {
     let _ = write!(o, "<div class=\"verdict {cls}\">{}</div>", esc(&s.verdict));
     let _ = write!(
         o,
-        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Blockers</span></div><div class=\"kpi\"><b>{}</b><span>Warnings</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>",
-        s.blockers, s.warnings, s.context, s.noise, s.flows_failed, s.flows, r.gaps.len()
+        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Active blockers<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Active warnings<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>",
+        s.active_blockers, s.blockers, s.active_warnings, s.warnings, s.context, s.noise, s.flows_failed, s.flows, r.gaps.len()
     );
     let _ = write!(
         o,
@@ -856,8 +1162,29 @@ pub fn html(r: &Report) -> String {
     if r.findings.is_empty() {
         let _ = write!(o, "<p>No rule matched.</p>");
     }
+    // what needs a look stands open; background and noise are folded
     for f in &r.findings {
-        html_finding(&mut o, f);
+        if matches!(f.severity, Severity::Blocker | Severity::Warning) {
+            html_finding(&mut o, f);
+        }
+    }
+    for (sev, title) in [
+        (Severity::Context, "Context: background and resolved"),
+        (Severity::Noise, "Noise: nothing to do"),
+    ] {
+        let list: Vec<&Finding> = r.findings.iter().filter(|f| f.severity == sev).collect();
+        if list.is_empty() {
+            continue;
+        }
+        let _ = write!(
+            o,
+            "<details class=\"fgrp\"><summary>{title} ({})</summary>",
+            list.len()
+        );
+        for f in list {
+            html_finding(&mut o, f);
+        }
+        let _ = write!(o, "</details>");
     }
 
     if !r.clusters.is_empty() {
@@ -891,6 +1218,7 @@ pub fn html(r: &Report) -> String {
 
     html_remediations(&mut o, r);
     html_pmpc(&mut o, r);
+    html_apps(&mut o, r);
     let _ = write!(o, "<h2>Flows ({})</h2>", r.flows.len());
     let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
     for f in &r.flows {
@@ -906,9 +1234,29 @@ pub fn html(r: &Report) -> String {
                 esc(&st.detail)
             );
         }
+        let mut past = String::new();
+        for g in &f.history {
+            let _ = write!(
+                past,
+                "<span title=\"{}\"><i>{}</i> {}</span>",
+                esc(g.time.as_deref().unwrap_or("no time")),
+                esc(&g.name),
+                esc(&g.state)
+            );
+        }
+        if !past.is_empty() {
+            past = format!("<div class=\"stages\">{past}</div>");
+        }
+        if !f.earlier.is_empty() {
+            let _ = write!(
+                past,
+                "<div class=\"muted\">Earlier, resolved since: {}</div>",
+                esc(&f.earlier)
+            );
+        }
         let _ = write!(
             o,
-            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div></td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
+            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
             esc(&f.kind),
             esc(f.name.as_deref().unwrap_or("(name not in the logs)")),
             esc(&f.id),
@@ -1004,16 +1352,24 @@ pub fn html(r: &Report) -> String {
         let _ = write!(
             o,
             "<p class=\"muted\">Masked: {}</p>",
-            esc(&r
-                .masking
-                .iter()
-                .map(|(k, n)| format!("{n}× {k}"))
-                .collect::<Vec<_>>()
-                .join(", "))
+            esc(&counts(&r.masking))
+        );
+    }
+    if !r.secrets.is_empty() {
+        let _ = write!(
+            o,
+            "<p class=\"muted\">Secrets removed (places in the logs and records read): {}</p>",
+            esc(&counts(&r.secrets))
         );
     }
     let _ = write!(o, "</main><script>{JS}</script></body></html>");
     chip_placeholders(&o)
+}
+
+/// "3× password, 1× jwt"
+fn counts(list: &[(String, usize)]) -> String {
+    let one = |(k, n): &(String, usize)| format!("{n}× {k}");
+    list.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// Mask placeholders (`<kind-N>`, `<kind-xHHHH>`) in the text of escaped HTML
@@ -1072,14 +1428,51 @@ fn html_remediations(o: &mut String, r: &Report) {
     let in_tl: std::collections::HashSet<usize> = r.timeline.iter().map(|t| t.event).collect();
     let _ = write!(
         o,
-        "<h2>Remediations ({})</h2><p class=\"muted\">Intune Remediations (IME HealthScripts) per policy, failing first. The name is not stored on the device: it comes from a log line or a names file (--names), otherwise the short GUID is shown.</p><table><tr><th>State</th><th>Remediation</th><th>Version</th><th>Context</th><th>Runs</th><th>Last run</th><th>Detection</th><th>Remediation</th><th>After</th></tr>",
-        r.remediations.len()
+        "<h2>Remediations ({})</h2><p><b>{}</b></p><p class=\"muted\">Intune Remediations (IME HealthScripts) per policy, failing first. State, detection and remediation are those of the last run with a result; earlier runs are listed as history. The name is not stored on the device: it comes from a log line or a names file (--names), otherwise the short GUID is shown.</p><table class=\"rem\"><tr><th>State</th><th>Remediation</th><th>Version</th><th>Context</th><th>Runs</th><th>Last result</th><th>Detection</th><th>Remediation</th><th>Detection afterwards</th></tr>",
+        r.remediations.len(),
+        esc(&remediation_summary(&r.remediations))
     );
     for x in &r.remediations {
         let (d, m, p) = remediation_cells(x);
         let bad = crate::remediations::state_rank(&x.state) < 2;
         let mut more = String::new();
-        let _ = write!(more, "<div>{}</div>", esc(&x.reason));
+        let _ = write!(
+            more,
+            "<div>{}</div><div>Problem still present: <b>{}</b></div><div class=\"muted\">History: {}</div>",
+            esc(&x.reason),
+            problem_text(x),
+            esc(&crate::remediations::history_text(x))
+        );
+        let from = x.run_list.len().saturating_sub(MAX_RUNS_SHOWN);
+        if !x.run_list.is_empty() {
+            let _ = write!(
+                more,
+                "<div><b>Runs (last {} of {})</b></div><div class=\"scroll\"><table><tr><th>Start</th><th>Duration</th><th>Context</th><th>Detection</th><th>Remediation</th><th>Detection afterwards</th><th>Result</th></tr>",
+                x.run_list.len() - from,
+                x.run_list.len()
+            );
+            for run in x.run_list[from..].iter().rev() {
+                let (d, m, p) = run_cells(run);
+                let _ = write!(
+                    more,
+                    "<tr><td class=\"muted\">{}{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"{}\">{}</td></tr>",
+                    esc(run.start.as_deref().unwrap_or(&run.source)),
+                    if run.cut { " (start not in the log)" } else { "" },
+                    seconds(run.duration_s),
+                    esc(run.context.as_deref().unwrap_or("")),
+                    esc(&d),
+                    esc(&m),
+                    esc(&p),
+                    if crate::remediations::is_failed(&run.state) {
+                        "bad"
+                    } else {
+                        ""
+                    },
+                    esc(&run.state)
+                );
+            }
+            let _ = write!(more, "</table></div>");
+        }
         for (k, v) in remediation_texts(x) {
             let _ = write!(
                 more,
@@ -1135,37 +1528,83 @@ fn html_remediations(o: &mut String, r: &Report) {
         }
         let _ = write!(
             o,
-            "<tr><td class=\"{}\">{}</td><td>{}<div class=\"muted mono\">{}</div><details><summary>details</summary>{}</details></td><td>{}</td><td>{}</td><td>{}</td><td class=\"muted\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr class=\"head\"><td class=\"{}\">{}<div class=\"muted\">problem present: {}</div></td><td>{}<div class=\"muted mono\">{}</div></td><td data-l=\"Version\">{}</td><td data-l=\"Context\">{}</td><td data-l=\"Runs\">{}</td><td class=\"muted\" data-l=\"Last result\">{}</td><td data-l=\"Detection\">{}</td><td data-l=\"Remediation\">{}</td><td data-l=\"Detection afterwards\">{}</td></tr><tr class=\"more\"><td colspan=\"9\"><details><summary>details</summary>{}</details></td></tr>",
             if bad { "bad" } else { "" },
             esc(&x.state),
+            problem_text(x),
             esc(&x.label()),
             esc(&x.id),
-            more,
             esc(&x.versions.join(", ")),
             esc(x.context.as_deref().unwrap_or("")),
             x.runs,
-            esc(x.last_run.as_deref().unwrap_or("")),
+            esc(x.result_run.as_deref().unwrap_or("")),
             esc(&d),
             esc(&m),
-            esc(&p)
+            esc(&p),
+            more
         );
     }
     let _ = write!(o, "</table>");
+}
+
+fn standing_class(f: &Finding) -> &'static str {
+    use crate::assess::Standing;
+    match f.standing {
+        Standing::Resolved => "ok",
+        Standing::Unknown | Standing::Historical => "old",
+        Standing::Active | Standing::Recurring => "",
+    }
+}
+
+/// "(see RULE-ID)" in an assessment becomes a link to that finding.
+fn link_rules(html: &str) -> String {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(r"\(see ([A-Z0-9-]+)\)").unwrap())
+        .replace_all(html, "(see <a href=\"#f-$1\">$1</a>)")
+        .into_owned()
 }
 
 fn html_finding(o: &mut String, f: &Finding) {
     let sev = f.severity.as_str();
     let _ = write!(
         o,
-        "<div class=\"card {sev}\" data-sev=\"{sev}\"><h3><span class=\"sev {sev}\">{}</span>{}{}</h3>",
+        "<div class=\"card {sev}\" data-sev=\"{sev}\" id=\"f-{}\"><h3><span class=\"sev {sev}\">{}</span>{}{}</h3>",
+        esc(&f.rule_id),
         f.severity.label(),
         esc(&f.title),
         f.subject.as_ref().map(|s| format!(" – {}", esc(s))).unwrap_or_default()
     );
-    if !f.sources.is_empty() {
+    if !f.assessment.is_empty() {
         let _ = write!(
             o,
-            "<div class=\"srcs\">{}</div>",
+            "<p class=\"say {}\">{}</p>",
+            standing_class(f),
+            link_rules(&esc(&f.assessment))
+        );
+    }
+    let _ = write!(
+        o,
+        "<div class=\"muted\"><b>{}</b> · evidence: <span title=\"{}\">{}</span> · Rule {} · {}× · {} to {}{}</div>",
+        f.standing.as_str(),
+        esc(&f.confidence_reason),
+        f.confidence.as_str(),
+        esc(&f.rule_id),
+        f.count,
+        esc(f.first.as_deref().unwrap_or("?")),
+        esc(f.last.as_deref().unwrap_or("?")),
+        f.last_success
+            .as_ref()
+            .map(|t| format!(" · last success {}", esc(t)))
+            .unwrap_or_default()
+    );
+    if let [only] = f.sources.as_slice() {
+        let _ = write!(o, "<div class=\"srcs\">{}</div>", html_badge(only, false));
+    } else if !f.sources.is_empty() {
+        // what it is made of in one line, the single files folded
+        let _ = write!(
+            o,
+            "<details class=\"srcl\"><summary>{}</summary><div class=\"srcs\">{}</div></details>",
+            esc(&crate::report::source_line(f)),
             f.sources
                 .iter()
                 .map(|s| html_badge(s, false))
@@ -1173,19 +1612,6 @@ fn html_finding(o: &mut String, f: &Finding) {
                 .join(" ")
         );
     }
-    let _ = write!(
-        o,
-        "<div class=\"muted\">Rule {} · {}× · {} to {}{}</div>",
-        esc(&f.rule_id),
-        f.count,
-        esc(f.first.as_deref().unwrap_or("?")),
-        esc(f.last.as_deref().unwrap_or("?")),
-        if f.severity_reason.is_empty() {
-            String::new()
-        } else {
-            format!(" · {}", esc(&f.severity_reason))
-        }
-    );
     for c in &f.codes {
         let _ = write!(
             o,
@@ -1199,9 +1625,12 @@ fn html_finding(o: &mut String, f: &Finding) {
     }
     let _ = write!(
         o,
-        "<p><b>Cause:</b> {}<br><b>Fix:</b> {}</p>",
+        "<p><b>{}:</b> {}<br><b>Fix:</b> {}<br><span class=\"muted\">Evidence {}: {}</span></p>",
+        esc(&f.cause_label),
         esc(&f.cause),
-        esc(&f.fix)
+        esc(&f.fix),
+        f.confidence.as_str(),
+        esc(&f.confidence_reason)
     );
     if !f.evidence.is_empty() {
         let _ = write!(

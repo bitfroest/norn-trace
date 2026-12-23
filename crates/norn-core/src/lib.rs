@@ -3,8 +3,10 @@
 //! exports, dsregcmd), with rules, an error-code database and masking.
 
 pub mod analyze;
+pub mod assess;
 pub mod cabx;
 pub mod codes;
+pub mod collector;
 pub mod coords;
 pub mod etw;
 pub mod eventlog;
@@ -23,6 +25,7 @@ pub mod report;
 pub mod rules;
 pub mod sample;
 pub mod search;
+pub mod secrets;
 pub mod state;
 pub mod text;
 pub mod timeline;

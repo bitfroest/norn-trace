@@ -2,8 +2,10 @@
 //! platform. On Windows, `tracerpt.exe` stays available as fallback for files
 //! the native reader cannot frame.
 
+use crate::etw::value::shown;
 use crate::etw::{self, EtwEvent, FileStats, Kind, SchemaPool};
 use crate::model::{Event, Level, TzBasis};
+use crate::secrets::{add_hits, mask_parts, part_text, split_part, Hits, Part};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -15,6 +17,8 @@ pub struct EtlResult {
     pub filtered: usize,
     /// "native" or "tracerpt"
     pub method: &'static str,
+    /// Secrets replaced in the messages, per kind.
+    pub secrets: Hits,
 }
 
 /// Fields that carry no information for the analysis.
@@ -22,9 +26,10 @@ fn noise_field(name: &str) -> bool {
     name.starts_with("PartA_") || name.starts_with("__TlgCV__") || name == "wilActivity"
 }
 
-/// Render one decoded ETW event as a normalized event.
-pub fn to_event(e: &EtwEvent, source: &str, file: &str) -> Event {
-    let mut ev = to_event_with(e, source, file, &e.fields);
+/// Render one decoded ETW event as a normalized event, secrets replaced
+/// (counted in `secrets`).
+pub fn to_event(e: &EtwEvent, source: &str, file: &str, secrets: &mut Hits) -> Event {
+    let mut ev = to_event_with(e, source, file, &e.fields, Some(secrets));
     if !e.raw_values.is_empty() {
         // same rendering with the raw values, for rules written against them
         let mut raw = e.fields.clone();
@@ -33,12 +38,19 @@ pub fn to_event(e: &EtwEvent, source: &str, file: &str) -> Event {
                 f.1 = v.clone();
             }
         }
-        ev.raw_message = Some(to_event_with(e, source, file, &raw).message);
+        ev.raw_message = Some(to_event_with(e, source, file, &raw, None).message);
     }
     ev
 }
 
-fn to_event_with(e: &EtwEvent, source: &str, file: &str, fields: &[(String, String)]) -> Event {
+/// `secrets`: where to count what is replaced; `None` leaves the text as it is.
+fn to_event_with(
+    e: &EtwEvent,
+    source: &str,
+    file: &str,
+    fields: &[(String, String)],
+    secrets: Option<&mut Hits>,
+) -> Event {
     let mut msg = String::with_capacity(160);
     if e.kind == Kind::ManifestRaw
         || e.kind == Kind::ManifestEmbedded
@@ -54,33 +66,60 @@ fn to_event_with(e: &EtwEvent, source: &str, file: &str, fields: &[(String, Stri
         msg.push_str(" · ");
         msg.push_str(&e.event_name);
     }
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(m) = &e.message {
-        if !m.is_empty() {
-            parts.push(m.clone());
-        }
-    }
-    let fields: Vec<String> = fields
-        .iter()
-        .filter(|(k, v)| !v.is_empty() && !noise_field(k))
-        .take(40)
-        .map(|(k, v)| format!("{k}={}", hex_codes(v)))
+    let text = e.message.as_ref().filter(|m| !m.is_empty());
+    let mut parts: Vec<Part> = text
+        .map(|t| (String::new(), t.clone()))
+        .into_iter()
         .collect();
-    if !fields.is_empty() {
-        parts.push(fields.join("; "));
-    }
-    if !parts.is_empty() {
-        msg.push_str(": ");
-        msg.push_str(&parts.join(" | "));
-    }
-    match e.kind {
-        Kind::ManifestRaw => msg.push_str(" (no schema, raw fields)"),
-        Kind::Wpp => msg.push_str(" (WPP, not decodable without TMF)"),
-        Kind::Classic => msg.push_str(" (classic MOF event, not decodable)"),
-        _ if !e.complete => msg.push_str(" (payload only partially decoded)"),
-        _ => {}
-    }
+    parts.extend(
+        fields
+            .iter()
+            .filter(|(k, v)| !v.is_empty() && !noise_field(k))
+            .take(40)
+            .map(|(k, v)| (k.clone(), hex_codes(v).into_owned())),
+    );
+    let head = msg;
+    let render = |texts: &[String]| {
+        let mut body = Vec::new();
+        let mut fields = Vec::new();
+        for (text, (name, _)) in texts.iter().zip(&parts) {
+            if name.is_empty() {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                body.push(shown(&words.join(" ")));
+            } else {
+                let (name, value) = split_part(text, name);
+                fields.push(format!("{name}{}", shown(value)));
+            }
+        }
+        if !fields.is_empty() {
+            body.push(fields.join("; "));
+        }
+        let mut msg = head.clone();
+        if !body.is_empty() {
+            msg.push_str(": ");
+            msg.push_str(&body.join(" | "));
+        }
+        match e.kind {
+            Kind::ManifestRaw => msg.push_str(" (no schema, raw fields)"),
+            Kind::Wpp => msg.push_str(" (WPP, not decodable without TMF)"),
+            Kind::Classic => msg.push_str(" (classic MOF event, not decodable)"),
+            _ if !e.complete => msg.push_str(" (payload only partially decoded)"),
+            _ => {}
+        }
+        msg
+    };
+    let plain: Vec<String> = parts.iter().map(part_text).collect();
+    let clean = secrets.and_then(|all| {
+        let (clean, hits) = mask_parts(&parts)?;
+        add_hits(all, hits);
+        Some(render(&clean))
+    });
+    let (msg, original) = match clean {
+        Some(clean) => (clean, Some(render(&plain))),
+        None => (render(&plain), None),
+    };
     let mut ev = Event::new(source, file, e.ordinal, msg);
+    ev.original = original;
     if let Some(t) = e.filetime.and_then(etw::filetime_utc) {
         ev.utc = Some(t);
         ev.local = Some(t.naive_utc());
@@ -179,13 +218,15 @@ pub fn decode(
 ) -> Result<EtlResult, String> {
     let mut events = Vec::new();
     let mut filtered = 0usize;
+    let mut secrets = Hits::new();
     let res = etw::decode_file(data, Some(pool), |e| {
         if matches!(e.kind, Kind::Wpp | Kind::Classic) {
             return;
         }
-        let ev = to_event(&e, source, file);
+        // most events are dropped: only the kept ones are searched for secrets
+        let ev = to_event_with(&e, source, file, &e.fields, None);
         if (full && events.len() < cap) || (!full && keep(&e, &ev)) {
-            events.push(ev);
+            events.push(to_event(&e, source, file, &mut secrets));
         } else {
             filtered += 1;
         }
@@ -196,9 +237,11 @@ pub fn decode(
             stats,
             filtered,
             method: "native",
+            secrets,
         }),
         Err(native) => match imp::decode(data, source, file) {
-            Ok(events) => Ok(EtlResult {
+            Ok(mut events) => Ok(EtlResult {
+                secrets: hide_all(&mut events),
                 events,
                 stats: FileStats::default(),
                 filtered: 0,
@@ -209,6 +252,15 @@ pub fn decode(
     }
 }
 
+/// Replace the secrets of finished events.
+fn hide_all(events: &mut [Event]) -> Hits {
+    let mut all = Hits::new();
+    for e in events {
+        add_hits(&mut all, e.hide_secrets());
+    }
+    all
+}
+
 /// Decode every event of an ETL file (for the file reader of the window).
 pub fn decode_all(
     data: &[u8],
@@ -217,7 +269,9 @@ pub fn decode_all(
     file: &str,
 ) -> Result<(Vec<Event>, FileStats), String> {
     let mut events = Vec::new();
-    let stats = etw::decode_file(data, pool, |e| events.push(to_event(&e, source, file)))?;
+    let stats = etw::decode_file(data, pool, |e| {
+        events.push(to_event(&e, source, file, &mut Hits::new()))
+    })?;
     Ok((events, stats))
 }
 

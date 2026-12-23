@@ -66,6 +66,50 @@ pub struct RuleDef {
     /// Root causes this rule usually follows: if a hit of one of these rules
     /// lies within `within` minutes before, the finding names it.
     pub follows: Option<Follows>,
+    /// Later events that show the problem is over; the hit moves to Context.
+    pub resolved_by: Option<ResolvedBy>,
+    /// The hits are echoes: they matter only when a hit of one of these rules
+    /// carries the same code, otherwise they are noise.
+    #[serde(default)]
+    pub matters_with: Vec<String>,
+    /// What the rules of `matters_with` stand for, for the sentence.
+    #[serde(default)]
+    pub matters_with_text: String,
+    /// The hit asks for a restart: say whether one followed.
+    #[serde(default)]
+    pub restart: bool,
+    /// Category of the code table the codes of this rule come from
+    /// (e.g. `windows-update`): its text is shown behind the general one.
+    pub code_context: Option<String>,
+    /// A connection failed: name the proxy settings found in the package.
+    #[serde(default)]
+    pub network: bool,
+    /// How well a hit of this rule supports the cause (default: probable).
+    pub confidence: Option<crate::assess::Confidence>,
+    /// The severity holds only near a hit of these rules, otherwise Context.
+    pub needs: Option<Needs>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Needs {
+    pub rules: Vec<String>,
+    /// Minutes before or after.
+    pub within: i64,
+    /// Sentence when there is no such hit.
+    pub without: String,
+}
+
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct ResolvedBy {
+    /// A later success of the same app (detection or installation).
+    #[serde(default)]
+    pub app: bool,
+    /// Success events; with `key` only those naming the same thing.
+    pub regex: Option<String>,
+    /// First capture group that takes part names the thing, on both sides.
+    pub key: Option<String>,
+    /// A later line of the same file that reports success.
+    pub same_file: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -77,6 +121,12 @@ pub struct Correlate {
     /// Minutes after the hit.
     #[serde(default = "default_after")]
     pub after: i64,
+    /// Sentence when events were found / when none was found. `{n}` of `{m}`
+    /// hits have such an event near them.
+    #[serde(default)]
+    pub found: String,
+    #[serde(default)]
+    pub none: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -107,6 +157,9 @@ pub struct Rule {
     min_level: Level,
     pub subject_re: Option<Regex>,
     pub correlate_re: Option<Regex>,
+    pub success_re: Option<Regex>,
+    pub success_key_re: Option<Regex>,
+    pub success_file_re: Option<Regex>,
 }
 
 pub const DETECTORS: &[&str] = &[
@@ -117,6 +170,13 @@ pub const DETECTORS: &[&str] = &[
     "dsreg_not_joined",
     "dsreg_no_prt",
     "dsreg_no_mdm",
+    "pmpc_install_failed",
+    "pmpc_install_failed_resolved",
+    "remediation_failed",
+    "remediation_script_error",
+    "remediation_failed_before",
+    "script_stderr",
+    "script_stderr_exit_0",
 ];
 
 impl Rule {
@@ -184,7 +244,18 @@ impl Rule {
             .map(|c| Regex::new(&c.regex))
             .transpose()
             .map_err(ctx)?;
+        let opt = |p: Option<&String>| p.map(|x| Regex::new(x)).transpose().map_err(ctx);
+        let rb = def.resolved_by.clone().unwrap_or_default();
+        if rb.key.is_some() && rb.regex.is_none() {
+            return Err(format!("rule {}: resolved_by.key without regex", def.id));
+        }
+        let success_re = opt(rb.regex.as_ref())?;
+        let success_key_re = opt(rb.key.as_ref())?;
+        let success_file_re = opt(rb.same_file.as_ref())?;
         Ok(Rule {
+            success_re,
+            success_key_re,
+            success_file_re,
             def,
             re,
             not_re,

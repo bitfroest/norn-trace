@@ -78,7 +78,13 @@ pub struct Event {
     pub channel: String,
     pub thread: String,
     pub level: Level,
+    /// Text of the record with secrets replaced (`<redacted:KIND>`). Rules and
+    /// everything derived from an event see this text.
     pub message: String,
+    /// The text as it stands in the package, only where `message` differs from
+    /// it. Shown with Mask off, see [`Event::text`].
+    #[serde(skip)]
+    pub original: Option<String>,
     /// Message with raw values where `message` shows value-map names
     /// (ETW value maps); rules match both forms.
     #[serde(skip)]
@@ -101,12 +107,33 @@ impl Event {
             thread: String::new(),
             level: Level::Info,
             message,
+            original: None,
             raw_message: None,
         }
     }
-    pub fn first_line(&self) -> &str {
-        self.message.lines().next().unwrap_or("")
+    /// Text to show: without secrets with Mask on, as in the package with Mask off.
+    pub fn text(&self, masked: bool) -> &str {
+        match &self.original {
+            Some(o) if !masked => o,
+            _ => &self.message,
+        }
     }
+    /// Replace the secrets in the message; the text before stays in `original`.
+    pub fn hide_secrets(&mut self) -> crate::secrets::Hits {
+        let (text, hits) = crate::secrets::mask_text(&self.message);
+        if !hits.is_empty() {
+            let text = text.into_owned();
+            self.original = Some(std::mem::replace(&mut self.message, text));
+        }
+        hits
+    }
+    pub fn first_line(&self) -> &str {
+        first_line(&self.message)
+    }
+}
+
+pub fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("")
 }
 
 /// Origin of an evidence line or of a group of hits: file in the package,
@@ -176,11 +203,36 @@ pub struct Finding {
     pub count: usize,
     pub first: Option<String>,
     pub last: Option<String>,
+    /// Last success of the same thing in the package, if one is recorded.
+    pub last_success: Option<String>,
     pub codes: Vec<CodeInfo>,
     /// Origins of all hits of this finding, grouped by file and
     /// channel/provider, most hits first.
     pub sources: Vec<SourceRef>,
+    /// The same origins with files of one kind put together.
+    pub source_groups: Vec<SourceGroup>,
+    /// The same in one line.
+    pub source_line: String,
     pub evidence: Vec<Evidence>,
+    /// Active, recurring, historical, resolved or unknown.
+    pub standing: crate::assess::Standing,
+    /// How well the package supports the cause, and why.
+    pub confidence: crate::assess::Confidence,
+    pub confidence_reason: String,
+    /// "Cause" only if it is confirmed, else "Likely/Possible cause".
+    pub cause_label: String,
+    /// What the finding means for this package, in a sentence ("" if there is
+    /// nothing to add to the cause).
+    pub assessment: String,
+}
+
+/// Origins of one kind: "WindowsUpdate.*.etl · WUTraceLogging", 161 files.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SourceGroup {
+    pub label: String,
+    pub kind: String,
+    pub files: usize,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,7 +260,23 @@ pub struct Flow {
     pub kind: String,
     pub outcome: String,
     pub last_exit_code: Option<i64>,
+    /// The last attempt of an app in order: assignment, detection, download,
+    /// installation, exit code, detection afterwards, final state. Only what
+    /// the logs show.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Stage>,
+    /// Attempts that failed before a later success ("" if none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub earlier: String,
     pub steps: Vec<FlowStep>,
+}
+
+/// One stage of the last attempt of an app.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Stage {
+    pub name: String,
+    pub state: String,
+    pub time: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

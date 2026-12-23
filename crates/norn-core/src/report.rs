@@ -3,7 +3,8 @@
 use crate::analyze::Analysis;
 use crate::codes;
 use crate::model::{
-    CodeInfo, Event, Evidence, Finding, Flow, Gap, Level, Severity, SourceInfo, SourceRef,
+    first_line, CodeInfo, Event, Evidence, Finding, Flow, Gap, Level, Severity, SourceGroup,
+    SourceInfo, SourceRef,
 };
 use serde::Serialize;
 
@@ -17,6 +18,9 @@ pub struct Summary {
     pub verdict: String,
     pub blockers: usize,
     pub warnings: usize,
+    /// Of these, the ones that are a problem now (active or recurring).
+    pub active_blockers: usize,
+    pub active_warnings: usize,
     pub context: usize,
     pub noise: usize,
     pub flows: usize,
@@ -26,6 +30,8 @@ pub struct Summary {
     pub first: Option<String>,
     pub last: Option<String>,
     pub time_note: String,
+    /// All times are local times of the device without a known zone.
+    pub local_time: bool,
     pub duration_ms: u128,
 }
 
@@ -59,6 +65,9 @@ pub struct Report {
     pub inputs: Vec<String>,
     pub masked: bool,
     pub masking: Vec<(String, usize)>,
+    /// Secrets replaced in the logs and records that were read: kind and
+    /// number of places, never a value. Empty with Mask off.
+    pub secrets: Vec<(String, usize)>,
     /// Key facts (host name, OS, IDs, user, period), masked like the rest.
     pub coords: Vec<crate::coords::Coord>,
     pub summary: Summary,
@@ -95,6 +104,7 @@ pub fn fmt_time(a: &Analysis, idx: usize) -> Option<String> {
     let local = e.local?;
     let off = e.offset_min.unwrap_or(0);
     let tz = match e.tz {
+        crate::model::TzBasis::Unknown if a.tz.local_only => "local".to_string(),
         crate::model::TzBasis::Unknown => "?".to_string(),
         _ => format!("UTC{:+03}:{:02}", off / 60, (off % 60).abs()),
     };
@@ -218,6 +228,107 @@ pub fn origins(a: &Analysis, idx: &[usize], masked: bool) -> Vec<SourceRef> {
     out
 }
 
+/// File name without its numbers: "WindowsUpdate.20261208.112321.142.2.etl"
+/// and its neighbours become "WindowsUpdate.*.etl", a GUID or a rotation date
+/// likewise.
+fn name_pattern(name: &str) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        // "x.etl.003": the number is the rotation, not the extension
+        Some(p) if !name[p + 1..].bytes().all(|b| b.is_ascii_digit()) => name.split_at(p),
+        _ => (name, ""),
+    };
+    let sep = |c: char| matches!(c, '.' | '-' | '_');
+    let variable = |t: &str| {
+        t.bytes().any(|b| b.is_ascii_digit()) && t.bytes().all(|b| b.is_ascii_hexdigit())
+            || t.len() >= 4 && t.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    let mut out = String::new();
+    let mut rest = stem;
+    let mut before = "";
+    while !rest.is_empty() {
+        let end = rest.find(sep).unwrap_or(rest.len());
+        let token = &rest[..end];
+        if variable(token) {
+            if !out.ends_with('*') {
+                out.push_str(before);
+                out.push('*');
+            }
+        } else {
+            out.push_str(before);
+            out.push_str(token);
+        }
+        before = rest.get(end..end + 1).unwrap_or("");
+        rest = rest.get(end + 1..).unwrap_or("");
+    }
+    out.push_str(ext);
+    out
+}
+
+/// Origins put together: files of one kind (same name but for numbers) and
+/// the same provider or channel make one group. Most hits first.
+pub fn source_groups(list: &[SourceRef]) -> Vec<SourceGroup> {
+    let mut out: Vec<(String, SourceGroup, std::collections::BTreeSet<&str>)> = Vec::new();
+    for s in list {
+        let key = match s.kind.as_str() {
+            "evtx" => s.label.clone(),
+            _ => match &s.provider {
+                Some(p) => format!("{} · {p}", name_pattern(&s.name)),
+                None => name_pattern(&s.name),
+            },
+        };
+        match out.iter_mut().find(|(k, ..)| *k == key) {
+            Some((_, g, files)) => {
+                g.count += s.count;
+                files.insert(&s.path);
+                g.files = files.len();
+                if g.files > 1 && g.kind != "evtx" {
+                    g.label = key;
+                }
+            }
+            None => out.push((
+                key,
+                SourceGroup {
+                    label: s.label.clone(),
+                    kind: s.kind.clone(),
+                    files: 1,
+                    count: s.count,
+                },
+                [s.path.as_str()].into(),
+            )),
+        }
+    }
+    let mut out: Vec<SourceGroup> = out.into_iter().map(|x| x.1).collect();
+    out.sort_by_key(|g| std::cmp::Reverse(g.count));
+    out
+}
+
+/// "WindowsUpdate.*.etl · WUTraceLogging, 161 files, 6313×; …" in one line.
+pub fn source_line(f: &Finding) -> String {
+    // one file: its lines are the shortest way to the entry
+    if let [only] = f.sources.as_slice() {
+        return origin_text(only);
+    }
+    const NAMED: usize = 3;
+    let mut l: Vec<String> = f
+        .source_groups
+        .iter()
+        .take(NAMED)
+        .map(|g| {
+            let files = if g.files > 1 {
+                format!(", {} files", g.files)
+            } else {
+                String::new()
+            };
+            format!("{}{files}, {}×", g.label, g.count)
+        })
+        .collect();
+    let rest = f.source_groups.len().saturating_sub(NAMED);
+    if rest > 0 {
+        l.push(format!("{rest} more"));
+    }
+    l.join("; ")
+}
+
 /// One-line text of an origin for reports and the console:
 /// "IntuneManagementExtension.log:12, 40 (3×)".
 pub fn origin_text(s: &SourceRef) -> String {
@@ -238,7 +349,7 @@ pub fn origin_text(s: &SourceRef) -> String {
 
 pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
     let e = &a.events[idx];
-    let text: String = e.message.chars().take(1200).collect();
+    let text: String = e.text(masked).chars().take(1200).collect();
     Evidence {
         event: idx,
         file: if masked {
@@ -251,6 +362,19 @@ pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
         source: origin(a, idx, masked),
         text: if masked { a.masker.mask(&text) } else { text },
     }
+}
+
+/// `11.2.1002.0`, `{GUID}`: nothing but a number or a GUID.
+fn is_plain_value(s: &str) -> bool {
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let guid = |s: &str| {
+        s.len() == 36
+            && s.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+    };
+    number(s) || guid(s.trim_matches(['{', '}']))
 }
 
 pub fn build(a: &Analysis, masked: bool) -> Report {
@@ -276,6 +400,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             s.to_string()
         }
     };
+    // A version, an ID or an OS fact: a number or a GUID is no name, also when
+    // the same GUID stands behind "user" somewhere.
+    let mv = |s: &str| {
+        if is_plain_value(s) {
+            s.to_string()
+        } else {
+            m(s)
+        }
+    };
     let db = codes::db();
     let mut findings = Vec::new();
     for h in &a.hits {
@@ -290,6 +423,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             p.extend_from_slice(&ev_idx[ev_idx.len() - (MAX_EVIDENCE - 2)..]);
             p
         };
+        let mut pick = pick;
+        pick.extend(h.proof);
         let mut codes_found: Vec<u32> = Vec::new();
         for i in &ev_idx {
             for c in codes::extract_codes(a.events[*i].first_line()) {
@@ -303,11 +438,25 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
         let mut code_info = Vec::new();
         for c in codes_found.iter().take(4) {
-            code_info.extend(db.explain(*c).into_iter().take(1));
+            let context = r.def.code_context.as_deref();
+            let general = db.explain(*c).into_iter().next();
+            // the text of the component behind it, where it says more
+            let own = context
+                .and_then(|x| db.explain_in(*c, Some(x)).into_iter().nth(1))
+                .filter(|i| {
+                    general
+                        .as_ref()
+                        .is_some_and(|g| g.text != i.text && !i.name.starts_with(&g.name))
+                });
+            code_info.extend(general);
+            code_info.extend(own);
         }
+        let severity = h.severity(&a.rules);
+        let (confidence, confidence_reason) = crate::assess::confidence(r, h);
+        let sources = origins(a, &ev_idx, masked);
         findings.push(Finding {
             rule_id: r.def.id.clone(),
-            severity: r.def.severity,
+            severity,
             severity_reason: r.def.reason.clone(),
             title: r.def.title.clone(),
             cause: r.def.cause.clone(),
@@ -316,11 +465,31 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             subject: h.subject.as_ref().map(|s| m(&a.subject_label(s))),
             count: h.count,
             first: ev_idx.first().and_then(|i| fmt_time(a, *i)),
-            last: ev_idx.last().and_then(|i| fmt_time(a, *i)),
+            last: ev_idx
+                .iter()
+                .rev()
+                .find(|i| a.events[**i].utc.is_some())
+                .or(ev_idx.last())
+                .and_then(|i| fmt_time(a, *i)),
+            last_success: h.last_success.and_then(|i| fmt_time(a, i)),
             codes: code_info,
-            sources: origins(a, &ev_idx, masked),
+            source_groups: source_groups(&sources),
+            source_line: String::new(),
+            sources,
             evidence: pick.iter().map(|i| evidence(a, *i, masked)).collect(),
+            standing: h.standing,
+            confidence,
+            confidence_reason,
+            cause_label: confidence.cause_label().into(),
+            assessment: if h.note.is_empty() {
+                r.def.reason.clone()
+            } else {
+                m(&h.note)
+            },
         });
+        if let Some(f) = findings.last_mut() {
+            f.source_line = source_line(f);
+        }
     }
 
     let flows: Vec<Flow> = a
@@ -345,7 +514,12 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         .clusters
         .iter()
         .map(|c| ClusterOut {
-            pattern: m(&c.pattern),
+            // masked before the numbers are replaced: a name with digits
+            // in it would no longer match what the masker knows
+            pattern: match a.events.get(c.first) {
+                Some(e) if masked => crate::analyze::masked_cluster_pattern(&m(e.first_line())),
+                _ => m(&c.pattern),
+            },
             source: ms(&c.source),
             count: c.count,
             first: fmt_time(a, c.first),
@@ -364,8 +538,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     for h in &a.hits {
         let r = a.rule(h);
         for i in &h.events {
-            if sev[*i].as_ref().is_none_or(|(s, _)| r.def.severity < *s) {
-                sev[*i] = Some((r.def.severity, r.def.id.clone()));
+            let severity = h.severity(&a.rules);
+            if sev[*i].as_ref().is_none_or(|(s, _)| severity < *s) {
+                sev[*i] = Some((severity, r.def.id.clone()));
             }
         }
     }
@@ -411,7 +586,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .flatten()
                 .map(|id| m(&a.subject_label(&id)))
                 .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
-            text: m(&e.first_line().chars().take(400).collect::<String>()),
+            text: m(&first_line(e.text(masked))
+                .chars()
+                .take(400)
+                .collect::<String>()),
             rule: s.as_ref().map(|(_, id)| id.clone()),
         });
     }
@@ -424,6 +602,17 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         .iter()
         .filter(|f| f.severity == Severity::Warning)
         .count();
+    let active = |sev: Severity| {
+        findings
+            .iter()
+            .filter(|f| f.severity == sev && f.standing.is_active())
+            .count()
+    };
+    let (active_blockers, active_warnings) = (active(Severity::Blocker), active(Severity::Warning));
+    let older = |all: usize, active: usize| match all - active {
+        0 => String::new(),
+        n => format!(" ({n} older or undated)"),
+    };
     let verdict = if blockers > 0 {
         let top: Vec<String> = findings
             .iter()
@@ -434,9 +623,16 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 None => f.title.clone(),
             })
             .collect();
-        format!("{blockers} blocker(s) found: {}", top.join("; "))
+        format!(
+            "{active_blockers} active blocker(s){}: {}",
+            older(blockers, active_blockers),
+            top.join("; ")
+        )
     } else if warnings > 0 {
-        format!("No blockers, {warnings} warning(s).")
+        format!(
+            "No blockers, {active_warnings} active warning(s){}.",
+            older(warnings, active_warnings)
+        )
     } else {
         "No blockers and no warnings in the available sources.".into()
     };
@@ -461,7 +657,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             tz.offsets_seen.iter().map(|o| format!("UTC{:+03}:{:02}", o / 60, (o % 60).abs())).collect::<Vec<_>>().join(", ")
         ));
     }
-    if tz.unknown_events > 0 {
+    if tz.local_only {
+        time_note
+            .push_str("All times are the local time of the device; no source states a time zone. ");
+    } else if tz.unknown_events > 0 {
         time_note.push_str(&format!(
             "{} entries without time zone reference shown as UTC (?). ",
             tz.unknown_events
@@ -469,8 +668,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     }
     if let Some(c) = a.last_run_from {
         time_note.push_str(&format!(
-            "Only the last run from {} UTC (--last-run). ",
-            c.format("%Y-%m-%d %H:%M:%S")
+            "Only the last run from {} {} (--last-run). ",
+            c.format("%Y-%m-%d %H:%M:%S"),
+            if tz.local_only { "local time" } else { "UTC" }
         ));
     }
     if a.dropped_dupes > 0 {
@@ -484,6 +684,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         verdict: m(&verdict),
         blockers,
         warnings,
+        active_blockers,
+        active_warnings,
         context: findings
             .iter()
             .filter(|f| f.severity == Severity::Context)
@@ -499,6 +701,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         first: times.first().and_then(|i| fmt_time(a, *i)),
         last: times.last().and_then(|i| fmt_time(a, *i)),
         time_note: time_note.trim().to_string(),
+        local_time: tz.local_only,
         duration_ms: a.duration_ms,
     };
 
@@ -516,12 +719,18 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .collect(),
         masked,
         masking: if masked { a.masker.stats() } else { Vec::new() },
+        secrets: if masked {
+            a.secrets.iter().map(|(k, n)| (k.clone(), *n)).collect()
+        } else {
+            Vec::new()
+        },
         coords: a
             .coords
             .iter()
             .map(|c| crate::coords::Coord {
                 value: match c.key.as_str() {
-                    "first" | "last" | "os" | "build" | "model" | "join" => c.value.clone(),
+                    "first" | "last" | "model" | "join" => c.value.clone(),
+                    "os" | "build" => mv(&c.value),
                     _ => m(&c.value),
                 },
                 ..c.clone()
@@ -541,7 +750,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             })
             .collect(),
         device: a.device.iter().map(|(k, v)| (k.clone(), m(v))).collect(),
-        installed: a.installed.iter().map(|(k, v)| (m(k), v.clone())).collect(),
+        installed: a.installed.iter().map(|(k, v)| (m(k), mv(v))).collect(),
         sources: a
             .sources
             .iter()
@@ -566,12 +775,18 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .iter()
                 .flat_map(|h| h.events.iter().copied())
                 .collect();
-            crate::handoff::unmatched_errors(
+            let mut u = crate::handoff::unmatched_errors(
                 &a.events,
                 &covered,
                 &crate::handoff::blocker_times(a),
+                masked,
                 &m,
-            )
+            );
+            // named after a file, like every other source
+            for g in u.groups.iter_mut() {
+                g.source = ms(&g.source);
+            }
+            u
         },
         apps: a
             .apps
@@ -580,6 +795,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 key: mp(&x.key),
                 file: mp(&x.file),
                 name: m(&x.name),
+                id: mv(&x.id),
+                version: mv(&x.version),
+                package: mv(&x.package),
+                context: m(&x.context),
                 ..x.clone()
             })
             .collect(),
@@ -587,8 +806,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .os
             .iter()
             .map(|o| crate::state::OsFact {
+                label: m(&o.label),
+                value: mv(&o.value),
                 source: mp(&o.source),
-                ..o.clone()
             })
             .collect(),
         remediations: a
@@ -600,6 +820,26 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                     name: mo(&x.name),
                     first_run: x.first_event.and_then(|i| fmt_time(a, i)),
                     last_run: x.last_event.and_then(|i| fmt_time(a, i)),
+                    result_run: x.result_event.and_then(|i| fmt_time(a, i)),
+                    history: x
+                        .history
+                        .iter()
+                        .map(|h| crate::remediations::StateCount {
+                            last: h.last_event.and_then(|i| fmt_time(a, i)),
+                            ..h.clone()
+                        })
+                        .collect(),
+                    run_list: x
+                        .run_list
+                        .iter()
+                        .map(|r| {
+                            let mut r = r.clone();
+                            r.start = r.event.and_then(|i| fmt_time(a, i));
+                            r.reason = m(&r.reason);
+                            r.user_id = mo(&r.user_id);
+                            r
+                        })
+                        .collect(),
                     detect_output: mo(&x.detect_output),
                     detect_error: mo(&x.detect_error),
                     remediate_output: mo(&x.remediate_output),
@@ -622,53 +862,160 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 }
             })
             .collect(),
-        pmpc: {
-            let p = &a.pmpc;
-            crate::pmpc::Pmpc {
-                checks: p
-                    .checks
-                    .iter()
-                    .map(|c| crate::pmpc::Check {
-                        app: m(&c.app),
-                        context: c.context.as_ref().map(|v| m(v)),
-                        hive: c.hive.as_ref().map(|v| m(v)),
-                        first: fmt_time(a, c.first_event),
-                        last: fmt_time(a, c.last_event),
-                        ..c.clone()
-                    })
-                    .collect(),
-                runs: p
-                    .runs
-                    .iter()
-                    .map(|r| crate::pmpc::Run {
-                        file: r.file.as_ref().map(|v| m(v)),
-                        time: fmt_time(a, r.event),
-                        errors: r.errors.iter().map(|v| m(v)).collect(),
-                        ..r.clone()
-                    })
-                    .collect(),
-                installs: p
-                    .installs
-                    .iter()
-                    .map(|i| crate::pmpc::Install {
-                        file: mp(&i.file),
-                        product: i.product.as_ref().map(|v| m(v)),
-                        time: i.event.and_then(|e| fmt_time(a, e)),
-                        ..i.clone()
-                    })
-                    .collect(),
-                runner_warnings: p.runner_warnings,
-                labels: Vec::new(),
-            }
-        },
+        pmpc: a.pmpc.for_report(&|i| fmt_time(a, i), &m, &mv, &mp),
         kbs: crate::state::kb_mentions(&a.events)
             .into_iter()
             .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
             .collect(),
-        windows: crate::handoff::blocker_windows(a, 15, 80, &m),
+        windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),
     }
 }
 
 pub fn to_json(r: &Report) -> String {
     serde_json::to_string_pretty(r).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+}
+
+/// Suggested file name (without extension) of a saved report: host name and day
+/// of the last event. With Mask on the name carries no host name, only day and
+/// time, like the files of the command line.
+pub fn file_stem(r: &Report) -> String {
+    let get = |key: &str| {
+        r.coords
+            .iter()
+            .find(|c| c.key == key)
+            .map(|c| c.value.as_str())
+    };
+    stem(get("host").filter(|_| !r.masked), get("last"))
+}
+
+fn stem(host: Option<&str>, last: Option<&str>) -> String {
+    let mut out = String::from("norn-trace-report");
+    // the value comes from a log: only characters every file system takes
+    let host: String = host
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        .take(63)
+        .collect();
+    let last = last.unwrap_or_default();
+    let day = last
+        .get(..10)
+        .filter(|d| d.chars().all(|c| c.is_ascii_digit() || c == '-'));
+    if !host.is_empty() {
+        out = format!("{out}_{host}");
+    }
+    if let Some(day) = day {
+        out = format!("{out}_{day}");
+        let time: String = last
+            .get(11..16)
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        if host.is_empty() && time.len() == 4 {
+            out = format!("{out}_{time}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(name: &str, provider: Option<&str>, count: usize) -> SourceRef {
+        SourceRef {
+            label: match provider {
+                Some(p) => format!("{name} · {p}"),
+                None => name.into(),
+            },
+            name: name.into(),
+            path: format!("x/{name}"),
+            kind: if provider.is_some() { "etl" } else { "log" }.into(),
+            channel: None,
+            provider: provider.map(|p| p.into()),
+            unit: "line".into(),
+            lines: vec![1],
+            count,
+            first: None,
+            last: None,
+        }
+    }
+
+    /// Files of one kind are one source, however many there are.
+    #[test]
+    fn files_of_one_kind_are_one_group() {
+        let wu = Some("WUTraceLogging");
+        let l = [
+            src("WindowsUpdate.20260108.112321.142.2.etl", wu, 40),
+            src("WindowsUpdate.20260109.082321.007.11.etl", wu, 30),
+            src("AgentExecutor-20260115-165501.log", None, 5),
+            src("AgentExecutor.log", None, 50),
+        ];
+        let g = source_groups(&l);
+        assert_eq!(g[0].label, "WindowsUpdate.*.etl · WUTraceLogging");
+        assert_eq!((g[0].files, g[0].count), (2, 70));
+        assert_eq!(g[1].label, "AgentExecutor.log");
+        // a single file keeps its name
+        assert_eq!(g[2].label, "AgentExecutor-20260115-165501.log");
+    }
+
+    #[test]
+    fn name_patterns() {
+        for (n, p) in [
+            (
+                "UpdateSessionOrchestration.0f8fad5b-d9cb-469f-a165-70867728950e.3.etl",
+                "UpdateSessionOrchestration.*.etl",
+            ),
+            (
+                "CloudExperienceHostOobe.etl.003",
+                "CloudExperienceHostOobe.etl.*",
+            ),
+            (
+                "Collector_Autopilot_2026_1_2_14_18_8.etl",
+                "Collector_Autopilot_*.etl",
+            ),
+            ("AppWorkload.log", "AppWorkload.log"),
+        ] {
+            assert_eq!(name_pattern(n), p);
+        }
+    }
+
+    #[test]
+    fn a_saved_report_is_named_after_its_host() {
+        let last = Some("2026-01-02 03:04:05");
+        assert_eq!(
+            stem(Some("PC-0123"), last),
+            "norn-trace-report_PC-0123_2026-01-02"
+        );
+        // Mask on: no host name
+        assert_eq!(stem(None, last), "norn-trace-report_2026-01-02_0304");
+        assert_eq!(stem(Some("PC-0123"), None), "norn-trace-report_PC-0123");
+        assert_eq!(
+            stem(Some("..\\a/b:c*"), None),
+            "norn-trace-report_abc",
+            "nothing a path could be made of"
+        );
+        assert_eq!(stem(None, None), "norn-trace-report");
+        assert_eq!(stem(None, Some("unknown")), "norn-trace-report");
+    }
+
+    /// Only a number or a GUID stays as it is; a word may be a name.
+    #[test]
+    fn a_plain_value_is_a_number_or_a_guid() {
+        let guid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        for v in ["11.2.1002.0", "19045", guid, &format!("{{{guid}}}")] {
+            assert!(is_plain_value(v), "{v}");
+        }
+        for v in [
+            "bob",
+            "PC0123",
+            "1.2-bob",
+            "10.0 (bob)",
+            "{bob}",
+            &guid[1..],
+        ] {
+            assert!(!is_plain_value(v), "{v}");
+        }
+    }
 }

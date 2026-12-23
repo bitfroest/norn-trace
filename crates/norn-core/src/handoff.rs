@@ -4,7 +4,7 @@
 //! (docs/DESIGN.md).
 
 use crate::analyze::Analysis;
-use crate::model::{Event, Level, Severity};
+use crate::model::{first_line, Event, Level, Severity};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
@@ -66,7 +66,7 @@ fn re_detail() -> &'static Regex {
 pub fn blocker_times(a: &Analysis) -> Vec<DateTime<Utc>> {
     a.hits
         .iter()
-        .filter(|h| a.rules[h.rule].def.severity == Severity::Blocker)
+        .filter(|h| h.severity(&a.rules) == Severity::Blocker)
         .flat_map(|h| h.events.iter())
         .filter_map(|&i| a.events.get(i).and_then(|e| e.utc))
         .collect()
@@ -78,6 +78,7 @@ pub fn unmatched_errors(
     events: &[Event],
     covered: &HashSet<usize>,
     blockers: &[DateTime<Utc>],
+    masked: bool,
     mask: &dyn Fn(&str) -> String,
 ) -> Unmatched {
     let mut groups: HashMap<(String, String, String), (Vec<usize>, String)> = HashMap::new();
@@ -122,7 +123,7 @@ pub fn unmatched_errors(
                 .copied()
                 .min_by_key(|&i| dist(events[i].utc).unwrap_or(i64::MAX))
                 .unwrap_or(idx[0]);
-            let mut example = events[ex].message.replace(['\r', '\n'], " ");
+            let mut example = events[ex].text(masked).replace(['\r', '\n'], " ");
             if example.len() > MAX_EXAMPLE {
                 let mut end = MAX_EXAMPLE;
                 while !example.is_char_boundary(end) {
@@ -181,13 +182,14 @@ pub fn blocker_windows(
     a: &Analysis,
     minutes: i64,
     max_rows: usize,
+    masked: bool,
     mask: &dyn Fn(&str) -> String,
 ) -> Vec<Window> {
     let mut out = Vec::new();
     for h in a
         .hits
         .iter()
-        .filter(|h| a.rules[h.rule].def.severity == Severity::Blocker)
+        .filter(|h| h.severity(&a.rules) == Severity::Blocker)
         .take(10)
     {
         let r = &a.rules[h.rule];
@@ -222,7 +224,7 @@ pub fn blocker_windows(
         let rows = inside
             .iter()
             .map(|e| {
-                let mut l: String = e.first_line().chars().take(400).collect();
+                let mut l: String = first_line(e.text(masked)).chars().take(400).collect();
                 l = l.replace('\t', " ");
                 format!(
                     "{} [{}] {}: {}",
@@ -286,7 +288,9 @@ mod tests {
         ];
         let covered: HashSet<usize> = [0, 4].into_iter().collect();
         let blockers = vec![events[0].utc.unwrap()];
-        let u = unmatched_errors(&events, &covered, &blockers, &|s: &str| s.to_string());
+        let u = unmatched_errors(&events, &covered, &blockers, false, &|s: &str| {
+            s.to_string()
+        });
         assert_eq!(u.total_errors, 4);
         assert_eq!(u.covered, 1);
         assert_eq!(u.groups.len(), 2);
@@ -317,9 +321,13 @@ mod tests {
             ));
         }
         let covered: HashSet<usize> = [0].into_iter().collect();
-        let u = unmatched_errors(&events, &covered, &[events[0].utc.unwrap()], &|s: &str| {
-            s.to_string()
-        });
+        let u = unmatched_errors(
+            &events,
+            &covered,
+            &[events[0].utc.unwrap()],
+            false,
+            &|s: &str| s.to_string(),
+        );
         assert_eq!(u.groups[0].provider, "CertificateServicesClient");
         assert_eq!(u.groups[0].detail, "0x80094800");
         assert_eq!(u.groups.len(), MAX_GROUPS);

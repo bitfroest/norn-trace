@@ -1,6 +1,7 @@
 //! Windows event logs (.evtx) via the `evtx` crate.
 
 use crate::model::{Event, Level, TzBasis};
+use crate::secrets::{part_text, Part};
 use evtx::EvtxParser;
 use serde_json::Value;
 
@@ -24,6 +25,8 @@ pub struct EvtxResult {
     pub errors: usize,
     /// Most frequent `Computer` value of the records (host name).
     pub computer: Option<String>,
+    /// Secrets replaced in the messages, per kind.
+    pub secrets: crate::secrets::Hits,
 }
 
 pub fn parse(bytes: &[u8], source: &str, file: &str) -> Result<EvtxResult, String> {
@@ -40,6 +43,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
     let mut total = 0usize;
     let mut errors = 0usize;
     let mut computers: Vec<(String, usize)> = Vec::new();
+    let mut secrets = crate::secrets::Hits::new();
     for rec in parser.records_json_value() {
         let rec = match rec {
             Ok(r) => r,
@@ -95,16 +99,15 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         } else {
             &rec.data["Event"]["EventData"]
         };
-        let mut parts = Vec::new();
-        flatten(data, "", &mut parts);
-        if !parts.is_empty() {
-            msg.push_str(": ");
-            msg.push_str(&crate::codes::resolve_param_refs(
-                &parts.join("; "),
-                &provider,
-            ));
-        }
+        let (data, original) = data_text(data, &provider, &mut secrets);
+        let full = |data: &str| match data {
+            "" => msg.clone(),
+            d => format!("{msg}: {d}"),
+        };
+        let original = original.map(|o| full(&o));
+        let msg = full(&data);
         let mut ev = Event::new(source, file, total, msg);
+        ev.original = original;
         ev.utc = Some(rec.timestamp);
         ev.local = Some(rec.timestamp.naive_utc());
         ev.offset_min = Some(0);
@@ -129,10 +132,47 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         total,
         errors,
         computer,
+        secrets,
     })
 }
 
-pub(crate) fn flatten(v: &Value, prefix: &str, out: &mut Vec<String>) {
+/// Longest value kept of one field.
+const MAX_FIELD: usize = 500;
+
+/// The data of a record as one line: without its secrets, and as it is when
+/// that differs. Secrets are replaced before anything is cut: the head of a
+/// token would no longer look like one.
+pub(crate) fn data_text(
+    data: &Value,
+    provider: &str,
+    secrets: &mut crate::secrets::Hits,
+) -> (String, Option<String>) {
+    let mut parts = Vec::new();
+    flatten(data, "", &mut parts);
+    let line = |texts: Vec<String>| {
+        let cut = |(text, (name, _)): (String, &Part)| {
+            // the name does not count
+            let from = crate::secrets::split_part(&text, name).0.len();
+            match text[from..].char_indices().nth(MAX_FIELD) {
+                Some((i, _)) => text[..from + i].to_string(),
+                None => text,
+            }
+        };
+        let texts: Vec<String> = texts.into_iter().zip(&parts).map(cut).collect();
+        crate::codes::resolve_param_refs(&texts.join("; "), provider).into_owned()
+    };
+    let plain = || line(parts.iter().map(part_text).collect());
+    match crate::secrets::mask_parts(&parts) {
+        Some((clean, hits)) => {
+            crate::secrets::add_hits(secrets, hits);
+            (line(clean), Some(plain()))
+        }
+        None => (plain(), None),
+    }
+}
+
+/// Field values of a record, one entry each, uncut.
+fn flatten(v: &Value, prefix: &str, out: &mut Vec<Part>) {
     if out.len() > 40 {
         return;
     }
@@ -167,13 +207,82 @@ pub(crate) fn flatten(v: &Value, prefix: &str, out: &mut Vec<String>) {
             };
             let s = s.trim();
             if !s.is_empty() {
-                let s: String = s.chars().take(500).collect();
-                if prefix.is_empty() {
-                    out.push(s);
-                } else {
-                    out.push(format!("{prefix}={s}"));
-                }
+                out.push((prefix.to_string(), s.to_string()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Records as the event logs hold them: named fields, insertion strings,
+    /// a command line, a script block, a value longer than what is kept.
+    #[test]
+    fn records_lose_their_secrets_before_they_are_cut() {
+        let v = "Zk7vQ2pLm";
+        let long: String = "q8Zr2LmX0vTn5KcWb7Yp".repeat(40);
+        let (p, l) = ("Password", "-----");
+        let jwt = format!("{}{long}.{}{long}.{long}", "eyJ", "eyJ");
+        let key = format!("{l}BEGIN PRIVATE KEY{l}\n{long}\n{long}\n{l}END PRIVATE KEY{l}");
+        let named = |k: &str, v: String| json!({ k: v });
+        for data in [
+            named(p, v.into()),
+            named(p, format!("two words; {v}")),
+            named("CommandLine", format!("net use \\\\srv\\x /user:bob {v}")),
+            named("ScriptBlockText", format!("$a = 1\n$x{p} = '{v}'\nrun")),
+            named(
+                "ScriptBlockText",
+                format!("{}\n{key}\nrun", "x ".repeat(230)),
+            ),
+            named("Message", format!("{} {jwt}", "x".repeat(480))),
+            json!({ "Data": { "#text": ["Logon", format!("{p}:"), v, "7"] } }),
+            json!({ "Data": { "#text": format!("Its {p} is {v}7#; retry") } }),
+        ] {
+            let mut hits = crate::secrets::Hits::new();
+            let (clean, original) = data_text(&data, "X", &mut hits);
+            for part in [v, "q8Zr2L", "words", "eyJ"] {
+                assert!(!clean.contains(part), "{part} in {clean}");
+            }
+            assert!(clean.contains("<redacted:"), "{clean}");
+            assert_eq!(hits.values().sum::<usize>(), 1, "{hits:?}");
+            let original = original.unwrap();
+            assert!(original.contains(v) || original.contains("q8Zr2L"));
+        }
+        let data =
+            json!({ "TokenElevationType": "%%1936", "ErrorCode": "0x80070005", "Data": "x" });
+        let (clean, original) = data_text(&data, "X", &mut Default::default());
+        assert!(
+            original.is_none() && clean.contains("0x80070005"),
+            "{clean}"
+        );
+        // a long field is cut as before
+        let data = json!({ "Text": "ab ".repeat(400) });
+        let (clean, _) = data_text(&data, "X", &mut Default::default());
+        assert_eq!(clean.len(), "Text=".len() + MAX_FIELD);
+    }
+
+    /// A key without its end takes what looks like more of it, also the name
+    /// of the next field. The record is still read, and nothing of the key
+    /// shows.
+    #[test]
+    fn a_field_whose_name_went_with_a_secret() {
+        let long: String = "q8Zr2LmX0vTn5KcWb7Yp".repeat(3);
+        let l = "-----";
+        let data = json!({
+            "ScriptBlockText": format!("run\n{l}BEGIN PRIVATE KEY{l}\n{long}"),
+            "Zone9Id": "abcDEF123456",
+            "Zone9Path": "x",
+        });
+        let mut hits = crate::secrets::Hits::new();
+        let (clean, original) = data_text(&data, "X", &mut hits);
+        assert!(
+            !clean.contains("q8Zr2L") && clean.contains("<redacted:private-key>"),
+            "{clean}"
+        );
+        assert!(clean.ends_with("Zone9Path=x"), "{clean}");
+        assert!(original.unwrap().contains("Zone9Id=abcDEF123456"));
     }
 }

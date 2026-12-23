@@ -2,6 +2,7 @@
 //! MSI verbose logs (`MSI (s) (A8:BC) [14:09:16:123]: ...`) and timestamp-less text.
 
 use crate::model::{Event, Level};
+use crate::parse::msidate;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -26,12 +27,6 @@ fn re_msi_line() -> &'static Regex {
         Regex::new(r"^(?:MSI \([sc]\) \([0-9A-Fa-f]{2}[:!][0-9A-Fa-f]{2}\) |Action |Property)?.*?\[(\d{1,2}):(\d{2}):(\d{2})(?::(\d{1,3}))?\]").unwrap()
     })
 }
-fn re_msi_header() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(r"=== (?:Verbose )?[Ll]ogging started: (\d{1,2})([/.])(\d{1,2})[/.](\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})").unwrap()
-    })
-}
 fn re_level() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
@@ -45,18 +40,20 @@ fn re_warn() -> &'static Regex {
 
 pub fn is_msi_log(text: &str) -> bool {
     let head = crate::text::head(text, 2048);
-    re_msi_header().is_match(head) || head.contains("MSI (s) (") || head.contains("MSI (c) (")
+    head.lines().any(|l| msidate::header(l).is_some())
+        || head.contains("MSI (s) (")
+        || head.contains("MSI (c) (")
 }
 
 /// Parse a timestamp at the start of `line`. Returns (local time, explicit offset east in minutes).
 pub fn line_timestamp(line: &str) -> Option<(NaiveDateTime, Option<i32>)> {
     let l = line.trim_start_matches('\u{feff}');
     // Windows Update ReportingEvents.log: "{GUID}<TAB>2026-12-09 08:44:19:639+0100<TAB>..."
-    if l.starts_with('{') {
-        if let Some((_, rest)) = l.split_once('\t') {
-            return line_timestamp(rest);
-        }
-    }
+    // (one prefix only: a line of "{<TAB>{<TAB>…" must not be read once per pair)
+    let l = match l.strip_prefix('{').and_then(|r| r.split_once('\t')) {
+        Some((_, rest)) => rest,
+        None => l,
+    };
     if let Some(c) = re_iso().captures(l) {
         let d =
             NaiveDate::from_ymd_opt(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?)?;
@@ -163,8 +160,10 @@ pub fn parse(text: &str, source: &str, file: &str) -> Vec<Event> {
 }
 
 /// MSI verbose log: date from the "Logging started" header, time per line.
+/// Day and month in unclear order: see `msidate`.
 pub fn parse_msi(text: &str, source: &str, file: &str) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
+    let order = msidate::file_order(text.lines().filter_map(msidate::header));
     let mut date: Option<NaiveDate> = None;
     let mut last_time: Option<NaiveTime> = None;
     for (i, line) in text.lines().enumerate() {
@@ -172,19 +171,10 @@ pub fn parse_msi(text: &str, source: &str, file: &str) -> Vec<Event> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(c) = re_msi_header().captures(line) {
-            let a: u32 = c[1].parse().unwrap_or(1);
-            let b: u32 = c[3].parse().unwrap_or(1);
-            let (m, d) = if &c[2] == "." { (b, a) } else { (a, b) };
-            date = c[4]
-                .parse()
-                .ok()
-                .and_then(|y| NaiveDate::from_ymd_opt(y, m, d));
-            last_time = NaiveTime::from_hms_opt(
-                c[5].parse().unwrap_or(0),
-                c[6].parse().unwrap_or(0),
-                c[7].parse().unwrap_or(0),
-            );
+        if let Some(h) = msidate::header(line) {
+            let t = h.at(order);
+            date = t.map(|t| t.date());
+            last_time = t.map(|t| t.time());
         }
         let mut ev = Event::new(source, file, i + 1, line.to_string());
         ev.component = "MSI".into();
@@ -225,7 +215,7 @@ fn re_msi_key() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"^=== (Verbose logging|Logging stopped)|Product: |Windows Installer (installed|reconfigured|removed|requires)|MainEngineThread is returning|Installation success or error status|Note: 1: |Return value 3|exit code|Calling custom action|CommandLine: ",
+            r"^=== (Verbose logging|Logging st)|Product: |Windows Installer (installed|reconfigured|removed|requires)|MainEngineThread is returning|Installation success or error status|Note: 1: |Return value 3|exit code|Calling custom action|CommandLine: ",
         )
         .unwrap()
     })
@@ -277,6 +267,22 @@ mod tests {
         let (t, _) = line_timestamp("16.12.2026 14:09:16 etwas").unwrap();
         assert_eq!(t.to_string(), "2026-12-16 14:09:16");
         assert!(line_timestamp("no time here").is_none());
+    }
+
+    /// A line made of "{<TAB>" pairs must not be read once per pair: on the
+    /// small stack of a parser thread that ended the whole program.
+    #[test]
+    fn a_line_of_braces_and_tabs_is_read_once() {
+        let line = "{\t".repeat(200_000);
+        let r = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || line_timestamp(&line))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(r.is_none());
+        // one prefix in braces is still skipped
+        assert!(line_timestamp("{x}\t2026-12-09 08:44:19 a").is_some());
     }
 
     #[test]

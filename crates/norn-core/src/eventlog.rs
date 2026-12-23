@@ -32,7 +32,11 @@ pub struct Record {
     pub provider: String,
     pub channel: String,
     pub event_id: u64,
+    /// Text of the record, secrets replaced.
     pub message: String,
+    /// The text as it stands in the package, only where it differs (Mask off).
+    #[serde(skip)]
+    pub original: Option<String>,
     /// System fields for "copy details": computer, user SID, task, keywords.
     #[serde(default)]
     pub computer: String,
@@ -44,9 +48,20 @@ pub struct Record {
     pub keywords: String,
 }
 
+impl Record {
+    /// Text to show: without secrets with Mask on, as in the package with Mask off.
+    pub fn text(&self, masked: bool) -> &str {
+        match &self.original {
+            Some(o) if !masked => o,
+            _ => &self.message,
+        }
+    }
+}
+
 /// One record in the layout of Event Viewer's "Copy details as text".
 /// The description is the full message (insertion strings one per line).
-pub fn details_text(r: &Record) -> String {
+/// `masked`: without secrets. Names are left to the caller, "reveal" shows them.
+pub fn details_text(r: &Record, masked: bool) -> String {
     let na = |s: &str| {
         if s.trim().is_empty() {
             "N/A".to_string()
@@ -67,15 +82,16 @@ pub fn details_text(r: &Record) -> String {
         na(&r.keywords),
         na(&r.user),
         na(&r.computer),
-        r.message.replace("; ", "\n"),
+        r.text(masked).replace("; ", "\n"),
     )
 }
 
 /// Column header of `tsv_line`.
 pub const TSV_HEADER: &str = "Time (UTC)\tLevel\tEvent ID\tProvider\tChannel\tComputer\tMessage";
 
-/// One record as a tab-separated line (tabs and line breaks become blanks).
-pub fn tsv_line(r: &Record) -> String {
+/// One record as a tab-separated line (tabs and line breaks become blanks);
+/// `masked` as in [`details_text`].
+pub fn tsv_line(r: &Record, masked: bool) -> String {
     let c = |s: &str| s.replace(['\t', '\r', '\n'], " ");
     format!(
         "{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -87,7 +103,7 @@ pub fn tsv_line(r: &Record) -> String {
         c(&r.provider),
         c(&r.channel),
         c(&r.computer),
-        c(&r.message)
+        c(r.text(masked))
     )
 }
 
@@ -187,10 +203,10 @@ pub fn read_file(bytes: &[u8], file_id: usize, file: &str, out: &mut EventLogs) 
         } else {
             &rec.data["Event"]["EventData"]
         };
-        let mut parts = Vec::new();
-        crate::parse::evtx::flatten(data, "", &mut parts);
-        let message =
-            cut(crate::codes::resolve_param_refs(&parts.join("; "), &provider).into_owned());
+        // secrets go before the text is cut
+        let mut hits = crate::secrets::Hits::new();
+        let (message, original) = crate::parse::evtx::data_text(data, &provider, &mut hits);
+        let (message, original) = (cut(message), original.map(cut));
         out.records.push(Record {
             file_id,
             file: file.to_string(),
@@ -201,6 +217,7 @@ pub fn read_file(bytes: &[u8], file_id: usize, file: &str, out: &mut EventLogs) 
             channel,
             event_id,
             message,
+            original,
             computer,
             user,
             task,
@@ -245,6 +262,10 @@ pub struct Query {
     /// time | level | provider | event_id | channel | file
     pub sort: String,
     pub desc: bool,
+    /// Mask is off: search the text as it stands in the package. Set by the
+    /// program, not by the request.
+    #[serde(skip)]
+    pub unmasked: bool,
 }
 
 /// Parsed event ID filter.
@@ -347,7 +368,7 @@ pub fn query(records: &[Record], q: &Query) -> Result<Vec<usize>, String> {
         .filter(|(_, r)| to.is_none_or(|e| r.time.is_some_and(|t| t <= e)))
         .filter(|(_, r)| {
             text.is_empty()
-                || r.message.to_lowercase().contains(&text)
+                || r.text(!q.unmasked).to_lowercase().contains(&text)
                 || r.provider.to_lowercase().contains(&text)
                 || r.channel.to_lowercase().contains(&text)
                 || r.file.to_lowercase().contains(&text)
@@ -544,14 +565,40 @@ mod tests {
         );
         r.computer = "PC-EXAMPLE-1".into();
         r.keywords = "0x8080000000000000".into();
-        let d = details_text(&r);
+        let d = details_text(&r, true);
         assert!(d.starts_with("Log Name:      System\nSource:        Service Control Manager\nDate:          2026-12-01 10:03:00.000 UTC\nEvent ID:      7000\nTask Category: None\nLevel:         Error\n"), "{d}");
         assert!(d.contains("User:          N/A\nComputer:      PC-EXAMPLE-1\nDescription:\nparam1=ExampleSvc\nparam2=1069 (x)\n"), "{d}");
-        let t = tsv_line(&r);
+        let t = tsv_line(&r, true);
         assert_eq!(t.split('\t').count(), TSV_HEADER.split('\t').count());
         assert!(
             t.starts_with("2026-12-01 10:03:00.000\tError\t7000\t"),
             "{t}"
         );
+    }
+
+    /// Copy (also with "reveal"), list and search see the text without secrets;
+    /// Mask off brings the text of the record back.
+    #[test]
+    fn secrets_only_with_mask_off() {
+        let v = "Zk7vQ2pLm";
+        let mut r = rec(2, "Contoso Service", 7, 0, "logon with <redacted:password>");
+        r.original = Some(format!("logon with {v}"));
+        for text in [details_text(&r, true), tsv_line(&r, true)] {
+            assert!(text.contains("<redacted:password>") && !text.contains(v));
+        }
+        for text in [details_text(&r, false), tsv_line(&r, false)] {
+            assert!(text.contains(v));
+        }
+        assert!(!serde_json::to_string(&r).unwrap().contains(v));
+        let records = [r];
+        let found = |unmasked: bool| {
+            let q = Query {
+                text: v.to_lowercase(),
+                unmasked,
+                ..Default::default()
+            };
+            query(&records, &q).unwrap().len()
+        };
+        assert_eq!((found(false), found(true)), (0, 1));
     }
 }

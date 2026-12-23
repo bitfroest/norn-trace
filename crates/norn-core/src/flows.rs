@@ -2,7 +2,8 @@
 //! and per PowerShell script / remediation. Attribution of lines without an id uses the
 //! last id seen on the same thread of the same file.
 
-use crate::model::{Event, Flow, FlowStep};
+use crate::model::{Event, Flow, FlowStep, Stage};
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -41,6 +42,7 @@ struct Re {
     ps_exit: Regex,
     agent_start: Regex,
     psadt_exit: Regex,
+    policy: Regex,
 }
 
 fn re() -> &'static Re {
@@ -77,6 +79,7 @@ fn re() -> &'static Re {
             hs_rem_exit: r(r"\[HS\] remediation script exit code is (-?\d+)"),
             hs_post: r(r"post detection script result for GUID is (True|False)"),
             ps_exit: r(r"Powershell execution is done, exitCode = (-?\d+)"),
+            policy: r(r#""Id":"GUID","Name":"[^"]*","Version":(\d+),"Intent":(\d+)"#),
             agent_start: r(r"Agent Started in OnStart|Agent StartWork"),
             psadt_exit: r(r"(?i)\b(?:installation|uninstallation|repair|install|uninstall)\s+(?:failed|completed)(?:\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?\d+)\]"),
         }
@@ -128,6 +131,24 @@ pub fn build(events: &[Event]) -> FlowResult {
             names
                 .entry(c[1].to_lowercase())
                 .or_insert_with(|| c[2].to_string());
+        }
+    }
+
+    // last assignment per app: revision, intent, time
+    let mut assigned: HashMap<String, Stage> = HashMap::new();
+    for e in events
+        .iter()
+        .filter(|e| is_app_source(&e.source) && e.message.starts_with("Get policies = ["))
+    {
+        for c in r.policy.captures_iter(&e.message) {
+            assigned.insert(
+                c[1].to_lowercase(),
+                Stage {
+                    name: "Assignment".into(),
+                    state: format!("{} (revision {})", intent_text(&c[3]), &c[2]),
+                    time: local_time(e),
+                },
+            );
         }
     }
 
@@ -323,6 +344,9 @@ pub fn build(events: &[Event]) -> FlowResult {
         f.name = names.get(&f.id).cloned();
         dedupe_steps(f);
         f.outcome = outcome(f);
+        if is_app(f) {
+            history(f, assigned.get(&f.id));
+        }
     }
     out.retain(|f| !f.steps.is_empty());
     out.sort_by_key(|f| (outcome_rank(&f.outcome), std::cmp::Reverse(f.steps.len())));
@@ -345,8 +369,183 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         kind: kind.to_string(),
         outcome: String::new(),
         last_exit_code: None,
+        history: Vec::new(),
+        earlier: String::new(),
         steps: Vec::new(),
     }
+}
+
+fn is_app(f: &Flow) -> bool {
+    matches!(f.kind.as_str(), "win32" | "winget")
+}
+
+/// `Intent` of an IME policy; other values stay as they are.
+fn intent_text(v: &str) -> String {
+    match v {
+        "1" => "Available".into(),
+        "3" => "Required".into(),
+        "4" => "Uninstall".into(),
+        _ => format!("intent {v}"),
+    }
+}
+
+fn local_time(e: &Event) -> Option<String> {
+    e.local.map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+fn exit_ok(code: &str) -> bool {
+    matches!(code, "0" | "3010" | "1641")
+}
+
+/// Step in words, for notes.
+pub fn step_text(s: &FlowStep) -> String {
+    match s.kind.as_str() {
+        "detection" => format!("detection: {}", s.status),
+        "psadt-exit" | "exit-code" => format!("exit code {}", s.status),
+        "exit-mapping" => format!("exit code means {}", s.status),
+        k => format!("{k} {}", s.status),
+    }
+}
+
+/// The last step that shows the app in the wanted state.
+pub fn last_success(f: &Flow) -> Option<&FlowStep> {
+    if !is_app(f) {
+        return None;
+    }
+    let uninstall = matches!(
+        f.outcome.as_str(),
+        "Uninstalled" | "Still detected after uninstall"
+    );
+    f.steps.iter().rev().find(|s| {
+        s.utc.is_some()
+            && match s.kind.as_str() {
+                "detection" => (s.status == "Detected") != uninstall && s.status != "NotComputed",
+                "psadt-exit" => exit_ok(&s.status),
+                "exit-mapping" => {
+                    matches!(s.status.as_str(), "Success" | "SoftReboot" | "HardReboot")
+                }
+                _ => false,
+            }
+    })
+}
+
+/// The last step that shows the app in the wanted state, if it is later than
+/// `t` (any time for a hit without one) and nothing failed after it.
+pub fn success_after(f: &Flow, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
+    if !is_app(f) || !matches!(f.outcome.as_str(), "Installed" | "Detected" | "Uninstalled") {
+        return None;
+    }
+    let st = last_success(f)?;
+    match t {
+        Some(t) if st.utc? <= t => None,
+        _ => Some(st),
+    }
+}
+
+/// The stages of the last attempt, and the failures before a later success.
+fn history(f: &mut Flow, assigned: Option<&Stage>) {
+    let steps = &f.steps;
+    let mut out: Vec<Stage> = assigned.cloned().into_iter().collect();
+    let mut put = |name: &str, state: String, s: &FlowStep| {
+        out.push(Stage {
+            name: name.into(),
+            state,
+            time: s.time.clone(),
+        })
+    };
+    // where the last attempt begins: its first download or execution step
+    // behind the last detection that came before it
+    let run = steps
+        .iter()
+        .rposition(|s| matches!(s.kind.as_str(), "execute-start" | "installer-start"))
+        .or_else(|| steps.iter().rposition(|s| s.kind == "psadt-exit"));
+    let loaded = steps
+        .iter()
+        .rposition(|s| s.kind == "download-start")
+        .filter(|d| run.is_none_or(|r| *d < r) || run.is_some_and(|r| *d > r));
+    let run = run.filter(|r| loaded.is_none_or(|d| d < *r));
+    let begin = loaded.or(run).unwrap_or(steps.len());
+    if let Some(d) = steps[..begin].iter().rev().find(|s| s.kind == "detection") {
+        put("Detection", d.status.clone(), d);
+    }
+    let until = run.unwrap_or(steps.len());
+    if let Some(from) = loaded {
+        let dl = steps[from..until].iter().rev().find(|s| {
+            matches!(s.kind.as_str(), "download" | "download-ok")
+                || s.kind == "hash" && s.status != "ok"
+                || s.kind == "state" && s.status.starts_with("Error")
+        });
+        match dl {
+            Some(d) if d.kind == "download" => put("Download", d.status.clone(), d),
+            Some(d) if d.kind == "download-ok" => put("Download", "Done".into(), d),
+            Some(d) => put("Download", "Failed".into(), d),
+            None => put("Download", "Started".into(), &steps[from]),
+        }
+    }
+    if let Some(r) = run {
+        let start = steps[..=r]
+            .iter()
+            .rev()
+            .find(|s| s.kind == "execute-start")
+            .unwrap_or(&steps[r]);
+        let action = match start.kind.as_str() {
+            "execute-start" => start.status.clone(),
+            "psadt-exit" => "Package log".into(),
+            _ => "Started".into(),
+        };
+        put("Installation", action, start);
+        let rest = &steps[r..];
+        if let Some(x) = rest
+            .iter()
+            .rev()
+            .find(|s| s.kind == "exit-code")
+            .or_else(|| rest.iter().rev().find(|s| s.kind == "psadt-exit"))
+        {
+            put("Exit code", x.status.clone(), x);
+            if let Some(d) = rest
+                .iter()
+                .skip_while(|s| s.event != x.event)
+                .find(|s| s.kind == "detection")
+            {
+                put("Detection afterwards", d.status.clone(), d);
+            }
+        }
+    }
+    if let Some(l) = steps.last() {
+        put("Final state", f.outcome.clone(), l);
+    }
+    // failures that a later success cleared
+    let mut failed: Vec<String> = Vec::new();
+    if !failed_outcome(&f.outcome) {
+        for s in steps {
+            let what = match s.kind.as_str() {
+                "exit-code" | "psadt-exit" if !exit_ok(&s.status) => format!("exit {}", s.status),
+                "hash" if s.status != "ok" => "download failed".into(),
+                "state" if s.status == "ErrorDownloadingContent" => "download failed".into(),
+                _ => continue,
+            };
+            let line = format!("{what} at {}", s.time.as_deref().unwrap_or("?"));
+            if !failed.contains(&line) {
+                failed.push(line);
+            }
+        }
+    }
+    let n = failed.len();
+    if n > 3 {
+        failed.drain(..n - 3);
+        failed.insert(0, format!("{} more", n - 3));
+    }
+    f.earlier = failed.join(", ");
+    f.history = out;
+}
+
+pub fn failed_outcome(o: &str) -> bool {
+    o.starts_with("Failed")
+        || o.starts_with("Download failed")
+        || o.starts_with("Not detected after")
+        || o.starts_with("Still detected after")
+        || o == "Not remediated"
+        || o.starts_with("Exit ")
 }
 
 fn step(
@@ -401,24 +600,20 @@ fn dedupe_steps(f: &mut Flow) {
 /// Outcome of the last attempt, as shown in the report.
 pub fn outcome(f: &Flow) -> String {
     match f.kind.as_str() {
-        "remediation" => {
-            let last = |k: &str| f.steps.iter().rev().find(|s| s.kind == k);
-            if let Some(p) = last("post-detect") {
-                if p.status == "compliant" {
-                    "Remediated".into()
-                } else {
-                    "Not remediated".into()
-                }
-            } else if let Some(p) = last("pre-detect") {
-                if p.status == "compliant" {
-                    "Compliant".into()
-                } else {
-                    "Not compliant".into()
-                }
-            } else {
-                "Ran".into()
-            }
-        }
+        // steps in time order: the last result stands, an earlier run does not
+        // override it
+        "remediation" => f
+            .steps
+            .iter()
+            .fold("Ran", |out, s| match (s.kind.as_str(), s.status.as_str()) {
+                ("pre-detect", "compliant") => "Compliant",
+                ("pre-detect", _) => "Not compliant",
+                ("post-detect", "compliant") => "Remediated",
+                ("post-detect", _) => "Not remediated",
+                ("remediate-exit", c) if c != "0" => "Not remediated",
+                _ => out,
+            })
+            .into(),
         "script" => match f.steps.iter().rev().find(|s| s.kind == "exit") {
             Some(s) if s.status == "0" => "Success".into(),
             Some(s) => format!("Exit {}", s.status),
@@ -427,9 +622,14 @@ pub fn outcome(f: &Flow) -> String {
         _ => {
             let mut out = String::from("Checked only");
             let mut after_success = false;
+            let mut uninstall = false;
+            let done = |u: bool| if u { "Uninstalled" } else { "Installed" }.to_string();
             for s in &f.steps {
                 match s.kind.as_str() {
                     "execute-start" | "download-start" => {
+                        if s.kind == "execute-start" {
+                            uninstall = s.status.eq_ignore_ascii_case("uninstall");
+                        }
                         out = "Started".into();
                         after_success = false;
                     }
@@ -439,16 +639,17 @@ pub fn outcome(f: &Flow) -> String {
                             || s.status == "SoftReboot"
                             || s.status == "HardReboot"
                         {
-                            out = "Installed".into();
+                            out = done(uninstall);
                             after_success = true;
                         } else {
                             out = format!("Failed ({})", s.status);
+                            after_success = false;
                         }
                     }
                     // PSADT result; an IME exit-code mapping later in time overrides it.
                     "psadt-exit" => {
-                        if matches!(s.status.as_str(), "0" | "3010" | "1641") {
-                            out = "Installed".into();
+                        if exit_ok(&s.status) {
+                            out = done(uninstall);
                             after_success = true;
                         } else {
                             out = format!("Failed (PSADT {})", s.status);
@@ -464,19 +665,31 @@ pub fn outcome(f: &Flow) -> String {
                         out = "Download failed".into()
                     }
                     "detection" => {
-                        if after_success && s.status == "NotDetected" {
+                        let found = s.status == "Detected";
+                        let missing = s.status == "NotDetected";
+                        if after_success && !uninstall && missing {
                             out = "Not detected after install".into();
-                        } else if out == "Checked only"
-                            || out == "Detected"
-                            || out == "Not detected"
-                        {
+                        } else if after_success && uninstall && found {
+                            out = "Still detected after uninstall".into();
+                        } else if after_success && (found || missing) {
+                            out = done(uninstall);
+                        } else if found && !matches!(out.as_str(), "Installed" | "Started") {
+                            // whatever failed before: the app is there now
+                            // (a running attempt is not judged by it)
+                            out = "Detected".into();
+                        } else if missing && out == "Installed" {
+                            out = "No longer detected".into();
+                        } else if missing && out == "Still detected after uninstall" {
+                            out = "Uninstalled".into();
+                        } else if matches!(
+                            out.as_str(),
+                            "Checked only" | "Detected" | "Not detected"
+                        ) {
                             out = match s.status.as_str() {
                                 "Detected" => "Detected".into(),
                                 "NotDetected" => "Not detected".into(),
                                 other => other.to_string(),
                             };
-                        } else if after_success && s.status == "Detected" {
-                            out = "Installed".into();
                         }
                         after_success = false;
                     }
@@ -489,14 +702,14 @@ pub fn outcome(f: &Flow) -> String {
 }
 
 fn outcome_rank(o: &str) -> u8 {
-    if o.starts_with("Failed")
-        || o.starts_with("Download failed")
-        || o.starts_with("Not detected after")
-        || o == "Not remediated"
-        || o.starts_with("Exit ")
-    {
+    if failed_outcome(o) {
         0
-    } else if o == "Installed" || o == "Started" || o == "Remediated" {
+    } else if o == "Installed"
+        || o == "Uninstalled"
+        || o == "No longer detected"
+        || o == "Started"
+        || o == "Remediated"
+    {
         1
     } else {
         2
@@ -528,6 +741,8 @@ mod tests {
             kind: "win32".into(),
             outcome: String::new(),
             last_exit_code: None,
+            history: Vec::new(),
+            earlier: String::new(),
             steps: vec![st("1603")],
         };
         assert_eq!(outcome(&f), "Failed (PSADT 1603)");

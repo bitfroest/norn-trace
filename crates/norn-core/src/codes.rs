@@ -227,17 +227,40 @@ impl CodeDb {
         }
     }
 
-    /// Compact explanation for reports (first entry per source, max 3).
+    /// Compact explanation for reports (max 3): the general meaning first.
     pub fn explain(&self, code: u32) -> Vec<CodeInfo> {
+        self.explain_in(code, None)
+    }
+
+    /// Like [`CodeDb::explain`] for a code found in `context` (a category of
+    /// the table, e.g. `windows-update`). The general meaning always comes
+    /// first; the text of a component ("this error occurs during driver
+    /// installation …") only where the code comes from that component.
+    pub fn explain_in(&self, code: u32, context: Option<&str>) -> Vec<CodeInfo> {
         let mut l = self.lookup(code);
-        // Windows-relevant entries first (Intune tables also list iOS/Android).
+        let from_win32 = code & 0xFFFF_0000 == 0x8007_0000;
+        let general = |e: &CodeEntry| matches!(e.category.as_str(), "win32" | "wininet");
+        let component = |e: &CodeEntry| {
+            matches!(
+                e.category.as_str(),
+                "windows-update" | "mdm-enrollment" | "winget"
+            )
+        };
+        // HRESULT_FROM_WIN32: the component text must not stand alone when the
+        // system message is known
+        if from_win32 && l.entries.iter().any(general) {
+            l.entries
+                .retain(|e| !component(e) || Some(e.category.as_str()) == context);
+        }
         l.entries.sort_by_key(|e| {
             if e.category.contains("iOS") || e.category.contains("Android") {
-                2
-            } else if e.code == code {
+                4
+            } else if from_win32 && general(e) {
                 0
-            } else {
+            } else if e.code == code {
                 1
+            } else {
+                2
             }
         });
         let mut out = Vec::new();
@@ -248,8 +271,13 @@ impl CodeDb {
                 e.text.clone()
             };
             out.push(CodeInfo {
-                hex: format!("0x{:08X}", e.code),
-                dec: e.dec,
+                // the code as it stands in the log, not the entry it maps to
+                hex: format!("0x{code:08X}"),
+                dec: if e.code == code {
+                    e.dec
+                } else {
+                    code as i32 as i64
+                },
                 name: e.name.clone(),
                 text,
                 source_url: self.source_url(&e.source),
@@ -381,6 +409,44 @@ mod tests {
             .entries
             .iter()
             .any(|e| e.name == "MENROLL_E_DEVICENOTSUPPORTED"));
+    }
+
+    /// A Win32 code wrapped in an HRESULT means what the system says; texts of
+    /// one component only stand behind it, and only in that component.
+    #[test]
+    fn general_text_before_component_text() {
+        let d = db();
+        let first = |c: u32| d.explain(c)[0].clone();
+        let e = first(0x8007_0032);
+        assert_eq!(
+            (e.hex.as_str(), e.name.as_str(), e.text.as_str()),
+            (
+                "0x80070032",
+                "ERROR_NOT_SUPPORTED",
+                "The request is not supported."
+            )
+        );
+        assert_eq!(first(0x8007_0490).text, "Element not found.");
+        assert!(d
+            .explain(0x8007_0490)
+            .iter()
+            .all(|e| !e.text.contains("driver")));
+        let wu = d.explain_in(0x8007_0490, Some("windows-update"));
+        assert_eq!(wu[0].text, "Element not found.");
+        assert!(wu[1].text.contains("driver installation"));
+        for (code, text) in [
+            (0x8007_0003, "cannot find the path"),
+            (0x8007_000E, "Not enough"),
+            (0x8007_0020, "cannot access the file"),
+            (0x8007_0422, "service cannot be started"),
+            (0x8007_05B4, "timeout period expired"),
+        ] {
+            assert!(first(code).text.contains(text), "{:?}", first(code));
+        }
+        // the hex value is the one of the log
+        assert_eq!(first(0x8007_0002).hex, "0x80070002");
+        // a component's own codes keep their text everywhere
+        assert_eq!(first(0x8024_0007).name, "WU_E_INVALIDINDEX");
     }
 
     #[test]

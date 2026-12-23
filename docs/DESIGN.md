@@ -44,29 +44,91 @@ needs a reason in its pull request.
    code, tests, commits or issues.
 8. **Private by default.** Reports and exports are masked unless the user
    turns masking off; the search masks its context the same way.
+   - Secrets (`secrets.rs`) are replaced when a text is read, over the whole
+     file or record and before anything is cut, split or normalised:
+     `Event::message` holds the clean text, and everything derived from an
+     event starts there. `Event::original` keeps the text of the package only
+     where it differs, for Mask off (`Event::text`). A new output that shows
+     `message` cannot show a secret.
+   - Names (`mask.rs`) are replaced when a text is shown. `Masker::mask` runs
+     the secret scan once more, so a text that came another way is covered.
+   - `mask_text` keeps the number of lines; line numbers mean the original
+     file.
+   - A value that is text only after decoding is scanned then: ETW values
+     stay whole (up to 64 KB each) until the event is rendered and are cut to
+     600 characters after the scan; registry strings written as bytes
+     (`hex(2)`, `hex(7)`) are scanned in `parse/reg.rs`.
+   - With Mask on, a hit of the search that exists only in the raw bytes of
+     an evtx or ETL file is listed with the search term alone: the bytes next
+     to it have no name to tell a secret by. In other binary files the text
+     around a hit is scanned 4096 characters to each side before 90 are shown;
+     when a run without a blank reaches from the edge of that part into the
+     shown one, it may be the rest of a secret, and the term stands alone. It
+     does so too on a line of nothing but 32 or more characters of base64: that
+     may be a line of a private key.
+   - A quote that is not closed on its line takes the value to the end of the
+     line, or to the closing quote when it stands at most 8 lines and 4 KB
+     further down and no new entry begins before it. A quote that closes
+     something (`'password:' is missing`) opens no value.
+   - A quote behind the name of a secret (`token="`) opens the value of that
+     name. A value before it whose own quote is missing ends at that name, so
+     that the second value is found too; the same for a name at the end of the
+     line whose value stands below. When a blank or a mark follows the quote,
+     it may as well close a value that ends like a name: the value goes on to
+     the next quote then. Where both readings are possible, more is masked.
+   - A private key without its end takes the lines behind it that hold only
+     base64; of a line with text behind it (it was cut, a note follows) the
+     base64 goes when it is a run of 32 or more with a digit or a sign in it.
+     In a record such a key, or a quote that stays open, ends with its field.
+     An element (`<Password>`) whose end stands in a later field takes the
+     values of the fields between, not their names.
+   - A value counts as masked already only when it holds nothing but
+     placeholders: a token at the start of a longer value is replaced first,
+     and the value still goes as a whole. A second pass leaves a masked text
+     as it is.
+   - The text of a file is scanned once: when nothing was found while the
+     package was read, search and Explorer take the same bytes in memory as
+     they are. A text is copied only when something in it is replaced.
+   - With Mask off, the text of the package comes back only where a line or a
+     record of it is shown (`Event::text`). What is derived from the texts
+     (flows, app state, remediation output, repeated errors, registry facts)
+     has no secrets either way.
+   - Known names are looked up word by word, not with one pattern of all of
+     them: the number of names in a package has no limit.
 
 ## Remediations (IME HealthScripts)
 
 What the client keeps, and what `remediations.rs` reads:
 
-- `HealthScripts.log` (CMTrace). A run starts with `[HS] Processing policy
-  with id = <policy>` (optionally `for user <id>`; the all-zero user is the
-  system context). Then `[HS] exit code of the script is N` (detection),
-  `[HS] the pre-remdiation detection script compliance result for <policy>
-  is True|False` (typo as written by the IME), `[HS] remediation script exit
-  code is N`, another `exit code of the script is N` (detection afterwards)
-  and `[HS] the post detection script result for <policy> is True|False`.
-  `std output = …` / `err output = …` lines follow the exit code of their
-  script and are attributed to that phase. Versions come from
-  `IMECache\HealthScripts\<policy>_<ver>` paths or `PolicyVersion` fields,
-  the context from `for user`, `RunAsAccount`/`ExecutionContext` or
-  "run as system/user", the schedule from a `RunSchedule` JSON fragment,
-  names from `PolicyName`/`DisplayName` next to the policy id in a JSON
-  fragment. Error/timeout lines make the run an error. The wording differs
-  between IME versions; patterns are lenient and each variant has a parser
-  test. Note: the "pre-remediation compliance result" line has been reported
-  to disagree with the detection exit code in some IME versions
-  (community report), so both values are shown.
+- `HealthScripts.log` (CMTrace). A run starts with `[HS] ProcessScript
+  PolicyId: <policy>`. Every script start inside it writes `[HS] Processing
+  policy with id = <policy>`: up to three per run (detection, remediation,
+  detection afterwards). Only logs without `ProcessScript` lines use that line
+  as the start of a run. `err output = …` / `std output = …` come before the exit
+  code of their script; older variants after it. Results: `[HS] exit code of the
+  script is N`, `[HS] the pre-remdiation detection script compliance result for
+  <policy> is True|False` (typo as written by the IME), `[HS] remediation script
+  exit code is N`, `[HS] the post detection script result for <policy> is
+  True|False`; the detection afterwards has its exit code only in `[HS] Returned
+  exitcode from child process is N`. After a remediation script with another exit
+  code than 0 the IME runs no detection.
+- A run ends with its result or when the runner goes on (`inspect … schedule`,
+  `Runner`, `starting to send report`). Later lines of the thread belong to no
+  run. The `new result = {…}` lines of all policies follow after the last run;
+  each belongs to the `PolicyId` it carries and only fills gaps.
+- The state is that of the last run with a result; a run without one (log ends,
+  restart) does not replace it. The normal call of `agentexecutor.exe` names a
+  file `<guid>_PreDetectScript.timeout`: a timeout needs an explicit event.
+  Error output alone is no error state. A `ParserError` in the error output of
+  the script itself with an exit code other than 0 is a script error: the script
+  never ran. `failed to get exitcode` makes the IME go on with exit 0; the real
+  exit code comes from `AgentExecutor.log`, connected by the GUID of the output
+  files. The same way the whole output of a script is shown (up to 2048
+  characters): `std output` in `HealthScripts.log` is only its last line.
+- `RunAsAccount`: 1 system, 2 user. `RemediationStatus` (observed): 1 fixed,
+  2 detection afterwards still not compliant, 3 remediation script failed, 4 no
+  remediation run. With 2, `RemediationExitCode` is not the exit code of the
+  script.
 - Registry `HKLM\SOFTWARE\Microsoft\IntuneManagementExtension\SideCarPolicies\Scripts\Reports\<user>\<policy>\Result`,
   value `Result`: JSON of the last reported result (`PreRemediationDetectScriptOutput`,
   `PreRemediationDetectScriptError`, `RemediationScriptErrorDetails`,
@@ -103,14 +165,26 @@ data, no per-file code). Locations: Patch My PC, "Log Reference Guide"
   `MM/dd/yyyy HH:mm:ss~[<app>*  <version>]~[Found:True|False]~[Purpose:Detection|Requirement]~[Context:<account>)]~[Hive:<path>]`.
   The plain-text reader takes the US timestamp; `pmpc.rs` reads the bracketed
   fields. `Detection` = the target version is installed, `Requirement` = an
-  older version is installed (the update applies). State per app/version from
-  the last result of each purpose; "not found after install" needs an install
-  (ScriptRunner run or install log matched by name or version digits) between
-  the first check and the last detection, while the requirement still holds.
+  older version is installed (the update applies). A
+  product code between name and version (`<app>* {guid} <version>`) is a field
+  of its own. State per app/version from the last result of each purpose and the
+  last installation. The version checked last is the current one (of versions
+  checked side by side the higher one); all others are history. An app is
+  "no longer found" from the first check that misses it, and no longer checked
+  when its last check is 7 days older than the newest one in the package.
 - `PatchMyPC-ScriptRunner.log` (CMTrace): runs from `Starting ScriptRunner`,
-  `Running update file: …`, `Installation finished. Exit code: N` /
-  `End of installation. Exit code is: N`, `End of Script Runner. Exit code is: N`.
+  `MainFile is: …`, `Vendor Name: …, Version: …, Product Name: …`, `Working
+  directory: …\IMECache\<app id>_<n>`; 2.1.33 `Running update file: …` / `Update
+  file has run, exit code is: N`, 2.1.67 and later `Starting to install using
+  [MainFile: …]` / `Installation finished. Exit code: N`; `End of installation.
+  Exit code is: N`, `End of Script Runner. Exit code is: N`.
+- Installation → app: same version and best fitting name (product and app names
+  differ: "Fabrikam" / "Fabrikam Graphics"); without a version the file name;
+  without a fitting name the only update that applied in the 24 h before.
+- Times are local without zone. The branding log writes a constant `+000`
+  behind the local time (compared with the file time in a real package).
 - Install logs: MSI verbose (`Product: … --`, `success or error status: N`).
+- Day/month order of the MSI header: `parse/msidate.rs`.
 - Other `timestamp | text` logs in these folders (e.g. custom remediation
   logs) are read by the generic plain-text reader (ISO/US/German timestamps).
 - Masking: `Context:<host>$` and `Device name:` → host, `Context:<domain>\<user>` → user.

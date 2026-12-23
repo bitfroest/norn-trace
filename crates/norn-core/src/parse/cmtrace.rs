@@ -18,6 +18,7 @@ pub fn parse(text: &str, source: &str, file: &str, psadt_hint: bool) -> Vec<Even
     let mut pos = 0usize;
     let mut line_no = 1usize;
     let mut counted_to = 0usize;
+    let pmpc = crate::pmpc::is_pmpc_path(file);
     while let Some(rel) = text[pos..].find(START) {
         let start = pos + rel;
         line_no += text[counted_to..start]
@@ -51,7 +52,9 @@ pub fn parse(text: &str, source: &str, file: &str, psadt_hint: bool) -> Vec<Even
         if let Some((t, off)) = parse_time(time, psadt) {
             if let Some(d) = parse_date(date) {
                 ev.local = Some(NaiveDateTime::new(d, t));
-                ev.offset_min = off;
+                // the branding script of Patch My PC writes a constant "+000"
+                // behind the local time: no statement about the zone
+                ev.offset_min = off.filter(|o| *o != 0 || !pmpc);
             }
         }
         out.push(ev);

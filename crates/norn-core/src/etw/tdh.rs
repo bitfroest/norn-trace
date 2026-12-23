@@ -616,8 +616,9 @@ pub fn render_message(tpl: &str, tops: &[Option<String>]) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    let s = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    clip(s)
+    // blanks are tidied where the event is shown: a line break may tell where
+    // a value ends
+    clip(out)
 }
 
 fn str_at(b: &[u8], off: u32) -> String {

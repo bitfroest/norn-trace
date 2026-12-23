@@ -12,7 +12,11 @@
 //! other parts of "Tool_1.0_XYZ_<host>.log") are masked in file and folder names
 //! only, not in free text: they are usually packaging or product words that
 //! would otherwise make every message unreadable.
+//!
+//! Secrets (passwords, tokens, keys: [`crate::secrets`]) go first. They get no
+//! number and are not remembered: nothing can turn `<redacted:KIND>` back.
 
+use crate::secrets::mask_secrets;
 use regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -39,6 +43,11 @@ struct Patterns {
     device_hash: Regex,
     fqdn_dir: Regex,
     evt_user: Regex,
+    placeholder: Regex,
+    after_secret: Regex,
+    cloud_host: Regex,
+    proxy_value: Regex,
+    proxy_host: Regex,
 }
 
 const NAME: &str = r#"[^\\/"'\s<>:|?*]+"#;
@@ -88,6 +97,17 @@ fn pats() -> &'static Patterns {
         // event data "SubjectUserName=x", "TargetUserName=x", "AccountName=x",
         // "SamAccountName=x" as rendered from EventData (key=value; key=value)
         evt_user: Regex::new(r"(?i)\b([A-Za-z]*UserName|AccountName|SamAccountName)=([^;\r\n]+)").unwrap(),
+        // a placeholder written by an earlier masking run: "<user-3>"
+        placeholder: Regex::new(r"<([a-z]{2,12})-(\d{1,5})>").unwrap(),
+        // "https://name:<redacted:url-password>@host.example"
+        after_secret: Regex::new(r"(<redacted:url-(?:password|token)>@)([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,})").unwrap(),
+        // cloud resources carry a name the customer chose: "contoso.sharepoint.com"
+        cloud_host: Regex::new(r"(?i)\b[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)*\.(?:(?:blob|file|queue|table|dfs|web)\.core\.windows\.net|vault\.azure\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|azure-api\.net|cloudapp\.azure\.com|sharepoint\.com)\b").unwrap(),
+        // the value of a proxy setting: "Proxy Server(s) : proxy.contoso.example:8080",
+        // "ProxyServer=http=web-gw:3128", "autoconfiguration url=https://…"
+        proxy_value: Regex::new(r#"(?i)(?:auto ?config(?:uration)?[ _]?url|proxy(?:[ _\-]?(?:server|override|bypass|address|url|list))?(?:\(s\))?)["']?\s*[:=]\s*["']?([^\s"'<>]+)"#).unwrap(),
+        // a host in it: with a domain, or with a port
+        proxy_host: Regex::new(r"(?i)^([a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)*\.[a-z][a-z0-9\-]+|[a-z][a-z0-9\-]*)(:\d{2,5})?[.\])]*$").unwrap(),
         fqdn_dir: Regex::new(r#"(?i)(^|[/\\])([a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+\.([a-z]{2,10}))([/\\])"#).unwrap(),
     })
 }
@@ -190,6 +210,16 @@ const PUBLIC_DOMAINS: &[&str] = &[
     "example.com",
 ];
 
+/// A host of Microsoft's own services, the same for every customer.
+fn vendor_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "localhost"
+        || PUBLIC_DOMAINS
+            .iter()
+            .chain(&["windowsupdate.com", "office.com", "windows.com"])
+            .any(|d| h == *d || h.strip_suffix(d).is_some_and(|x| x.ends_with('.')))
+}
+
 /// "ZZHOST-555-20261217" -> "ZZHOST-555": a host-like token without a trailing timestamp,
 /// only when it contains a digit and is long enough.
 fn host_token(tok: &str) -> Option<&str> {
@@ -253,12 +283,13 @@ pub struct Masker {
     enabled: bool,
     map: HashMap<(String, String), String>,
     counters: HashMap<String, usize>,
+    /// last number used per kind, by this run or by placeholders that were
+    /// already in the text
+    last: HashMap<String, usize>,
     sensitive_guids: HashSet<String>,
-    literals: Vec<(String, String)>,
-    literal_re: Option<Regex>,
+    literals: Words,
     /// word literals for file and folder names only (kind `name`)
-    path_literals: Vec<(String, String)>,
-    path_literal_re: Option<Regex>,
+    path_literals: Words,
     /// placeholder -> value as first seen (original case), for "reveal"
     orig: HashMap<String, String>,
     salt: u64,
@@ -286,7 +317,22 @@ impl Masker {
     /// separately: path parts get the stricter path patterns. Every user, host,
     /// share, account, company and domain value found anywhere becomes a literal
     /// that is masked as a word everywhere (text, folder and file names).
+    ///
+    /// Secrets are removed before a text is read: the host of
+    /// `scheme://name:secret@host` must not become a name that "reveal" shows.
     pub fn build_with_paths<'a, 'b, I, P>(texts: I, paths: P, literals: &[(String, String)]) -> Self
+    where
+        I: IntoIterator<Item = &'a str>,
+        P: IntoIterator<Item = &'b str>,
+    {
+        let clean = texts.into_iter().map(|t| mask_secrets(t).0);
+        let clean: Vec<String> = clean.collect();
+        Self::build_clean(clean.iter().map(String::as_str), paths, literals)
+    }
+
+    /// Like `build_with_paths` for texts that went through [`crate::secrets`]
+    /// already.
+    pub fn build_clean<'a, 'b, I, P>(texts: I, paths: P, literals: &[(String, String)]) -> Self
     where
         I: IntoIterator<Item = &'a str>,
         P: IntoIterator<Item = &'b str>,
@@ -299,6 +345,15 @@ impl Masker {
             salt: h.finish(),
             ..Default::default()
         };
+        // Text that was masked before (a package of a collector that uses this
+        // masker) holds placeholders of its own: their numbers are taken.
+        let texts: Vec<&str> = texts.into_iter().collect();
+        let paths: Vec<String> = paths.into_iter().map(clean_path).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let given = literals.iter().map(|(_, v)| v.as_str());
+        for t in texts.iter().chain(&paths).copied().chain(given) {
+            m.reserve_placeholders(t);
+        }
         let mut lits: Vec<(String, String)> = Vec::new();
         for (kind, v) in literals {
             let v = v.trim();
@@ -310,7 +365,6 @@ impl Masker {
         for t in texts {
             m.scan_text(t);
         }
-        let paths: Vec<&str> = paths.into_iter().collect();
         for t in &paths {
             m.scan_text(t);
             m.scan_path(t);
@@ -322,6 +376,18 @@ impl Masker {
         }
         m.make_literals(&lits);
         m
+    }
+
+    fn reserve_placeholders(&mut self, t: &str) {
+        if !t.contains('<') {
+            return;
+        }
+        for c in pats().placeholder.captures_iter(t) {
+            if let Ok(n) = c[2].parse::<usize>() {
+                let last = self.last.entry(c[1].to_string()).or_insert(0);
+                *last = n.max(*last);
+            }
+        }
     }
 
     fn scan_text(&mut self, t: &str) {
@@ -356,6 +422,31 @@ impl Masker {
             if let Some((_, dom)) = v.split_once('@') {
                 if !PUBLIC_DOMAINS.contains(&dom.to_ascii_lowercase().as_str()) {
                     self.assign("domain", dom);
+                }
+            }
+        }
+        for c in p.after_secret.captures_iter(t) {
+            if !PUBLIC_DOMAINS.contains(&c[2].to_ascii_lowercase().as_str()) {
+                self.assign("domain", &c[2]);
+            }
+        }
+        for x in p.cloud_host.find_iter(t) {
+            self.assign("domain", x.as_str());
+        }
+        for c in p.proxy_value.captures_iter(t) {
+            // one or more of "http=host:port", "*.host", "https://host/path"
+            for part in c[1].split([';', ',', '=']) {
+                let part = part.split_once("://").map_or(part, |x| x.1);
+                let part = part.split('/').next().unwrap_or(part);
+                let part = part.trim_start_matches(['*', '.', '[', '(']);
+                if let Some(h) = p.proxy_host.captures(part) {
+                    let file = matches!(
+                        h[1].rsplit('.').next().unwrap_or(""),
+                        "dll" | "exe" | "log" | "pac" | "json" | "xml" | "ps1" | "cs" | "cpp"
+                    );
+                    if (h[1].contains('.') || h.get(2).is_some()) && !file && !vendor_host(&h[1]) {
+                        self.assign("domain", &h[1]);
+                    }
                 }
             }
         }
@@ -517,20 +608,18 @@ impl Masker {
             }
             path_out.push((v.to_string(), ph.clone()));
         }
-        self.literal_re = literal_regex(&out);
-        self.literals = out;
-        self.path_literal_re = literal_regex(&path_out);
-        self.path_literals = path_out;
+        self.literals = Words::new(out);
+        self.path_literals = Words::new(path_out);
     }
 
     /// Replace known literals as words (not inside a longer word or a placeholder).
     fn mask_literals(&self, s: &str) -> String {
-        replace_words(self.literal_re.as_ref(), &self.literals, s)
+        self.literals.replace(s)
     }
 
     /// File and folder names: the global literals plus the file-name-only ones.
     fn mask_path_literals(&self, s: &str) -> String {
-        replace_words(self.path_literal_re.as_ref(), &self.path_literals, s)
+        self.path_literals.replace(s)
     }
 
     /// Placeholder -> real value (original case as first seen) of every value
@@ -547,48 +636,139 @@ impl Masker {
     }
 }
 
-fn literal_regex(lits: &[(String, String)]) -> Option<Regex> {
-    if lits.is_empty() {
-        return None;
-    }
-    let mut l: Vec<&String> = lits.iter().map(|x| &x.0).collect();
-    l.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let alt: Vec<String> = l.iter().map(|s| regex::escape(s)).collect();
-    Regex::new(&format!("(?i){}", alt.join("|"))).ok()
+/// Known values (lower case) with their placeholders, found as words in a text.
+///
+/// A lookup, not one large pattern: a pattern of many thousand names cannot be
+/// built any more (and nothing was masked then), and long before that its time
+/// grows with the number of names. Here a name is looked up at the start of a
+/// word only, in the lengths that names with the same first three bytes have.
+#[derive(Debug, Default, Clone)]
+struct Words {
+    map: HashMap<String, String>,
+    /// first three bytes -> lengths in bytes, longest first
+    lengths: HashMap<[u8; 3], Vec<usize>>,
 }
 
-/// Replace literals (lowercase value -> placeholder) as words: not inside a
-/// longer word or a placeholder.
-fn replace_words(re: Option<&Regex>, literals: &[(String, String)], s: &str) -> String {
-    let Some(re) = re else {
-        return s.to_string();
+/// Lower case as used for the lookup, one character at a time.
+fn fold(c: char) -> impl Iterator<Item = char> {
+    // characters that are equal without regard to case, but not after to_lowercase
+    let c = match c {
+        'ς' => 'σ',
+        'ſ' => 's',
+        'ẞ' => 'ß',
+        // the micro sign and the letter forms used as symbols
+        '\u{b5}' => 'μ',
+        'ϐ' => 'β',
+        'ϑ' => 'θ',
+        'ϕ' => 'φ',
+        'ϖ' => 'π',
+        'ϰ' => 'κ',
+        'ϱ' => 'ρ',
+        'ϵ' => 'ε',
+        'ẛ' => 'ṡ',
+        '\u{1fbe}' => 'ι',
+        c => c,
     };
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut last = 0;
-    for x in re.find_iter(s) {
-        let before = x.start().checked_sub(1).map(|i| b[i]);
-        let after = b.get(x.end()).copied();
-        let starts_word = x.as_str().bytes().next().is_some_and(is_word_byte);
-        let ends_word = x.as_str().bytes().last().is_some_and(is_word_byte);
-        if before == Some(b'<')
-            || (starts_word && before.is_some_and(is_word_byte))
-            || (ends_word && after.is_some_and(is_word_byte))
-        {
-            continue;
+    c.to_lowercase()
+}
+
+impl Words {
+    fn new(literals: Vec<(String, String)>) -> Self {
+        let mut w = Words::default();
+        for (value, ph) in literals {
+            let value: String = value.chars().flat_map(fold).collect();
+            let Some(first) = value.as_bytes().first_chunk::<3>() else {
+                continue; // callers leave out values this short
+            };
+            let lengths = w.lengths.entry(*first).or_default();
+            if let Err(i) = lengths.binary_search_by(|l| value.len().cmp(l)) {
+                lengths.insert(i, value.len());
+            }
+            w.map.entry(value).or_insert(ph);
         }
-        let v = x.as_str().to_lowercase();
-        let ph = literals
-            .iter()
-            .find(|(l, _)| *l == v)
-            .map(|(_, ph)| ph.clone())
-            .unwrap_or_else(|| "<masked>".into());
-        out.push_str(&s[last..x.start()]);
-        out.push_str(&ph);
-        last = x.end();
+        w
     }
-    out.push_str(&s[last..]);
-    out
+
+    /// Replace the values as words: not inside a longer word or a placeholder.
+    /// Of several that fit at one place the longest counts.
+    fn replace(&self, s: &str) -> String {
+        if self.map.is_empty() {
+            return s.to_string();
+        }
+        // `low` is `s` in lower case; `at` gives the position in `s` where a
+        // change of case changed the length of a character
+        let (low, at) = lower(s);
+        let pos = |i: usize| at.as_ref().map_or(i, |at| at[i]);
+        let b = low.as_bytes();
+        // A word goes on across a place when the text itself has a letter or a
+        // digit on both sides: `ſ` and `İ` are none, though they become `s`
+        // and `i` in lower case.
+        let text = s.as_bytes();
+        let joined = |i: usize| {
+            let p = pos(i);
+            p > 0 && is_word_byte(text[p - 1]) && text.get(p).copied().is_some_and(is_word_byte)
+        };
+        let mut out = String::with_capacity(s.len());
+        let (mut copied, mut i) = (0, 0);
+        while i + 3 <= b.len() {
+            if b[i] == b'<' {
+                if let Some(n) = crate::secrets::masked_len(&low[i..]) {
+                    i += n;
+                    continue;
+                }
+            }
+            let inside = i > 0 && (b[i - 1] == b'<' || joined(i));
+            match self.find(&low, i, &joined).filter(|_| !inside) {
+                Some((len, ph)) => {
+                    out.push_str(&s[copied..pos(i)]);
+                    out.push_str(ph);
+                    i += len;
+                    copied = pos(i);
+                }
+                None => i += 1,
+            }
+        }
+        out.push_str(&s[copied..]);
+        out
+    }
+
+    /// The longest value at `i` that ends with a word: length and placeholder.
+    /// `joined`: does a word go on across this place of `low`?
+    fn find(&self, low: &str, i: usize, joined: &dyn Fn(usize) -> bool) -> Option<(usize, &str)> {
+        let b = low.as_bytes();
+        let lengths = self.lengths.get(b[i..].first_chunk::<3>()?)?;
+        lengths.iter().find_map(|&len| {
+            let ph = self.map.get(low.get(i..i + len)?)?;
+            (!joined(i + len)).then_some((len, ph.as_str()))
+        })
+    }
+}
+
+/// `s` in lower case and, unless every byte kept its place, the position in `s`
+/// for each byte of it (and for its end).
+fn lower(s: &str) -> (String, Option<Vec<usize>>) {
+    if s.is_ascii() {
+        return (s.to_ascii_lowercase(), None);
+    }
+    let mut low = String::with_capacity(s.len());
+    let mut at = Vec::with_capacity(s.len() + 1);
+    for (i, c) in s.char_indices() {
+        low.extend(fold(c));
+        at.resize(low.len(), i);
+    }
+    at.push(s.len());
+    (low, Some(at))
+}
+
+/// A path without secrets in its folder and file names, one name at a time: the
+/// separators stay.
+fn clean_path(path: &str) -> String {
+    path.split_inclusive(['/', '\\'])
+        .map(|part| {
+            let name = part.trim_end_matches(['/', '\\']);
+            mask_secrets(name).0 + &part[name.len()..]
+        })
+        .collect()
 }
 
 impl Masker {
@@ -597,7 +777,8 @@ impl Masker {
         if let Some(p) = self.map.get(&key) {
             return p.clone();
         }
-        let n = self.counters.entry(kind.to_string()).or_insert(0);
+        *self.counters.entry(kind.to_string()).or_insert(0) += 1;
+        let n = self.last.entry(kind.to_string()).or_insert(0);
         *n += 1;
         let ph = format!("<{kind}-{n}>");
         self.map.insert(key, ph.clone());
@@ -625,14 +806,35 @@ impl Masker {
         v
     }
 
+    /// Text for a masked output: first the secrets, then the names. A secret may
+    /// hold what looks like a name (and the rest of it would stay). Placeholders
+    /// stay as they are, so masking twice is the same as masking once.
     pub fn mask(&self, s: &str) -> String {
+        if !self.enabled {
+            return s.to_string();
+        }
+        self.mask_names(&mask_secrets(s).0)
+    }
+
+    /// Only the names, for text whose secrets are gone already (whole files).
+    pub(crate) fn mask_names(&self, s: &str) -> String {
         if !self.enabled {
             return s.to_string();
         }
         let p = pats();
         let mut out = p
-            .email
+            .after_secret
             .replace_all(s, |c: &Captures| {
+                if PUBLIC_DOMAINS.contains(&c[2].to_ascii_lowercase().as_str()) {
+                    c[0].to_string()
+                } else {
+                    format!("{}{}", &c[1], self.get("domain", &c[2]))
+                }
+            })
+            .into_owned();
+        out = p
+            .email
+            .replace_all(&out, |c: &Captures| {
                 let v = &c[0];
                 match v.split_once('@') {
                     Some((local, dom)) if crate::coords::is_placeholder_upn(v) => {
@@ -740,6 +942,8 @@ impl Masker {
             return name.to_string();
         }
         let p = pats();
+        // before the extension is split off: a dot may be part of the secret
+        let name = &mask_secrets(name).0;
         let (stem, ext) = split_ext(name);
         let mut s = self.mask(stem);
         s = self.mask_path_literals(&s);
@@ -781,6 +985,7 @@ impl Masker {
             return path.to_string();
         }
         let p = pats();
+        let path = &clean_path(path);
         let cut = path.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
         let (dir, name) = path.split_at(cut);
         let name = self.mask_file_name(name);
@@ -936,6 +1141,34 @@ mod tests {
     }
 
     #[test]
+    fn proxy_and_cloud_hosts_are_masked() {
+        let t = [
+            "autoconfiguration url=https://zzcontosoproxypac.blob.core.windows.net/proxypac/zz.pac",
+            "Proxy Server(s) :  proxy.zzcorp.example:8080",
+            "ProxyServer=http=web-gw:3128;https=zzc2.corp.example:3128 ProxyOverride=*.zzc3.example;zzc4.example;<local>",
+            "\"AutoConfigURL\"=\"http://wpad.zzintra.example/proxy.pac\"",
+            "GET https://zzcontoso.sharepoint.com/sites/it and https://zz-kv.vault.azure.net/keys",
+            "Proxy Server(s) : none, proxy: disabled, proxy=login.microsoftonline.com, proxy=10.1.2.3:80, proxy: winhttp.dll",
+        ];
+        let m = Masker::build(t, &[]);
+        let out = t.map(|x| m.mask(x)).join("\n");
+        for gone in ["zzc", "zzi", "web-gw", "zz-kv"] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+        assert!(out.contains("/proxypac/"), "{out}");
+        assert!(out.contains(":8080") && out.contains(":3128"), "{out}");
+        assert!(out.ends_with(t[5]), "{out}");
+        assert_eq!(
+            m.mask("none disabled https://learn.microsoft.com/x"),
+            "none disabled https://learn.microsoft.com/x"
+        );
+        // the note of a finding is written from the log line
+        let n =
+            m.mask("proxy script https://zzcontosoproxypac.blob.core.windows.net/proxypac/zz.pac.");
+        assert!(!n.contains("zzcontoso"), "{n}");
+    }
+
+    #[test]
     fn disabled_passes_through() {
         let m = Masker::disabled();
         assert_eq!(m.mask("a@b.example"), "a@b.example");
@@ -945,6 +1178,31 @@ mod tests {
 
     /// Source paths: folders are masked (profile, UNC host and share, GUIDs,
     /// known host and tenant names), the file name stays readable.
+    /// Text logs of a package that was masked before (by a collector using
+    /// this masker) already hold placeholders. A value found now must not get
+    /// a number that is taken: two different users would share one name.
+    #[test]
+    fn numbers_of_placeholders_in_the_text_are_not_given_again() {
+        let m = Masker::build_with_paths(
+            [
+                "start for <user-1> and <user-7> on <host-2>",
+                r"failed for C:\Users\asmith\x computername: ZZPC-0815",
+            ],
+            ["Logs/x/_host-1_.log"],
+            &[("host".to_string(), "ZZPC-0815".to_string())],
+        );
+        assert_eq!(
+            m.mask(r"C:\Users\asmith\x for <user-1> on <host-2>, computername: ZZPC-0815"),
+            r"C:\Users\<user-8>\x for <user-1> on <host-2>, computername: <host-3>"
+        );
+        // a number too large to be one of ours is no reason to overflow
+        let m = Masker::build(
+            ["<user-999999> <user-18446744073709551616> jdoe@corp.example"],
+            &[],
+        );
+        assert_eq!(m.mask("jdoe@corp.example"), "<upn-1>");
+    }
+
     #[test]
     fn paths_mask_folders_keep_file_name() {
         let tenant = "00000000-aaaa-4bbb-8ccc-000000000001";
@@ -1251,5 +1509,134 @@ mod tests {
         assert_eq!(m.mask(w), w);
         // learned as literals: the same user elsewhere in text
         assert_eq!(m.mask("logon by jdoe"), "logon by <user-2>");
+    }
+
+    /// Issue #11: with many names the pattern of all of them could not be built,
+    /// and no known name was masked any more.
+    #[test]
+    fn many_names_are_all_masked() {
+        let names: Vec<String> = (0..20_000).map(|i| format!("kk{i:05}zz")).collect();
+        let lines: Vec<String> = names
+            .iter()
+            .map(|n| format!(r"C:\Users\{n}\AppData"))
+            .collect();
+        let m = Masker::build(
+            lines.iter().map(String::as_str),
+            &[("host".into(), "QQHOST-0815".into())],
+        );
+        assert_eq!(
+            m.mask("logon on qqhost-0815, twice"),
+            "logon on <host-1>, twice"
+        );
+        for (i, n) in names.iter().enumerate().step_by(997) {
+            let upper = n.to_uppercase();
+            assert_eq!(
+                m.mask(&format!("({upper}) and x{n} and {n}")),
+                format!("(<user-{}>) and x{n} and <user-{}>", i + 1, i + 1)
+            );
+        }
+        // file and folder names have their own list
+        let path = format!("Logs/Tool_{}_QQHOST-0815.log", names[19_999]);
+        assert_eq!(m.mask_path(&path), "Logs/Tool_<user-20000>_<host-1>.log");
+    }
+
+    /// The time depends on the text, not on the number of names.
+    #[test]
+    fn many_names_take_no_longer() {
+        let text = "logon of kk00001zz from here, nothing else to see\n".repeat(20_000);
+        let time = |n: usize| {
+            let names: Vec<(String, String)> = (0..n)
+                .map(|i| ("user".to_string(), format!("kk{i:05}zz")))
+                .collect();
+            let m = Masker::build([], &names);
+            let t0 = std::time::Instant::now();
+            assert!(!m.mask_literals(&text).contains("kk0"));
+            t0.elapsed()
+        };
+        time(50);
+        let (few, many) = (time(50), time(20_000));
+        let limit = few * 20 + std::time::Duration::from_millis(200);
+        assert!(many < limit, "{few:?} -> {many:?}");
+    }
+
+    #[test]
+    fn words_are_found_like_before() {
+        let lit = |v: &str, k: &str| (k.to_string(), v.to_string());
+        let m = Masker::build(
+            [],
+            &[
+                lit("Jörg Müller", "user"),
+                lit("jörg", "user"),
+                lit("PC-1", "host"),
+                lit("PC-1-A", "host"),
+                lit("token", "share"),
+                lit("dept$", "share"),
+                lit("\u{b5}lab1", "host"),
+            ],
+        );
+        for (text, want) in [
+            ("JÖRG MÜLLER, Jörg M", "<user-1>, <user-2> M"),
+            (
+                "pc-1 pc-1-a pc-1-b pc-12",
+                "<host-1> <host-2> <host-1>-b pc-12",
+            ),
+            // a longer name that does not fit does not hide the shorter one
+            ("pc-1-abc", "<host-1>-abc"),
+            // a name that is also the kind of a placeholder
+            (
+                "token=<redacted:token> <token-1>",
+                "<share-1>=<redacted:token> <token-1>",
+            ),
+            (r"x\DEPT$\y dept$1", r"x\<share-2>\y <share-2>1"),
+            ("İx Jörg ẞ", "İx <user-2> ẞ"),
+            // letters that turn into ASCII in lower case are no part of a word
+            ("JÖRGſ pc-1İ ſPC-1", "<user-2>ſ <host-1>İ ſ<host-1>"),
+            // the micro sign and the Greek letter
+            ("\u{39c}LAB1 \u{3bc}lab1", "<host-3> <host-3>"),
+        ] {
+            assert_eq!(m.mask_literals(text), want);
+        }
+    }
+
+    /// Secrets go first, and a second run finds nothing to do.
+    #[test]
+    fn secrets_before_names_and_only_once() {
+        let value = "Zk7vQ2pLm";
+        let (p, t) = ("password", "token");
+        let lines = [
+            format!("{p}={value}@corp.example for anna@corp.example"),
+            format!("GET https://anna:{value}@srv1.corp.example/x"),
+            format!("--{p} CORP\\{value} user name is CORP\\anna"),
+            format!("{t}: S-1-5-21-1-2-3-1001 {p}: \\\\srv9\\{value}"),
+            format!("{t}=DOE and C:\\Users\\doe\\x, computername: PC-0815"),
+            "SubjectUserName=doe; deviceId: 11111111-2222-4333-8444-555555555555".to_string(),
+        ];
+        let m = Masker::build(lines.iter().map(String::as_str), &[]);
+        for l in &lines {
+            let once = m.mask(l);
+            assert!(!once.contains(value), "{once}");
+            assert!(!once.to_lowercase().contains("corp"), "{once}");
+            assert_eq!(m.mask(&once), once);
+        }
+        assert_eq!(m.mask(&lines[0]), format!("{p}=<redacted:{p}> for <upn-1>"));
+        let real = format!("{:?}", m.reveal_map());
+        assert!(!real.contains(value), "{real}");
+        // Mask off: nothing is touched
+        assert_eq!(Masker::disabled().mask(&lines[0]), lines[0]);
+    }
+
+    #[test]
+    fn secrets_in_file_and_folder_names() {
+        let m = Masker::build([], &[]);
+        let n = format!("{}=", "password");
+        assert_eq!(
+            m.mask_path(&format!("a/{n}Zk7vQ2pLm/x_{n}Zk7v.Q2pLm")),
+            format!("a/{n}<redacted:password>/x_{n}<redacted:password>")
+        );
+        // a name alone, as the list of sources and the name of the report use it
+        assert_eq!(
+            m.mask_file_name(&format!("x_{n}Zk7v.Q2pLm")),
+            format!("x_{n}<redacted:password>")
+        );
     }
 }

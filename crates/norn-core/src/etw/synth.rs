@@ -517,9 +517,10 @@ mod tests {
                 ("State".to_string(), "Done (2)".to_string()),
             ]
         );
-        assert_eq!(
-            e.message.as_deref(),
-            Some("Phase ESP ended; state Done (2), tab here, list a;b,c")
+        let shown = crate::parse::etl::to_event(e, "etl:x", "x", &mut Default::default()).message;
+        assert!(
+            shown.contains("Phase ESP ended; state Done (2), tab here, list a;b,c"),
+            "{shown}"
         );
         // a schema that does not fit the payload gives way to nothing better: shown incomplete
         let short = format!("P\t{prov}\tX\nS\t{prov}\t612\t1\t1\tP\t\t\tA,0,8,0,0,0,0,0,\n");
@@ -643,7 +644,7 @@ mod tests {
         );
         assert_eq!((st.map_fields, st.map_resolved), (4, 2));
         // rules still see the raw value
-        let ev = crate::parse::etl::to_event(e, "etl:x", "x");
+        let ev = crate::parse::etl::to_event(e, "etl:x", "x", &mut Default::default());
         assert!(ev.message.contains("State=Available (3)"));
         assert!(ev.raw_message.as_deref().unwrap().contains("State=3;"));
     }

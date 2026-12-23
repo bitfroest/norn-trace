@@ -1,0 +1,127 @@
+//! Notes of a collector that built the package (`collector-log.json` of
+//! norn-collect): what the collector left out, cut or could not read
+//! is a gap of the package, not a finding about the device.
+
+use crate::model::Gap;
+use serde_json::Value;
+
+/// File name of the collector's log at any level of the package.
+pub const LOG_NAME: &str = "collector-log.json";
+/// Value of `engine` in a log this reader understands.
+pub const ENGINE: &str = "norn-collect";
+/// Gaps listed one by one; the rest is counted.
+pub const MAX_GAPS: usize = 40;
+
+const STEP_IMPACT: &str =
+    "the collector did not deliver this data or only part of it; no statement about the device";
+const CUT_IMPACT: &str =
+    "the beginning of this log is missing; earlier entries are not in the timeline";
+
+pub fn is_log(path: &str) -> bool {
+    path.rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|n| n.eq_ignore_ascii_case(LOG_NAME))
+}
+
+/// Gaps from the collector's log: steps that did not end `ok`, the problems
+/// noted per step and files cut to their newest part. Anything else in the
+/// file (and a file of another tool) is ignored.
+pub fn gaps(text: &str) -> Vec<Gap> {
+    let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+        return Vec::new();
+    };
+    if v.get("engine").and_then(Value::as_str) != Some(ENGINE) {
+        return Vec::new();
+    }
+    let list = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let text_of =
+        |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut out = Vec::new();
+    for step in list(&v, "steps") {
+        let title = match text_of(&step, "title") {
+            t if t.is_empty() => text_of(&step, "id"),
+            t => t,
+        };
+        let what = format!("Collector step \"{title}\"");
+        let status = text_of(&step, "status");
+        if !status.is_empty() && status != "ok" {
+            let status = status.replace('_', " ");
+            let reason = text_of(&step, "reason");
+            out.push(Gap {
+                what: what.clone(),
+                why: if reason.is_empty() {
+                    status
+                } else {
+                    format!("{status}: {reason}")
+                },
+                impact: STEP_IMPACT.into(),
+            });
+        }
+        for p in list(&step, "problems") {
+            if let Some(p) = p.as_str().filter(|p| !p.trim().is_empty()) {
+                out.push(Gap {
+                    what: what.clone(),
+                    why: p.to_string(),
+                    impact: STEP_IMPACT.into(),
+                });
+            }
+        }
+    }
+    for f in list(&v, "files") {
+        let note = text_of(&f, "note");
+        if note.starts_with("cut to ") {
+            out.push(Gap {
+                what: text_of(&f, "path"),
+                why: note,
+                impact: CUT_IMPACT.into(),
+            });
+        }
+    }
+    if out.len() > MAX_GAPS {
+        let more = out.len() - MAX_GAPS;
+        out.truncate(MAX_GAPS);
+        out.push(Gap {
+            what: format!("{more} more notes of the collector"),
+            why: format!(
+                "only the first {MAX_GAPS} are listed here; all of them are in {LOG_NAME}"
+            ),
+            impact: STEP_IMPACT.into(),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn more_notes_than_the_limit_are_counted() {
+        let problems: Vec<String> = (0..MAX_GAPS + 5).map(|i| format!("problem {i}")).collect();
+        let log = serde_json::json!({"engine": ENGINE, "steps": [{"id": "logs", "status": "ok", "problems": problems}]});
+        let g = gaps(&log.to_string());
+        assert_eq!(g.len(), MAX_GAPS + 1);
+        assert_eq!(g[0].what, "Collector step \"logs\"");
+        assert!(
+            g[MAX_GAPS].what.starts_with("5 more notes"),
+            "{:?}",
+            g[MAX_GAPS]
+        );
+    }
+
+    #[test]
+    fn only_the_log_of_a_known_collector_is_read() {
+        assert!(is_log("T1.zip/collector-log.json") && is_log("Collector-Log.JSON"));
+        assert!(!is_log("T1.zip/collector-log.json.txt") && !is_log("x/system.json"));
+        assert!(gaps("").is_empty() && gaps("[1, 2]").is_empty());
+        assert!(gaps(r#"{"engine": "other", "steps": [{"status": "failed"}]}"#).is_empty());
+        assert!(
+            gaps(r#"{"engine": "norn-collect", "steps": 5, "files": [3, {"note": 7}]}"#).is_empty()
+        );
+    }
+}

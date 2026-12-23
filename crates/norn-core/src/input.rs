@@ -380,6 +380,8 @@ pub struct Bundle {
     pub spilled: (usize, u64),
     /// Progress callback (window progress bar).
     pub progress: Option<crate::progress::Progress>,
+    /// Modification time of the log files (as stated by the archive or disk).
+    pub mtimes: std::collections::HashMap<String, chrono::NaiveDateTime>,
 }
 
 impl Bundle {
@@ -604,7 +606,12 @@ fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
 }
 
 fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
-    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let meta = std::fs::metadata(p).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if let Some(t) = meta.and_then(|m| m.modified().ok()) {
+        let t: chrono::DateTime<chrono::Local> = t.into();
+        b.mtimes.insert(logical.to_string(), t.naive_local());
+    }
     if is_zip(logical) {
         match std::fs::File::open(p) {
             Ok(f) => read_zip(
@@ -732,6 +739,12 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
         }
         if f.is_dir() {
             continue;
+        }
+        if let Some(t) = f.last_modified().and_then(|t| {
+            chrono::NaiveDate::from_ymd_opt(t.year().into(), t.month().into(), t.day().into())?
+                .and_hms_opt(t.hour().into(), t.minute().into(), t.second().into())
+        }) {
+            b.mtimes.insert(member.clone(), t);
         }
         let nested = is_zip(&name) || is_cab(&name);
         let Some(kind) = classify(&name).or(nested.then_some(FileKind::Log)) else {

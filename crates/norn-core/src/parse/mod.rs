@@ -4,6 +4,7 @@ pub mod cmtrace;
 pub mod dsreg;
 pub mod etl;
 pub mod evtx;
+pub mod msidate;
 pub mod plain;
 pub mod reg;
 
@@ -46,6 +47,8 @@ pub struct Parsed {
     pub apps: Vec<crate::state::AppState>,
     /// OS/patch facts.
     pub os: Vec<crate::state::OsFact>,
+    /// Secrets replaced in the text of this file, per kind.
+    pub secrets: crate::secrets::Hits,
 }
 
 fn etl_note(r: &etl::EtlResult) -> String {
@@ -100,6 +103,11 @@ fn re_rot() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"-\d{8}-\d{6}$").unwrap())
 }
+/// "name~2": the copy a collector counts when the name is taken.
+fn re_copy() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"~\d+$").unwrap())
+}
 fn re_prefix() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
@@ -120,6 +128,7 @@ pub fn source_name(path: &str, kind: FileKind) -> String {
     match kind {
         FileKind::Evtx => {
             let s = base.trim_end_matches(".evtx").replace("%4", "/");
+            let s = re_copy().replace(&s, "");
             let s = re_prefix().replace(&s, "").to_string();
             format!("evtx:{}", s.trim_end_matches(" events"))
         }
@@ -144,7 +153,8 @@ pub fn source_name(path: &str, kind: FileKind) -> String {
                 );
             }
             let stem = base.rsplit_once('.').map(|x| x.0).unwrap_or(&base);
-            re_rot().replace(stem, "").to_string()
+            let stem = re_copy().replace(stem, "");
+            re_rot().replace(&stem, "").to_string()
         }
     }
 }
@@ -209,6 +219,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                         p.note.push_str(&format!(", {} corrupt", r.errors));
                     }
                     p.events = r.events;
+                    p.secrets = r.secrets;
                     p.facts.extend(r.computer.and_then(|c| {
                         crate::coords::Fact::new("host", 3, &c, crate::coords::SRC_EVTX)
                     }));
@@ -218,21 +229,21 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
         }
         FileKind::Reg => {
             p.kind = "reg".into();
-            let text = crate::text::decode(&f.data);
-            p.reg = reg::parse(&text);
+            let text = clean_text(f, p);
+            p.reg = reg::parse_counted(&text, &mut p.secrets);
             p.note = format!("{} values", p.reg.len());
             p.apps = crate::state::apps_from_reg(&p.reg, &f.path);
             p.os = crate::state::os_from_reg(&p.reg, &f.path);
         }
         FileKind::Data => {
             p.kind = "data".into();
-            let text = crate::text::decode(&f.data);
+            let text = clean_text(f, p);
             p.os = crate::state::os_from_text(&text, &f.path);
             p.note = "report file (no events; searchable)".into();
         }
         FileKind::ResultsXml => {
             p.kind = "results.xml".into();
-            let text = crate::text::decode(&f.data);
+            let text = clean_text(f, p);
             p.inventory = parse_results_xml(&text);
             p.note = format!("{} collection items", p.inventory.len());
         }
@@ -254,6 +265,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                         let last = r.stats.last;
                         p.etl = Some(r.stats);
                         p.events = r.events;
+                        p.secrets = r.secrets;
                         if lost.0 > 0 || lost.1 > 0 {
                             let mut ev = Event::new(
                                 &source,
@@ -283,7 +295,11 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
             }
         }
         FileKind::Log => {
-            let text = crate::text::decode(&f.data);
+            // the whole file at once: a value may stand in the line below its name
+            let raw = crate::text::decode(&f.data);
+            let (text, hits) = crate::secrets::mask_text(&raw);
+            let secret = !hits.is_empty();
+            p.secrets = hits;
             if source == "dsregcmd" || dsreg::looks_like(&text) {
                 p.kind = "dsregcmd".into();
                 p.dsreg = Some(dsreg::parse(&text));
@@ -301,6 +317,10 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
             if cmtrace::looks_like(&text) {
                 p.kind = "cmtrace".into();
                 p.events = cmtrace::parse(&text, &src, &f.path, src == "psadt");
+                if secret {
+                    let raw = cmtrace::parse(&raw, &src, &f.path, src == "psadt");
+                    keep_original(&mut p.events, raw);
+                }
             } else {
                 p.kind = if src == "msi" {
                     "msi".into()
@@ -308,6 +328,9 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                     "text".into()
                 };
                 p.events = plain::parse(&text, &src, &f.path);
+                if secret {
+                    keep_original(&mut p.events, plain::parse(&raw, &src, &f.path));
+                }
             }
             if full {
                 if p.events.len() > FULL_CAP {
@@ -344,6 +367,28 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
     }
 }
 
+/// Text of a file without its secrets; what was replaced is counted in `p`.
+fn clean_text(f: &BundleFile, p: &mut Parsed) -> String {
+    let (text, hits) = crate::secrets::clean_text(crate::text::decode(&f.data));
+    p.secrets = hits;
+    text
+}
+
+/// Give the events of a cleaned text their original message (for Mask off).
+/// `raw`: the events of the text before; both have the same line numbers. An
+/// event without a counterpart keeps the clean text alone.
+fn keep_original(events: &mut [Event], raw: Vec<Event>) {
+    let mut raw = raw.into_iter().peekable();
+    for e in events {
+        while raw.next_if(|r| r.line < e.line).is_some() {}
+        if let Some(r) = raw.next_if(|r| r.line == e.line) {
+            if r.message != e.message {
+                e.original = Some(r.message);
+            }
+        }
+    }
+}
+
 /// results.xml of Intune "Collect diagnostics": (type, target) per collected item.
 pub fn parse_results_xml(text: &str) -> Vec<(String, String)> {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -358,6 +403,45 @@ pub fn parse_results_xml(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mask off shows the line of the package for each entry, also when the
+    /// clean text has fewer entries: a key takes the lines between its head
+    /// and its end, and they are entries of their own in the text before.
+    #[test]
+    fn an_entry_keeps_its_own_original() {
+        let (p, l) = ("password", "-----");
+        let body = "q8Zr2LmX0vTn5KcWb7Yp".repeat(3);
+        let lines = [
+            format!("2026-12-20 10:00:00 Error first {l}BEGIN PRIVATE KEY{l}"),
+            format!("2026-12-20 10:00:01 {body}"),
+            format!("2026-12-20 10:00:02 {body} {l}END PRIVATE KEY{l} second"),
+            format!("2026-12-20 10:00:03 Error third {p}=Zk7vQ2pLm9"),
+            "2026-12-20 10:00:04 Error fourth".to_string(),
+        ];
+        let text = lines.join("\r\n");
+        let f = BundleFile {
+            path: "Logs/x/tool.log".into(),
+            kind: FileKind::Log,
+            size: text.len() as u64,
+            data: std::sync::Arc::new(text.into_bytes()),
+        };
+        let pool = crate::etw::SchemaPool::default();
+        let ctx = Ctx {
+            etl: false,
+            full: true,
+            pool: &pool,
+        };
+        let p = parse_file(&f, &ctx);
+        let at = |line: usize| p.events.iter().find(|e| e.line == line).unwrap();
+        let first = at(1).text(true);
+        assert!(first.contains("<redacted:private-key>"), "{first}");
+        assert!(p.events.iter().all(|e| !e.text(true).contains("q8Zr2L")));
+        assert_eq!(at(1).text(false), lines[0]);
+        let third = "2026-12-20 10:00:03 Error third password=<redacted:password>";
+        assert_eq!(at(4).text(true), third);
+        assert_eq!(at(4).text(false), lines[3]);
+        assert_eq!(at(5).text(false), lines[4]);
+    }
 
     #[test]
     fn source_names() {
@@ -392,6 +476,27 @@ mod tests {
             ),
             "cmd:windir_system32_ipconfig_exe_all"
         );
+    }
+
+    /// A collector that finds a name taken writes "name~2.log": still the same source.
+    #[test]
+    fn a_counted_copy_keeps_its_source_name() {
+        let n = |p: &str| source_name(p, FileKind::Log);
+        assert_eq!(
+            n("Logs/IME/IntuneManagementExtension~2.log"),
+            "intunemanagementextension"
+        );
+        assert_eq!(
+            n("Logs/IME/AgentExecutor-20261116-070028~3.log"),
+            "agentexecutor"
+        );
+        assert_eq!(
+            source_name("EventLogs/System~2.evtx", FileKind::Evtx),
+            "evtx:system"
+        );
+        // only a number at the very end counts
+        assert_eq!(n("Logs/x/setup~beta.log"), "setup~beta");
+        assert_eq!(n("Logs/x/PROGRA~1.log"), "progra");
     }
 
     #[test]

@@ -112,9 +112,22 @@ Since 0.4.0 the window and the CLI are in English.
 - **Masking on by default:** UPNs, SIDs, user paths, DOMAIN\user, serials,
   host/tenant names (incl. values from `dsregcmd /status`), UNC host and share
   names and context-sensitive GUIDs are replaced by stable placeholders
-  (`<upn-1>` is always the same user). In file paths (sources, evidence,
+  (`<upn-1>` is always the same user), also in versions, app IDs, package names
+  and OS facts from the registry. In file paths (sources, evidence,
   inputs) every GUID and user folder is masked too; the file name stays
   readable.
+- **Secrets removed:** passwords, tokens, keys, cookies, authorization headers,
+  credentials in URLs and on command lines, private keys and recovery passwords
+  in logs, event records, ETL events, registry exports and cached scripts become
+  `<redacted:KIND>`, with the patterns of
+  norn-collect. They are found by their form or by the name next to them, so
+  this is no guarantee: look through a report before you share it. The report
+  counts them per kind; "reveal" shows names again, never a secret. With
+  masking off (`--no-mask`, toggle) texts are shown as they are in the package;
+  what norn-trace derives from them (flows, app state, remediation output)
+  stays without secrets. With masking on, a search hit that exists only in
+  the raw bytes of an evtx or ETL file is listed with the search term alone, and
+  so is a hit in another binary file next to a very long run of characters.
 
 ## Download
 
@@ -180,10 +193,10 @@ norn-trace version
 | Intune diagnostics ZIP | `(NN) FoldersFiles/Events/RegistryKey/Command …`, `results.xml` as inventory, `(NN) No Results - Error [0x…]` entries become gaps with the decoded code. Tolerates ZIPs whose local/central headers disagree on the UTF-8 flag. |
 | Nested archives | ZIP and CAB (MSZIP, LZX; e.g. `mdmlogs-*.cab`, `MpSupportFiles.cab`), up to 4 levels. Quantum CABs and anything unreadable become a gap with the reason. |
 | CMTrace logs | IME (`IntuneManagementExtension`, `AppWorkload`, `AgentExecutor`, `AppActionProcessor`, `HealthScripts`), ConfigMgr-style, PSADT v3/v4 (each with its own time-zone convention). Rotated files are merged. |
-| Plain logs | ISO / US / German timestamps, MSI verbose logs (midnight rollover), Windows Update `ReportingEvents.log`. |
+| Plain logs | ISO / US / German timestamps, MSI verbose logs (midnight rollover; month/day or day/month order from the package, unclear dates are listed as a gap), Windows Update `ReportingEvents.log`. |
 | `.evtx` | via the `evtx` crate; DeviceManagement-Enterprise-Diagnostics-Provider, ModernDeployment, AAD, MsiInstaller, User Device Registration, Provisioning, Shell-Core in full; System/Application boot markers and level 1–3. |
 | `.etl` | own reader (no Windows API): buffers, logfile header, QPC/system-time/CPU-cycle clocks to UTC. TraceLogging events are decoded completely from their self-describing metadata; manifest events with the schema embedded in the trace (merged traces, shared across all files of a package), on Windows with the manifest of the provider installed on the machine (TDH), otherwise with the built-in schema table generated with TDH on Windows runners (`data/etw-schemas.tsv`) or a template from public manifest data, or with a schema table from `norn-trace etw-dump` (`--etw-schemas`); rotated files (`*.etl.001`) are read too; other manifest events show provider, ID, level and raw fields. Value maps (`valueMap`/`bitMap`) are resolved from the maps embedded in the trace, on Windows from the installed manifest, otherwise from a built-in table generated with TDH on Windows (`data/etw-maps.tsv`, also on Linux/macOS): `Name (raw)` and `A\|B (0x..)`; rules still match the raw value. WPP events (need private PDB/TMF) are a reported gap with provider, time range and count. "Sources & gaps" shows per ETL: decoded / partial / WPP gap. By default warnings/errors, failure codes and key WU/USO/Autopilot steps are kept; `--full` keeps all events. |
-| Patch My PC client logs | `PatchMyPCIntuneLogs\PatchMyPC-SoftwareUpdateDetectionScript.log`/`SoftwareDetectionScript.log` (`~[app version]~[Found:…]~[Purpose:…]` lines), `PatchMyPC-ScriptRunner.log`, install logs in `PatchMyPCInstallLogs`, rotated `.lo_`: every line kept, "Patch My PC" section per app/version (see [Patch My PC log reference](https://docs.patchmypc.com/get-help/log-reference-guide)). |
+| Patch My PC client logs | `PatchMyPCIntuneLogs\PatchMyPC-SoftwareUpdateDetectionScript.log`/`SoftwareDetectionScript.log` (`~[app version]~[Found:…]~[Purpose:…]` lines), `PatchMyPC-ScriptRunner.log`, install logs in `PatchMyPCInstallLogs`, rotated `.lo_`: every line kept. "Patch My PC" section: one row per app (checked version, state, last check, last installation, disappeared or no longer checked), installations with product, version and exit code, earlier versions folded (see [Patch My PC log reference](https://docs.patchmypc.com/get-help/log-reference-guide)). |
 | `.reg`, `dsregcmd /status`, command outputs | registry exports (IME `Win32Apps` enforcement state with error codes), join/PRT/MDM state. |
 
 ## Timeline and flows
@@ -202,11 +215,15 @@ payloads. PSADT logs are linked to their app via the IMECache path.
 ### Remediations
 
 The "Remediations" section lists every Intune Remediation (proactive
-remediation, IME "HealthScripts") the package shows, failing first: state,
-detection result before and after, whether the remediation script ran and
-its exit code, the last output/error text of each script, errors/timeouts,
-run context, versions, number of runs and the last run. Sources:
-`HealthScripts.log`, the registry key
+remediation, IME "HealthScripts") the package shows, failing first. Every run
+is read as one unit (detection, remediation, detection afterwards, each with
+exit code, start and duration). The state comes from the last run with a
+result: `compliant`, `not compliant` (detection only), `remediated`,
+`remediation failed`, `script error` (syntax error, result not readable),
+`timeout` (only with an explicit event) or `unknown`; earlier runs are listed
+as history and never override it. The details show the output/error text of
+each script, whether the problem is still present, and the last runs.
+Sources: `HealthScripts.log`, `AgentExecutor.log`, the registry key
 `HKLM\SOFTWARE\Microsoft\IntuneManagementExtension\SideCarPolicies\Scripts\Reports\<user>\<policy>\Result`
 (part of the Intune diagnostics ZIP) and, when present,
 `IMECache\HealthScripts\<policy>_<ver>\*.ps1` (first lines and SHA-256).
@@ -231,7 +248,7 @@ like app names.
 
 ## Rules
 
-59 YAML rules (26 blocker, 19 warning, 9 context, 5 noise) are embedded;
+62 YAML rules (26 blocker, 20 warning, 11 context, 5 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. Line rules carry their own test
 lines; detector rules (reboot pending after 3010, reboot during install, not

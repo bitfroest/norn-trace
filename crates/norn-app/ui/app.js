@@ -32,7 +32,7 @@ function status(msg, isError) {
   s.classList.toggle("error", !!isError);
 }
 function failedOutcome(o) {
-  return /^(Failed|Download failed|Not detected after|Not remediated|Exit )/.test(o || "");
+  return /^(Failed|Download failed|Not detected after|Still detected after|Not remediated|Exit )/.test(o || "");
 }
 function sevLabel(s) {
   return { blocker: "Blocker", warning: "Warning", context: "Context", noise: "Noise" }[s] || s;
@@ -123,6 +123,10 @@ $("mask").addEventListener("change", async (e) => {
   ev.pages.clear(); ev.gen++;
   if (current === "evlog") renderEv();
   renderAll();
+  // the names of the sources are masked too; the chosen one stays
+  const source = $("log-source").value;
+  await loadSources();
+  $("log-source").value = source;
   if (current === "logs") renderLogs();
   const keep = ex.id;
   await loadTree();
@@ -387,9 +391,10 @@ function renderSummary() {
   const chip = (n, cls, label, view) => n ? `<span class="chip ${cls}"${view ? ` data-goto="${view}"` : ""}>${n} ${label}</span>` : "";
   $("summary").innerHTML = `<div class="verdict">${esc(s.verdict)}</div>
     <div class="chips">
-      ${chip(s.blockers, "b", s.blockers === 1 ? "error" : "errors")}
+      ${chip(s.active_blockers, "b", s.active_blockers === 1 ? "active error" : "active errors")}
       ${chip(s.flows_failed, "b", "failed flows", "flows")}
-      ${chip(s.warnings, "w", s.warnings === 1 ? "warning" : "warnings")}
+      ${chip(s.active_warnings, "w", s.active_warnings === 1 ? "active warning" : "active warnings")}
+      ${chip(s.blockers + s.warnings - s.active_blockers - s.active_warnings, "", "older or undated")}
       ${chip(report.gaps.length, "w", report.gaps.length === 1 ? "gap" : "gaps", "sources")}
       ${chip(s.context, "i", "info")}
       <span class="chip muted">${s.events} entries · ${s.files} files</span>
@@ -428,18 +433,13 @@ function srcBadge(src, loc) {
   const text = loc ? srcLoc(src) : (src.count > 1 ? `${src.label} ×${src.count}` : src.label);
   return `<span class="src ${esc(src.kind)}" title="${esc(srcTip(src))}">${esc(text)}</span>`;
 }
-// header of a finding card: first sources as badges, the rest as "+N"
-function srcBadges(list, max) {
-  if (!list || !list.length) return "";
-  const shown = list.slice(0, max).map((s) => srcBadge(s, false)).join("");
-  const rest = list.slice(max);
-  return `<span class="srcs">${shown}${rest.length ? `<span class="src more" title="${esc(rest.map((s) => srcText(s) + "\n  " + s.path).join("\n"))}">+${rest.length} more</span>` : ""}</span>`;
-}
 // text block of a finding for the clipboard (values as shown, i.e. masked with Mask on)
 function findingFacts(f) {
   const l = [`${sevLabel(f.severity)}: ${f.title}${f.subject ? " – " + f.subject : ""}`,
+    ...(f.assessment ? [f.assessment] : []),
+    `State: ${f.standing} · evidence: ${f.confidence} (${f.confidence_reason})`,
     `Rule: ${f.rule_id} · ${f.count}× · ${f.first || "?"} – ${f.last || "?"}`];
-  for (const s of f.sources || []) l.push(`Source: ${srcText(s)} · ${s.path}`);
+  if (f.source_line) l.push(`Source: ${f.source_line}${f.sources.length === 1 ? " · " + f.sources[0].path : ""}`);
   for (const c of f.codes) l.push(`Code: ${c.hex} ${c.name} – ${c.text}`);
   return l.join("\n");
 }
@@ -462,18 +462,22 @@ const GROUPS = [
   { sev: "noise", key: "grp:noise", title: "Noise", note: "known harmless messages", open: false, badge: "" },
 ];
 
+// "(see RULE-ID)" in an assessment leads to that finding
+function linkRules(html) {
+  return html.replace(/\(see ([A-Z0-9-]+)\)/g, '(see <a class="ref" data-rule="$1">$1</a>)');
+}
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}`;
-  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${srcBadges(f.sources, 3)}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, rule, period, sources, codes) as shown">⧉</button>`;
+  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span>${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
   const details = `<dl>
       ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
       <dt>Rule</dt><dd>${esc(f.rule_id)}</dd>
-      <dt>Period</dt><dd>${esc(f.first || "?")} – ${esc(f.last || "?")}</dd>
-      ${f.sources && f.sources.length ? `<dt>${f.sources.length === 1 ? "Source" : "Sources"}</dt><dd>${f.sources.map((x) => `<div>${srcBadge(x, false)} <span class="muted">${esc(srcText(x))}</span><div class="path">${esc(x.path)}</div></div>`).join("")}</dd>` : ""}
+      <dt>First seen</dt><dd>${esc(f.first || "?")}</dd><dt>Last seen</dt><dd>${esc(f.last || "?")} (${f.count}×)</dd>${f.last_success ? `<dt>Last success</dt><dd>${esc(f.last_success)}</dd>` : ""}
+      ${f.sources && f.sources.length ? `<dt>${f.sources.length === 1 ? "Source" : "Files"}</dt><dd>${f.sources.map((x) => `<div>${srcBadge(x, false)} <span class="muted">${esc(srcText(x))}</span><div class="path">${esc(x.path)}</div></div>`).join("")}</dd>` : ""}
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `<dl><dt>Cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd></dl>
+  const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
   return fold("f:" + id, f.severity === "blocker", head, body, `card ${f.severity}" data-fi="${i}`);
@@ -514,6 +518,13 @@ $("finding-list").addEventListener("click", async (e) => {
     setTimeout(() => { cp.textContent = "⧉"; }, 1200);
     return;
   }
+  const rule = e.target.closest("[data-rule]");
+  if (rule) {
+    e.preventDefault();
+    const i = report.findings.findIndex((f) => f.rule_id === rule.dataset.rule);
+    if (i >= 0) revealFinding(i);
+    return;
+  }
   const fl = e.target.closest("[data-flow]");
   if (fl) openFlow(Number(fl.dataset.flow));
 });
@@ -530,7 +541,7 @@ function revealFinding(i) {
 function flowHtml(f, i) {
   return fold("fl:" + f.id, false,
     `<span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
-    `<div class="steps"><table class="grid"><tbody>
+    `<div class="steps">${(f.history || []).length ? `<div class="stages">${f.history.map((s) => `<div class="line"><b>${esc(s.name)}</b> ${esc(s.state)} <span class="muted">${esc(s.time || "")}</span></div>`).join("")}</div>` : ""}<table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
       </tbody></table></div>`,
     `flow ${failedOutcome(f.outcome) ? "failed" : ""}" data-flow-i="${i}`);
@@ -545,11 +556,28 @@ function renderFlows() {
     group("grp:flows-other", "Succeeded / other", "", "installed, detected, running or unknown", false, rest)) || '<p class="muted">No flows detected.</p>';
 }
 // ---------- remediations (one row per policy GUID, failing first)
-const REM_BAD = { error: "b", failing: "b", issue: "w" };
+const REM_BAD = { "timeout": "b", "script error": "b", "remediation failed": "b", "not compliant": "w" };
+const REM_RUNS = 10;
+// x: a remediation or one of its runs
 function remCells(x) {
-  const yn = (b) => b == null ? "–" : (b ? "compliant" : "not compliant");
-  const ex = (c) => c == null ? "" : ` · exit ${c}`;
-  return [yn(x.pre_detect) + ex(x.detect_exit), x.remediation_ran ? "ran" + ex(x.remediate_exit) : "not run", yn(x.post_detect) + ex(x.post_exit)];
+  const res = (ok, exit) => [ok == null ? "" : (ok ? "compliant" : "not compliant"), exit == null ? "" : `exit ${exit}`].filter(Boolean).join(" · ") || "–";
+  const ran = x.remediation_ran ? "ran" + (x.remediate_exit == null ? "" : ` · exit ${x.remediate_exit}`) : (x.remediation_note || "not run");
+  return [res(x.pre_detect, x.detect_exit), ran, res(x.post_detect, x.post_exit)];
+}
+const remProblem = (x) => x.problem_present == null ? "not known" : (x.problem_present ? "yes" : "no");
+function remHistory(x) {
+  const n = x.run_list.length;
+  return x.history.map((h) => `${h.state} in ${h.count} of ${n} runs${h.last ? ", last " + h.last : ""}`).join(" · ");
+}
+function remRuns(x) {
+  const runs = x.run_list.slice(-REM_RUNS).reverse();
+  if (!runs.length) return "";
+  const rows = runs.map((r) => {
+    const [d, m, p] = remCells(r);
+    const log = r.event == null ? esc(r.start || r.source) : `<button class="rem-log" data-event="${r.event}" title="Open the start of this run in the Logs view">${esc(r.start || r.source)}</button>`;
+    return `<tr><td>${log}${r.cut ? " (start not in the log)" : ""}</td><td>${r.duration_s == null ? "" : Math.round(r.duration_s) + " s"}</td><td title="${esc(r.user_id ? "session of user " + r.user_id : "")}">${esc(r.context || "")}</td><td>${esc(d)}</td><td>${esc(m)}</td><td>${esc(p)}</td><td title="${esc(r.reason)}"><span class="badge ${REM_BAD[r.state] || ""}">${esc(r.state)}</span></td></tr>`;
+  }).join("");
+  return `<div><b>Runs</b> <span class="muted">last ${runs.length} of ${x.run_list.length}</span></div><table class="grid"><thead><tr><th>Start</th><th>Duration</th><th>Context</th><th>Detection</th><th>Remediation</th><th>Detection afterwards</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 function remHtml(x, i) {
   const label = x.name || `Remediation ${x.id.slice(0, 8)}`;
@@ -562,16 +590,18 @@ function remHtml(x, i) {
   const body = `<div class="steps">
     <div>${esc(x.reason)}</div>
     <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${x.context ? " · " + esc(x.context) + " context" : ""} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
-    <table class="grid"><tbody><tr><td>Detection</td><td>${esc(d)}</td></tr><tr><td>Remediation</td><td>${esc(r)}</td></tr><tr><td>Detection afterwards</td><td>${esc(p)}</td></tr></tbody></table>
+    <table class="grid"><tbody><tr><td>Last run with a result</td><td>${esc(x.result_run || "–")}${x.duration_s == null ? "" : ` · ${Math.round(x.duration_s)} s`}</td></tr><tr><td>Detection</td><td>${esc(d)}</td></tr><tr><td>Remediation</td><td>${esc(r)}</td></tr><tr><td>Detection afterwards</td><td>${esc(p)}</td></tr><tr><td>Problem still present</td><td>${remProblem(x)}</td></tr></tbody></table>
+    <div class="muted">History: ${esc(remHistory(x))}</div>
+    ${remRuns(x)}
     ${texts}${errs}${scripts}${reg}
     <div><button class="rem-tl" data-rem-i="${i}" title="Show the timeline lines of this remediation">Timeline (${x.events.length} lines)</button>${x.last_event != null ? ` <button class="rem-log" data-event="${x.last_event}" title="Open the start of the last run in the Logs view">Last run in Logs</button>` : ""}</div>
   </div>`;
-  return fold("rem:" + x.id, REM_BAD[x.state] === "b", `<span class="badge ${REM_BAD[x.state] || ""}">${esc(x.state)}</span><b>${esc(label)}</b><span class="muted">${esc(d)} → ${esc(r)} → ${esc(p)}${x.last_run ? " · last " + esc(x.last_run) : ""}</span>`, body, "flow");
+  return fold("rem:" + x.id, REM_BAD[x.state] === "b", `<span class="badge ${REM_BAD[x.state] || ""}">${esc(x.state)}</span><b>${esc(label)}</b><span class="muted">${esc(d)} → ${esc(r)} → ${esc(p)}${x.result_run ? " · " + esc(x.result_run) : ""} · problem present: ${remProblem(x)}</span>`, body, "flow");
 }
 function renderRemediations() {
   const list = report.remediations || [];
   const bad = list.filter((x) => REM_BAD[x.state] === "b").length;
-  $("rem-note").textContent = list.length ? `${list.length} remediations, ${bad} failing or with errors. The display name is not stored on the device; load a names file (⋯ → Load names) to see it.` : "";
+  $("rem-note").textContent = list.length ? `${list.length} remediations, ${bad} failing or with errors in the last run with a result. The display name is not stored on the device; load a names file (⋯ → Load names) to see it.` : "";
   $("rem-list").innerHTML = list.map(remHtml).join("") || '<p class="muted">No Intune Remediations (HealthScripts) in this package.</p>';
 }
 document.addEventListener("click", (e) => {
@@ -594,16 +624,25 @@ $("names-btn").onclick = async () => {
 };
 
 // ---------- Patch My PC (checks per app/version, ScriptRunner runs, install logs)
-const PMPC_BAD = { "not found after install": "b", "update needed": "w" };
+const PMPC_CLS = { "install failed": "b", "not found after install": "b", "update needed": "w", "no longer found": "w", "installed": "o" };
 function renderPmpc() {
-  const p = report.pmpc || { checks: [], runs: [], installs: [] };
+  const p = report.pmpc || { apps: [], checks: [], runs: [], installs: [], other_logs: [] };
   const f = (b) => b == null ? "–" : (b ? "found" : "not found");
-  const n = p.checks.length + p.runs.length + p.installs.length;
-  $("pmpc-note").textContent = n ? `${p.checks.length} app versions checked, ${p.runs.length} ScriptRunner runs, ${p.installs.length} install logs. Detection = target version found; Requirement = older version found (the update applies).` : "";
-  const checks = p.checks.length ? `<table class="grid"><thead><tr><th>State</th><th>App</th><th>Version</th><th>Detection</th><th>Requirement</th><th>Checks</th><th>First / last check</th><th>Context</th><th>Install exit</th></tr></thead><tbody>${p.checks.map((c) => `<tr class="click" data-event="${c.last_event}"><td><span class="badge ${PMPC_BAD[c.state] || ""}">${esc(c.state)}</span></td><td>${esc(c.app)}</td><td class="mono">${esc(c.version)}</td><td>${f(c.detection)}</td><td>${f(c.requirement)}</td><td>${c.checks}</td><td>${esc(c.first || "")} – ${esc(c.last || "")}</td><td class="mono">${esc(c.context || "")}</td><td>${c.install_exit ?? ""}</td></tr>`).join("")}</tbody></table>` : "";
-  const runs = p.runs.length ? `<h3>ScriptRunner runs <span class="muted">(${p.runner_warnings} warning/error lines)</span></h3><table class="grid"><thead><tr><th>Time</th><th>Update file</th><th>Install exit</th><th>Runner exit</th><th>Errors</th></tr></thead><tbody>${p.runs.map((x) => `<tr class="click" data-event="${x.event}"><td>${esc(x.time || "")}</td><td class="mono">${esc(x.file || "")}</td><td>${x.install_exit ?? ""}</td><td>${x.runner_exit ?? ""}</td><td class="mono">${esc(x.errors.join(" | "))}</td></tr>`).join("")}</tbody></table>` : "";
-  const inst = p.installs.length ? `<h3>Install logs</h3><table class="grid"><thead><tr><th>Time</th><th>Product</th><th>Status</th><th>File</th></tr></thead><tbody>${p.installs.map((i) => `<tr${i.event != null ? ` class="click" data-event="${i.event}"` : ""}><td>${esc(i.time || "")}</td><td>${esc(i.product || "")}</td><td>${i.status ?? ""}</td><td class="mono">${esc(i.file)}</td></tr>`).join("")}</tbody></table>` : "";
-  $("pmpc-list").innerHTML = (checks + runs + inst) || '<p class="muted">No Patch My PC client logs in this package.</p>';
+  const ok = (x) => x == null || x === 0 || x === 1641 || x === 3010;
+  const row = (ev) => ev != null ? ` class="click" data-event="${ev}"` : "";
+  const table = (head, rows) => `<table class="grid"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  const fold = (k, title, body) => `<details class="grp" data-k="pmpc:${k}"><summary><span class="gt">${title}</span></summary><div class="grp-body">${body}</div></details>`;
+  const n = p.apps.length + p.runs.length + p.installs.length;
+  $("pmpc-note").textContent = n ? `${p.apps.length} apps checked, ${p.runs.length} installations. installed = the checked version is there; update needed = an older version is there; not applicable = neither is there.` : "";
+  const name = (x) => `${x.app || x.product || ""} ${x.version || x.app_version || ""}`.trim() || x.file || "ScriptRunner";
+  const remark = (x) => [x.failed && "failed", x.gone_after && `previous version no longer detected afterwards${x.back ? ` (until ${x.back})` : ""}`, x.failed && x.resolved && "found or installed again later", ...x.errors].filter(Boolean).join("; ");
+  const apps = p.apps.length ? table(["App", "Checked version", "State", "Last check", "Remark"], p.apps.map((a) => `<tr${row(a.last_event)}><td><b>${esc(a.app)}</b></td><td class="mono">${esc(a.version)}</td><td><span class="badge ${PMPC_CLS[a.state] || ""}">${esc(a.state)}</span></td><td>${esc(a.last || "")}</td><td class="muted">${esc(a.note)}</td></tr>`)) : "";
+  const failed = p.runs.filter((x) => x.failed).length;
+  const runs = p.runs.length ? fold("runs", `Installations (${p.runs.length}, ${failed} failed)`, `<p class="muted">ScriptRunner log: ${p.runner_warnings} warnings/errors, ${p.runner_noise} harmless lines.</p>` + table(["Start", "App", "Action", "Exit", "Setup file", "Remark"], p.runs.slice().reverse().map((x) => `<tr${row(x.event)}><td>${esc(x.time || "")}</td><td>${esc(name(x))}</td><td>${esc(x.action || "")}</td><td>${x.failed ? `<span class="badge b">${x.install_exit ?? x.runner_exit}</span>` : (x.install_exit ?? x.runner_exit ?? "–")}</td><td class="mono">${esc(x.file || "")}</td><td>${esc(remark(x))}</td></tr>`))) : "";
+  const inst = p.installs.length ? fold("logs", `Install logs (${p.installs.length})`, table(["End", "Product", "Status", "File"], p.installs.map((i) => `<tr${row(i.event)}><td>${esc(i.time || "")}${i.date_unclear ? " (day/month unclear)" : ""}</td><td>${esc(i.product || "")} ${esc(i.version || "")}</td><td>${ok(i.status) ? (i.status ?? "–") : `<span class="badge b">${i.status}</span>`}</td><td class="mono">${esc(i.file)}</td></tr>`))) : "";
+  const hist = p.checks.length ? fold("history", `History: all checked versions (${p.checks.length})`, table(["App", "Version", "State", "Detection", "Requirement", "Checks", "First / last check", "Last found", "Install exit"], p.checks.slice().sort((a, b) => b.last_event - a.last_event).map((c) => `<tr${row(c.last_event)}><td>${esc(c.app)}</td><td class="mono">${esc(c.version)}</td><td>${esc(c.current ? c.state : `superseded (${c.state})`)}</td><td>${f(c.detection)}</td><td>${f(c.requirement)}</td><td>${c.checks}</td><td>${esc(c.first || "")} – ${esc(c.last || "")}</td><td>${esc(c.last_found || "–")}</td><td>${c.install_exit ?? "–"}</td></tr>`))) : "";
+  const other = p.other_logs.length ? `<p class="muted">Other logs in these folders, not written by Patch My PC: ${p.other_logs.map(([x, c]) => `${esc(x)} (${c} entries)`).join(", ")}</p>` : "";
+  $("pmpc-list").innerHTML = (apps + runs + inst + hist + other) || '<p class="muted">No Patch My PC client logs in this package.</p>';
 }
 
 function openFlow(i) {
@@ -703,7 +742,7 @@ function resetLog() {
 }
 async function loadSources() {
   const list = await invoke("log_sources");
-  $("log-source").innerHTML = '<option value="">all sources</option>' + list.map((s) => `<option value="${esc(s.source)}">${esc(s.source)} (${s.events})</option>`).join("");
+  $("log-source").innerHTML = '<option value="">all sources</option>' + list.map((s) => `<option value="${esc(s.source)}">${esc(s.label)} (${s.events})</option>`).join("");
 }
 async function fetchPage(p) {
   if (log.pages.has(p) || log.pending.has(p)) return;
@@ -1054,7 +1093,7 @@ function renderRowDetail(d) {
   ex.selLine = d.line;
   const fs = d.findings.map((f) => `<div class="card ${f.severity}"><h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}</h3>
     <dl><dt>Rule</dt><dd>${esc(f.rule_id)}${f.finding != null ? ` · <a class="ref-finding ref" data-finding="${f.finding}">go to finding</a>` : ""}</dd>
-    <dt>Cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd>
+    <dt>Usual cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd>
     ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
   $("ex-detail").innerHTML = `<div class="muted">Row ${d.line}${d.event != null ? ` · <a class="ref" data-log="${d.event}">in the Logs view</a>` : ""}</div>
     <pre>${withCodes(d.text)}</pre>

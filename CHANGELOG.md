@@ -1,5 +1,156 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.7.0] - 2026-12-23
+
+### Added
+- **Patch My PC: what applies now** (#14). One row per app with the version
+  checked now, its state, the last check and a remark: last installation with
+  exit code, an app that disappeared ("26.1.45 no longer found since …, last
+  found …"), an app that is no longer checked. Installations, install logs and
+  all earlier versions ("superseded") are folded below. JSON: `pmpc.apps`; per
+  check `current`, `superseded_by`, `last_found`, `lost`, `product_codes`,
+  `changes` with time and result; per run `vendor`, `product`, `version`,
+  `action`, `app_id`, `log`, `failed`, `resolved`, `gone_after`.
+- Rules `PMPC-INSTALL-FAILED` (warning) and `PMPC-INSTALL-FAILED-RESOLVED`
+  (context: the app was found or installed again later) with exit code and time.
+- **State of a finding**: active, recurring, historical (last seen more than 7
+  days before the end of the package), resolved or unknown (no time stored). A
+  later success resolves a failure: same app, same update, same product, same
+  installer log. A resolved finding moves to Context and names the event. The
+  head of the report counts the active ones first; each finding shows first
+  seen, last seen and the last success (#40).
+- **Evidence of a finding**: confirmed, probable, possible or insufficient
+  evidence, with the reason in a sentence. Only a confirmed cause is headed
+  "Cause", the others "Likely cause" or "Possible cause" (#41, #31).
+- An assessment for this package stands first in every finding, for example
+  whether the restart asked for by 3010/1641 took place, or that an internal
+  Windows Update code belongs to no failed scan, download or installation (#23, #43).
+- App flows show assignment, detection, download, installation, exit code,
+  detection afterwards and the final state of the last attempt; stored states
+  of an app are kept apart by user and revision (#30).
+- Connection errors name the proxy settings found in the package.
+- New rules: failed update installations of the System log (event 20) (#38);
+  MDM sync without connection, over with the next good sync (#34).
+- Rule fields `resolved_by`, `needs`, `matters_with`, `confidence`, `restart`,
+  `network`, `code_context` and sentences for `correlate` (docs/RULES.md).
+- The window suggests a file name with host name and day when a report is saved
+  (`norn-trace-report_<host>_<day>.html`); with Mask on day and time only.
+- **Secrets are masked** (#4): passwords, tokens, keys, cookies, authorization
+  headers, credentials in URLs, proxy settings and command lines, private keys
+  and recovery passwords become `<redacted:KIND>` in every output. The patterns
+  come from norn-collect (`norn_core::secrets`). The report counts them per kind
+  (JSON: `secrets`), without values; "reveal" cannot bring them back.
+- With Mask on, the search looks through the text without its secrets: a secret
+  is no hit, and nothing next to a hit shows one.
+- Registry strings written as bytes (`hex(2)`, `hex(7)`) are scanned after
+  they were decoded.
+- A binary value of a registry export with no byte on its first line (`hex:\`,
+  a long name) is masked with all its lines.
+- The line below such a value that holds no bytes keeps its beginning; the name of
+  a secret on it was cut and its value left readable.
+- A value in quotes that are not closed on its line is masked to the end of the
+  line, or to the closing quote a few lines further down; here-strings of
+  PowerShell too (#12).
+- A value whose closing quote is missing no longer takes the name of the next
+  secret with it, which left the value of that name readable (#12).
+- The name behind such a value stays whole, with its quote or as a switch
+  (`--DbPassword`).
+- Indented lines below such a value go with it when its line is full: a second
+  value on that line may have been wrapped.
+- A value told in words (`the password is "…`) behind a quote that stays open is
+  masked when an address follows on its line, too.
+- A password by position (`net use`, `net user`) behind a quote that is closed
+  on a later line, with text behind it that ends no command, is masked on its
+  line (#12).
+- A value that begins with a token of its own (a JWT, an access token) is masked
+  as a whole, not only the token (#12).
+- The name of a secret that is glued to such a token without a blank
+  (`|`, `/`, `+`) stays, and its value is masked: the rest of a value of several
+  words was left readable.
+- A search hit in a binary file next to a run of characters longer than the part
+  that is searched for secrets shows the search term alone (#13), and so does a
+  hit on a line of nothing but base64 (a line of a private key).
+- Names are masked in the version, app ID and package of an app and in the OS
+  facts as well; version numbers, GUIDs and product codes stay readable.
+- **Hosts of proxy settings and of cloud resources are masked**: proxy servers,
+  exceptions and the address of the proxy script, and hosts with a name the
+  customer chose (`<name>.blob.core.windows.net`, `<name>.sharepoint.com`,
+  `<name>.vault.azure.net` and the like).
+
+### Changed
+- Patch My PC states: `up to date` is now `installed`; new are `install failed`,
+  `no longer found` and `not checked after install`.
+- A single failed Windows update is a warning, no blocker.
+- The sources of a finding are one line; files of one kind are put together
+  ("WindowsUpdate.*.etl, 161 files, 6313×"), the single files are folded (#23).
+- Codes show their general Windows text first; the text of a component
+  (Windows Update, MDM enrollment) follows only where that component logged it (#27).
+- With masking off, evidence, timeline, Explorer, search and Event Logs show the
+  text of the package as before; texts derived from it (flows, app state,
+  remediation output, repeated errors) stay without secrets.
+- With Mask on, the names of the log sources in the window, the sources of
+  "Unmatched errors" and provider and channel in the event list are masked too.
+
+### Fixed
+- **Remediations: state per run** (#16, #17, #21, #22). The call of `agentexecutor.exe`
+  names a `….timeout` file and is no timeout any more. Each run (detection,
+  remediation, detection afterwards) is read as one unit with exit codes, start
+  and duration; three script starts no longer count as three runs, and the result
+  or the error text of one policy is no longer given to another. States: compliant, not compliant,
+  remediated, remediation failed, script error, timeout, unknown, from the last
+  run with a result; earlier runs are history. JSON: `run_list`, `history`,
+  `problem_present`, `result_run`; the values of `state` have changed.
+- Remediations: `RunAsAccount` 1 is system, 2 is user; the `RemediationExitCode`
+  of the result JSON does not replace the exit code of the script (#18).
+- Remediations: the output of a script is shown in full from AgentExecutor.log;
+  HealthScripts.log has only its last line, which often is not the reason (#17).
+- Remediations: a detection script with a syntax error and a result that could
+  not be read are a script error, not "not compliant" or "compliant" (#19).
+- `REMEDIATION-FAILED` and `SCRIPT-STDERR` look at the run (#20): failures of the
+  last run are warnings, earlier ones context (`REMEDIATION-FAILED-BEFORE`), broken
+  scripts `REMEDIATION-SCRIPT-ERROR`; error output with exit code 0 is context
+  (`SCRIPT-STDERR-EXIT-0`). One finding per script. The flow outcome of a
+  remediation is that of its last run.
+- **Patch My PC logs** (#14): runs of ScriptRunner 2.1.67 and later show their
+  setup file; installations are matched by product and version instead of
+  digits in the file name, so the exit code appears at the right app and only
+  there; a product code in the detection line no longer splits an app into two
+  rows; device and user checks of the same app are kept apart; harmless "module
+  name" lines are counted apart from warnings; logs of other scripts in the
+  same folders are listed as such.
+- **MSI logs of systems that write the day first** (`30/07/2026`) had no time,
+  and `05/08/2026` the wrong one. The order now comes from the log, other logs
+  of the same minute, the file time or the other MSI logs; without any of these
+  the log is listed under "Gaps". Applies to every MSI log.
+- A package whose logs state no time zone says "local" instead of "?" and
+  "UTC". The constant `+000` of the Patch My PC branding log is no zone; it
+  used to reduce the period of the package to that log.
+- False alarms: a timed-out step of a deployment script was an installer
+  timeout; "not detected" after an uninstall was a failure; internal trace
+  lines of the setup experience were Autopilot blockers; clearing leftover
+  blocks was a failed update download; reading a CSP node that does not exist
+  was a failed command; "no updates" (0x80240024) was an orchestrator error (#24, #25, #29, #33, #35, #36).
+- 0x8024001E is compared with shutdowns instead of being a failed download (#29).
+- 0x80070002 no longer points to the Intune package by itself (#28).
+- Timeouts of other services (MDM sync, certificates) are no app download (#34).
+- dsregcmd run as the computer account no longer reports a missing PRT of the
+  user, and an empty MdmUrl counts only if the device is not managed (#26).
+- A time jump is a warning only if the System log does not rule it out (#37).
+- **Known names were not masked at all in a package with very many names** (#11),
+  and masking took far longer the more names there were. Names are looked up
+  one by one now.
+- A private key without its end no longer takes ordinary lines, or the name of
+  the next field of a record, with it. An encrypted key without its end is
+  masked as a whole.
+- A secret that goes on over several fields of a record no longer takes the names
+  of these fields with it.
+- Lines that stand several times in one log are real repetitions and are counted;
+  only the copy of a rotated log is merged.
+- A finding of a remediation names the reason of its last run.
+- Report on a narrow window: long source names no longer widen the page.
+
 ## [0.6.6] - 2026-12-18
 
 ### Added
