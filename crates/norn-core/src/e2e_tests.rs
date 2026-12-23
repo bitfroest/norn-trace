@@ -2383,6 +2383,10 @@ fn platform_scripts_name_their_account() {
         );
         add(&end(4, how), 11);
     }
+    // the agent calls it failed although the exit code is 0
+    add(&start(6), 11);
+    add("Powershell execution is done, exitCode = 0", 11);
+    add(&end(6, "Failed"), 11);
     // cut off
     add(&start(5), 11);
 
@@ -2401,6 +2405,7 @@ fn platform_scripts_name_their_account() {
         (3, "unknown", "Exit 7"),
         (4, "system", "Success"),
         (5, "unknown", "Started"),
+        (6, "unknown", "Failed"),
     ] {
         let f = flow(n);
         let x = f.execution.as_ref().unwrap();

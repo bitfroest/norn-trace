@@ -1136,7 +1136,8 @@ pub fn outcome(f: &Flow) -> String {
                 _ => out,
             })
             .into(),
-        // the exit code says more than the result the agent makes of it
+        // the exit code of a failure says more than the result the agent makes of
+        // it; after exit code 0 the agent can still call the run failed
         "script" => f
             .steps
             .iter()
@@ -1144,7 +1145,7 @@ pub fn outcome(f: &Flow) -> String {
                 "start" => "Started".into(),
                 "exit" if s.status == "0" => "Success".into(),
                 "exit" => format!("Exit {}", s.status),
-                "result" if out == "Started" => s.status.clone(),
+                "result" if !out.starts_with("Exit ") => s.status.clone(),
                 _ => out,
             }),
         _ => {
