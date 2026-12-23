@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- The unit tests give the same result on Windows machines that have the ETW
+  providers of the test data installed (#53).
+
 ## [0.7.0] - 2026-12-23
 
 ### Added
