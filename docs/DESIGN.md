@@ -105,6 +105,54 @@ needs a reason in its pull request.
    - Known names are looked up word by word, not with one pattern of all of
      them: the number of names in a package has no limit.
 
+## App attempts (IME Win32/WinGet apps)
+
+`flows.rs` reads the lines, `attempts.rs` is the state machine over them.
+
+- Stages: Detection → Applicability → Download → Installation → Exit code
+  (`Result` for WinGet apps, which have none) → Detection afterwards. An attempt
+  only moves forwards; a line of an earlier stage begins a new one. A check
+  without download or installation is no attempt.
+- An attempt is known by app, revision and session. The session is the
+  `userId` of `Processing user session N` on the same thread; the revision
+  comes from the handler lines or the `IMECache\<app>_<revision>` folder. A
+  thread keeps app and session over the rotation of its log, but not over a
+  restart of the agent.
+- What was open ends with `[V3Processor] Processing subgraph with app ids: …`
+  (the agent begins to process the app) and with a start of the agent. A second
+  launch inside one handler (return code "Retry") is an attempt of its own.
+- `unknown` when a stage that has to be there is not in the logs: start of the
+  installation, result of a download, exit code, detection after a successful
+  exit code, or whether it was an uninstallation. The stage is named. A failed
+  exit code needs no detection afterwards.
+- Between download and installation the agent runs the detection once more.
+  When no installation follows, that detection belongs to the next check.
+- Exit code of a PSAppDeployToolkit log: it belongs to the installation of the
+  agent that is running, if there is exactly one. Alone it is an attempt whose
+  detection afterwards is missing.
+- Applicability: the requirement lines before the result
+  (`applicationRequirementMetadata…, applicability: X`, `Checked … result of
+  requirementMet: False`) name what was not met.
+- Older agents have no handler lines: `ExecManager: processing targeted app
+  (name='…', id='…') with intent=N`, `===Step=== Start to Present app <id>`,
+  `Detection rules`, `Check applicability`, `Check Extended requirement rules`,
+  `Download`, `Execute retry N`, `Detection rules after Execution`. The result
+  is the `Completed detectionManager …, applicationDetectedByCurrentRule` lines
+  below a step; every rule has to be met. Wording from a public log: Niall
+  Brady, "Troubleshooting application deployment failures during the Enrollment
+  Status Page" (2020,
+  <https://www.niallbrady.com/2020/06/10/troubleshooting-application-deployment-failures-during-the-enrollment-status-page-for-windows-autopilot/>).
+- Relations: `FlatDependencies` of a policy (`Get policies = […]`), `Type` 0
+  dependency, 1 supersedence; `Action` 0 the app has to be there, 10 it is
+  installed first, 100 update. Observed next to what the agent did, not
+  documented; other numbers are shown as numbers.
+- Stored state (`Win32Apps\<user>\<app>_<revision>\EnforcementStateMessage`): it
+  carries no time. It is connected with the last attempt of the same revision
+  and session whose error code agrees (the code the agent reported, the exit
+  code, its HRESULT, or 0x87D1041C for "not detected after the installation").
+  The zero GUID is the device; a state of the device is not connected with an
+  attempt in the session of a user, although both can be the same installation.
+
 ## Remediations (IME HealthScripts)
 
 What the client keeps, and what `remediations.rs` reads:

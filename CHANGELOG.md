@@ -3,6 +3,26 @@
 ## [Unreleased]
 
 ### Added
+- **Every attempt of an app stands for itself** (#39). An attempt goes from the
+  check over download, installation and exit code to the detection afterwards,
+  told apart by app, revision and session of the agent. It is `succeeded`,
+  `failed` or `unknown`; unknown names the stage that is not in the logs
+  (restart in the middle, start lost by the rotation, log ends) and is never
+  counted as failed. HTML report and window fold the earlier attempts and show
+  the last one, Markdown and LLM export list them ("App attempts"). JSON:
+  `attempts` per flow.
+- **Applicability is a stage of its own** (#39), with the requirement that was
+  not met where a line of the check names it. An app that was only checked shows
+  its detection and its applicability.
+- **Dependencies and supersedence** of an app, from the policies in the agent
+  log, and the dependency that keeps an app from being installed (#39). JSON:
+  `relations` per flow.
+- The enforcement state of the registry names the attempt it reports, and the
+  attempt shows it, when revision, session and error code agree (#39). JSON:
+  `stored` per attempt, `attempt` per app state.
+- Agents before `AppWorkload.log` (steps in `IntuneManagementExtension.log`,
+  no handler lines) give the same stages, including the detection afterwards
+  (#39).
 - **Remediations without a name say what they are about** (#74). The client does
   not know the display name, but many scripts write a transcript named after
   them. The name of that file stands next to the short id in the reports and in
@@ -54,6 +74,8 @@
   to it "reveal" or "redact", without the eye and monkey icons (#76).
 
 ### Fixed
+- Lines without an app id right after the rotation of an agent log are assigned
+  to the app of their thread; an exit code there was lost (#39).
 - Every time in the reports names its zone. Missing were the column "App log" of
   the app tables, the steps, stages and earlier attempts of the flows (JSON:
   `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the

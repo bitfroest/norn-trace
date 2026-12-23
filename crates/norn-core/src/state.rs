@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// One app of the deployment state.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct AppState {
     /// "MSI (EnterpriseDesktopAppManagement)" | "Win32 (IME)"
     pub kind: &'static str,
@@ -37,6 +37,8 @@ pub struct AppState {
     pub context: String,
     /// Outcome in the app log with its time, "" if the log does not name the app.
     pub log_state: String,
+    /// The attempt in the log this state reports ("2 of 3"), "" if none fits.
+    pub attempt: String,
 }
 
 impl AppState {
@@ -174,6 +176,7 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                 file: file.to_string(),
                 context: String::new(),
                 log_state: String::new(),
+                attempt: String::new(),
             });
         } else if let Some(c) = w32.captures(key) {
             for v in &vs {
@@ -198,22 +201,14 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                     package: String::new(),
                     key: key.to_string(),
                     file: file.to_string(),
-                    context: ime_context(&c[1]),
+                    context: crate::flows::session_text(&c[1]),
                     log_state: String::new(),
+                    attempt: String::new(),
                 });
             }
         }
     }
     out
-}
-
-/// User part of an IME registry key; the zero GUID is the device.
-fn ime_context(user: &str) -> String {
-    if user.bytes().all(|b| b == b'0' || b == b'-') {
-        "device".into()
-    } else {
-        format!("user {user}")
-    }
 }
 
 /// Product names by ProductCode from MsiInstaller events ("Product: NAME --"

@@ -500,6 +500,19 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             for s in f.steps.iter_mut() {
                 s.detail = m(&s.detail);
             }
+            let attempts = f.attempts.iter_mut().flat_map(|a| &mut a.stages);
+            for s in f.history.iter_mut().chain(attempts) {
+                s.state = m(&s.state);
+            }
+            for a in f.attempts.iter_mut() {
+                a.session = m(&a.session);
+                if let Some(x) = a.execution.as_mut() {
+                    x.user_id = x.user_id.as_ref().map(|v| m(v));
+                }
+            }
+            for x in f.relations.iter_mut() {
+                x.name = x.name.as_ref().map(|n| m(n));
+            }
             f
         })
         .collect();

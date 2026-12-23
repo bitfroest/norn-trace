@@ -3121,6 +3121,16 @@ fn tokens_stay_visible_in_rendered_markdown() {
     for h in r.flows[0].history.iter_mut() {
         h.state = t();
     }
+    for h in r.flows[0].attempts.iter_mut().flat_map(|a| &mut a.stages) {
+        h.state = t();
+    }
+    r.flows[0].attempts[0].session = t();
+    r.flows[0].relations = vec![crate::model::AppRelation {
+        kind: "dependency".into(),
+        rule: t(),
+        app: APP.into(),
+        name: some(),
+    }];
     r.clusters = vec![crate::report::ClusterOut {
         pattern: t(),
         source: t(),
@@ -3205,6 +3215,7 @@ fn tokens_stay_visible_in_rendered_markdown() {
         file: t(),
         context: t(),
         log_state: t(),
+        attempt: String::new(),
     }];
     r.os = vec![crate::state::OsFact {
         label: t(),
@@ -3328,4 +3339,79 @@ fn equal_dsregcmd_outputs_are_listed_once() {
             "dsregcmd: AzureAdJoined: YES"
         ]
     );
+}
+
+/// The reports show every attempt, what is missing in it, the app it depends on
+/// and the stored state; the name of a user in none of it with Mask on (#39).
+#[test]
+fn reports_show_every_attempt() {
+    const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+    const NEEDED: &str = "11111111-aaaa-4bbb-8ccc-000000000002";
+    const KIM: &str = "99999999-aaaa-4bbb-8ccc-000000000001";
+    let start = format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 2.");
+    let lines = [
+        "[Win32App] profile C:\\Users\\kimdoe\\AppData".to_string(),
+        format!("Get policies = [{{\"Id\":\"{APP}\",\"Name\":\"Widget of kimdoe\",\"Version\":2,\"Intent\":3,\"FlatDependencies\":[{{\"Action\":10,\"AppId\":\"{APP}\",\"ChildId\":\"{NEEDED}\",\"Type\":0,\"Level\":0}}]}},{{\"Id\":\"{NEEDED}\",\"Name\":\"Runtime of kimdoe\",\"Version\":1,\"Intent\":0}}]"),
+        format!("[Win32App] ..................... Processing user session 1, userId: {KIM}, userSID:  ..................... "),
+        start.clone(),
+        "[Win32App] Launch Win32AppInstaller in machine session".into(),
+        "[Win32App] lpExitCode 1603".into(),
+        "[Win32App] lpExitCode is defined as Failed".into(),
+        format!("[Win32App][V3Processor] Processing subgraph with app ids: {APP}"),
+        start,
+        "[Win32App] Launch Win32AppInstaller in machine session".into(),
+        format!("[Win32App][V3Processor] Processing subgraph with app ids: {APP}"),
+        format!("[Win32App][ActionProcessor] App with id: {APP} to install is blocked on dependency app with id: {NEEDED}. The app will not be enforced."),
+    ];
+    let log: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| cm_record(l, i, 1))
+        .collect();
+    let reg = format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\{KIM}\\{APP}_2\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{{\\\"EnforcementState\\\":5000,\\\"ErrorCode\\\":-2147023293,\\\"TargetingMethod\\\":0}}\"\r\n");
+    let input = tmp("attempts").join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/AppWorkload.log", log.into_bytes()),
+            ("Registry/ime.reg", reg.into_bytes()),
+        ]),
+    )
+    .unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [false, true] {
+        let r = crate::report::build(&a, masked);
+        let json = crate::report::to_json(&r);
+        let html = crate::render::html(&r);
+        let md = crate::render::markdown(&r);
+        let llm = crate::render::llm(&r);
+        for text in [&html, &md, &llm] {
+            for want in [
+                "Attempt 1 of 2: failed",
+                "Attempt 2 of 2: unknown, not in the logs: Exit code",
+                "registry: state 5000, error 0x80070643",
+                "dependency: ",
+                "installed first",
+            ] {
+                assert!(text.contains(want), "{want}\n{text}");
+            }
+        }
+        // the earlier one is folded, the last one is open
+        assert!(html.contains("<summary>1 earlier attempt</summary>"));
+        assert!(md.contains("blocked by "));
+        assert!(json.contains("\"attempt\": \"1 of 2\""), "{json}");
+        for text in [&json, &html, &md, &llm] {
+            assert_eq!(text.contains("kimdoe"), !masked);
+        }
+        let x = &r.flows[0].attempts[0];
+        assert_eq!(x.session.contains(KIM), !masked, "{}", x.session);
+    }
+    // a names file reaches the relations too
+    a.apply_names(&[(NEEDED.to_string(), "Fabrikam Runtime".to_string())].into());
+    let md = crate::render::markdown(&crate::report::build(&a, true));
+    assert!(md.contains("dependency: Fabrikam Runtime (installed first)"));
 }
