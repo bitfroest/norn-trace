@@ -2244,6 +2244,13 @@ fn the_name_behind_an_open_quote_stays_whole() {
         out,
         format!("pwd='{r} \"DbPassword\": \"{r}\", \"id\": 3}}")
     );
+    // the quote of that name may be escaped: the name stays whole as well
+    let (out, _) =
+        mask_secrets("pwd='ab1 \\\"DbPassword\\\": \\\"Zk8q#cc\n  Zk9q\\\", \\\"id\\\": 3}");
+    assert_eq!(
+        out,
+        format!("pwd='{r} \\\"DbPassword\\\": \\\"{r}\\\", \\\"id\\\": 3}}")
+    );
     // what is glued to a name without a quote of its own belongs to the value
     // and so does a quote in the middle of it
     for glued in ["Zk7qpwd: ", "\"Zkabpwd\": "] {
