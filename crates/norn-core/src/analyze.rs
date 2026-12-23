@@ -712,11 +712,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         .filter(|s| *s != "dsregcmd")
         .chain((!dsreg_out.is_empty()).then_some("dsregcmd"))
         .collect();
-    // a log that begins late is the normal case (rotation) and no reason for a
-    // lower level; one that ends early is
+    // a log that begins late is the normal case (rotation) and no gap; one that
+    // ends early is
     gaps.extend(periods.end_early);
-    let areas = crate::areas::db().levels(&names, &gaps);
-    gaps.extend(periods.start_late);
+    let mut areas = crate::areas::db().levels(&names, &gaps);
+    crate::areas::db().note(&mut areas, &periods.start_late);
     gaps.extend(crate::areas::db().missing(&names));
 
     // product names of the MSI apps from the MsiInstaller events

@@ -691,7 +691,7 @@ const GAP_KINDS = { "missing": "Missing", "damaged": "Damaged or unreadable", "c
 const gapHead = (g, before) => before && before.kind === g.kind ? "" : `<div class="muted">${esc(GAP_KINDS[g.kind] || g.kind || "")}</div>`;
 function renderSources() {
   $("gap-cnt").textContent = report.gaps.length;
-  const areas = `<p class="muted">Complete: the sources the area is judged by are in the package and were read. Sources that only add detail may still be absent.</p><table class="grid"><thead><tr><th>Area</th><th>Sources</th><th>Why</th></tr></thead><tbody>${report.areas.map((a) => `<tr><td>${esc(a.title)}</td><td>${esc(a.level)}</td><td class="muted">${esc(a.reasons.join("; "))}</td></tr>`).join("")}</tbody></table>`;
+  const areas = `<p class="muted">Complete: the sources the area is judged by are in the package and were read. Sources that only add detail may still be absent.</p><table class="grid"><thead><tr><th>Area</th><th>Sources</th><th>Details</th></tr></thead><tbody>${report.areas.map((a) => `<tr><td>${esc(a.title)}</td><td>${esc(a.level)}</td><td class="muted">${esc([...a.reasons, ...a.notes].join("; "))}</td></tr>`).join("")}</tbody></table>`;
   $("gap-list").innerHTML = areas + (report.gaps.map((g, i, l) => `${gapHead(g, l[i - 1])}<div class="card warning"><h3>${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>');
   $("time-note").textContent = report.summary.time_note || "All sources carry a time zone.";
   $("dev-cnt").textContent = report.device.length;

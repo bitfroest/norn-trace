@@ -223,9 +223,9 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
             match evtx::parse(&f.data, &source, &f.path) {
                 Ok(r) => {
                     p.note = format!("{} entries read, {} kept", r.total, r.events.len());
+                    p.span = r.span;
                     if r.errors > 0 {
                         p.note.push_str(&format!(", {} corrupt", r.errors));
-                        p.span = r.span;
                         p.corrupt = r.errors;
                     }
                     p.events = r.events;

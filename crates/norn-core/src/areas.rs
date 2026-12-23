@@ -82,6 +82,17 @@ pub struct AreaLevel {
     pub level: Level,
     /// The sources that decide it, each with its state; empty if complete.
     pub reasons: Vec<String>,
+    /// From when on its sources have entries, if one begins late. That is
+    /// normal with rotation and does not change the level.
+    pub notes: Vec<String>,
+}
+
+impl AreaLevel {
+    /// The reasons and the notes in one line.
+    pub fn details(&self) -> String {
+        let all = self.reasons.iter().chain(&self.notes);
+        all.map(String::as_str).collect::<Vec<_>>().join("; ")
+    }
 }
 
 /// The areas that are not complete, in one line ("" if all are).
@@ -107,7 +118,8 @@ const TOLERANCE_HOURS: i64 = 24;
 /// Logs that do not cover the period of the others.
 #[derive(Default)]
 pub struct Periods {
-    pub start_late: Vec<Gap>,
+    /// `Expected::id` and what is to be said about it.
+    pub start_late: Vec<(String, String)>,
     pub end_early: Vec<Gap>,
 }
 
@@ -151,13 +163,7 @@ impl Areas {
             return out;
         };
         let time = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S UTC").to_string();
-        let gap = |x: &Expected, why: String, impact: &str| Gap {
-            kind: GapKind::Period,
-            sources: x.names.clone(),
-            what: x.gap.as_ref().map_or(&x.names[0], |g| &g.what).clone(),
-            why,
-            impact: impact.into(),
-        };
+        let what = |x: &Expected| x.gap.as_ref().map_or(&x.names[0], |g| &g.what).clone();
         for (x, first, last) in logs {
             if first - start > Duration::hours(TOLERANCE_HOURS) {
                 let more = |s: &Span| {
@@ -168,30 +174,25 @@ impl Areas {
                     g.kind == GapKind::Cut && g.sources.iter().any(|s| x.source.is_match(s))
                 };
                 let why = if spans.iter().any(more) || gaps.iter().any(cut) {
-                    "; older entries were overwritten or cut"
+                    " (older entries were overwritten or cut)"
                 } else {
                     ""
                 };
-                out.start_late.push(gap(
-                    x,
-                    format!(
-                        "no entries before {}, other logs begin {}{why}",
-                        time(first),
-                        time(start)
-                    ),
-                    "what happened before that is not in this log",
-                ));
+                let note = format!("{}: no entries before {}{why}", what(x), time(first));
+                out.start_late.push((x.id.clone(), note));
             }
             if end - last > Duration::hours(TOLERANCE_HOURS) {
-                out.end_early.push(gap(
-                    x,
-                    format!(
+                out.end_early.push(Gap {
+                    kind: GapKind::Period,
+                    sources: x.names.clone(),
+                    what: what(x),
+                    why: format!(
                         "no entries after {}, other logs go on until {}",
                         time(last),
                         time(end)
                     ),
-                    "the latest state is not in this log",
-                ));
+                    impact: "the latest state is not in this log".into(),
+                });
             }
         }
         out
@@ -232,6 +233,16 @@ impl Areas {
             .iter()
             .map(|a| self.level(a, names, gaps))
             .collect()
+    }
+
+    /// Say from when on the logs an area is judged by have entries.
+    pub fn note(&self, levels: &mut [AreaLevel], start_late: &[(String, String)]) {
+        for l in levels {
+            let area = self.areas.iter().find(|a| a.id == l.id);
+            let of = |id: &String| area.is_some_and(|a| a.required.contains(id));
+            let notes = start_late.iter().filter(|(id, _)| of(id));
+            l.notes.extend(notes.map(|(_, text)| text.clone()));
+        }
     }
 
     fn level(&self, area: &Area, names: &[&str], gaps: &[Gap]) -> AreaLevel {
@@ -284,6 +295,7 @@ impl Areas {
                 (true, false) => Level::Partly,
             },
             reasons,
+            notes: Vec::new(),
         }
     }
 
@@ -426,11 +438,9 @@ mod tests {
         let ime = "intunemanagementextension";
         let of = |spans: &[Span]| {
             let p = db().periods(spans, &[]);
-            let why = |l: Vec<Gap>| l.into_iter().map(|g| (g.sources[0].clone(), g.why));
-            (
-                why(p.start_late).collect::<Vec<_>>(),
-                why(p.end_early).collect::<Vec<_>>(),
-            )
+            let early = p.end_early.into_iter();
+            let early = early.map(|g| (g.sources[0].clone(), g.why));
+            (p.start_late, early.collect::<Vec<_>>())
         };
         let none = (vec![], vec![]);
         // two entries at both ends: quiet, not incomplete; a day says nothing
@@ -444,7 +454,7 @@ mod tests {
         let (late, early) = of(&[span("evtx:system", 0, 500), span(ime, 300, 500)]);
         assert!(late.len() == 1 && early.is_empty());
         assert!(
-            late[0].0 == ime && !late[0].1.contains("overwritten"),
+            late[0].0 == "ime" && !late[0].1.contains("overwritten"),
             "{late:?}"
         );
         let (late, _) = of(&[
