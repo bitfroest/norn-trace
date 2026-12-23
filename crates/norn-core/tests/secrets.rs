@@ -1095,6 +1095,15 @@ fn a_name_told_in_words_behind_another_name() {
     );
 }
 
+/// Rows of names glued to a value that begins with a placeholder.
+#[test]
+fn a_row_of_glued_names_takes_linear_time() {
+    for form in ["|pass:", "|pw=abcd", "|password=\"b", "|token:x_", "|pw: "] {
+        takes_linear_time("token=<redacted:jwt>", form, "");
+        takes_linear_time("token=abcd", form, "");
+    }
+}
+
 /// Every new form in one large text without line breaks, and once per line.
 #[test]
 fn the_new_forms_take_linear_time() {
@@ -1156,6 +1165,15 @@ fn the_new_forms_take_linear_time() {
         "password=\"a token=\n".into(),
         "password=\"a token='b\n".into(),
         "password=\"\ntoken=\")a\n".into(),
+        // names glued to a value without quotes
+        "token=abcd|password=\"b".into(),
+        "abcd|password=\"b".into(),
+        "token=abcd|pw: ".into(),
+        "token=abcd|password is ".into(),
+        "abcd|password=\"b\"c".into(),
+        "<redacted:jwt>|token=abcd|pw:a".into(),
+        "|pw=abcd".into(),
+        "<redacted:jwt>|pass:".into(),
         // keys without their end
         "-----BEGIN PRIVATE KEY-----\n".into(),
         format!("-----BEGIN PRIVATE KEY-----\n{LONG}\n"),
@@ -2039,6 +2057,129 @@ fn a_name_glued_to_a_replaced_token() {
     becomes(
         &format!("token={jwt}+Zk7|bypass=x next"),
         "token=<redacted:token> next",
+    );
+}
+
+/// The same behind a first value that no earlier step replaces (#52): it ends
+/// before the name, so that the value of that name goes as a whole.
+#[test]
+fn a_name_glued_to_a_value_without_quotes() {
+    let r = "<redacted:password>";
+    let t = "<redacted:token>";
+    let token = &LONG[..20];
+    for mark in ["|", "/", "#", "+"] {
+        for (glued, want) in [
+            (format!("{P}=\"two {S}\""), format!("{P}=\"{r}\"")),
+            (format!("{P}: '{S} x'"), format!("{P}: '{r}'")),
+            (format!("{P} = \"{S} x\""), format!("{P} = \"{r}\"")),
+            (format!("{P}: {S}"), format!("{P}: {r}")),
+            (format!("{P} is \"{S} x\""), format!("{P} is \"{r}\"")),
+            (format!("{P}=\"{S}\""), format!("{P}=\"{r}\"")),
+            // a look-alike before the name: the name behind it still counts
+            (format!("bypass=x|{P}=\"two {S}\""), format!("{P}=\"{r}\"")),
+        ] {
+            becomes(
+                &format!("token={token}{mark}{glued} next"),
+                &format!("token={t}{want} next"),
+            );
+        }
+    }
+    // a longer name: what stands before its last word goes with the value
+    becomes(
+        &format!("token={token}|Db_{P}=\"two {S}\" next"),
+        &format!("token={t}{P}=\"{r}\" next"),
+    );
+    // three in a row, and a first value too short to be one by itself
+    becomes(
+        &format!("token={token}|pw=\"a {S}\"|{P}=\"two {S}\" next"),
+        &format!("token={t}pw=\"{r}\"|{P}=\"{r}\" next"),
+    );
+    becomes(
+        &format!("token=a1|{P}: \"two {S}\" next"),
+        &format!("token={t}{P}: \"{r}\" next"),
+    );
+    // on a command line
+    becomes(
+        &format!("net user bob {S}|token:\n{token}"),
+        &format!("net user bob {r}token:\n{t}"),
+    );
+    becomes(
+        &format!("tool --{P} {S}|token=\"two {token}\" -q"),
+        &format!("tool --{P} {r}token=\"{t}\" -q"),
+    );
+}
+
+/// A value that only contains such a word stays whole.
+#[test]
+fn a_value_with_a_name_in_it_stays_whole() {
+    let part = &LONG[..12];
+    for v in [
+        // a key in base64
+        format!("{part}/token=="),
+        format!("{part}+{P}{part}="),
+        format!("{part}/{P}/{part}"),
+        // a path, a query string
+        format!("/run/secrets/db_{P}:{part}"),
+        format!("/cb?{P}={part}"),
+        format!("{part}|{P}={part}"),
+        // look-alikes, and a name whose value is none
+        format!("{part}|bypass=x"),
+        format!("{part}|compass=\"x"),
+        format!("{part}#{P}=true"),
+        format!("{part}#My{P}"),
+    ] {
+        becomes(&format!("token={v} next"), "token=<redacted:token> next");
+    }
+    // the end of a sentence, no name
+    becomes(
+        &format!("{P}=MySecret: \"some text\""),
+        &format!("{P}=<redacted:{P}> \"some text\""),
+    );
+    // text behind the quotes of the inner value is part of the first one
+    gone(&format!("token={part}|{P}=\"ab12\"{S} next"), S);
+    // ordinary lines with marks between their fields
+    for text in [
+        "result=0x0|user=bob|state=ok|pass: 12",
+        "Token acquired|user=bob|app=\"Contoso Portal\"",
+        "bypass=a|compass=\"north west\"|user=bob|token=none",
+    ] {
+        stays(text);
+    }
+    becomes(
+        &format!("a=1|token={part} |user=\"bob b\"|state=ok"),
+        "a=1|token=<redacted:token> |user=\"bob b\"|state=ok",
+    );
+}
+
+/// A name glued to a replaced token stays only when its value is masked: else
+/// both go with the token (#52).
+#[test]
+fn a_glued_name_whose_value_would_stay() {
+    let part = &LONG[..12];
+    let jwt = format!("eyJ{part}.eyJ{part}.{part}");
+    for glued in [
+        "|pw:ab1",
+        "|pass:ab12",
+        "|pw:/a/b1",
+        "|password=true",
+        "|password=ab1",
+        "/token:none",
+        "|password=\"ab12\"tail9",
+    ] {
+        becomes(
+            &format!("token={jwt}{glued} next"),
+            "token=<redacted:token> next",
+        );
+    }
+    // a switch behind it keeps its name
+    becomes(
+        &format!("--token {jwt},--{P} {S}"),
+        &format!("--token <redacted:jwt>,--{P} <redacted:{P}>"),
+    );
+    // the value of the second name is masked, the one of the first is not
+    becomes(
+        &format!("token={jwt}|pw:ab1|{P}=\"two {S}\" next"),
+        &format!("token=<redacted:token>{P}=\"<redacted:{P}>\" next"),
     );
 }
 

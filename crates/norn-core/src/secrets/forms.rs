@@ -4,8 +4,8 @@
 //! left alone is not read again for the next match.
 
 use super::{
-    at_record_end, ends_at_name, error_code, harmless, is_secret_name, kind_of, line_len, quoted,
-    value_len, word_len, Put, KEYS, LINE_END, SHORT,
+    at_record_end, cut_at_name, ends_at_name, error_code, harmless, is_masked_name, is_secret_name,
+    kind_of, line_len, quoted, value_len, word_len, Put, KEYS, LINE_END, SHORT,
 };
 use regex::Regex;
 use std::sync::OnceLock;
@@ -25,7 +25,12 @@ struct Forms {
     user_switch: Regex,
     p_switch: Regex,
     prose: Regex,
+    prose_here: Regex,
     prefixed: Regex,
+}
+
+fn prose_form() -> String {
+    format!(r#"(?i)({KEYS})(?:[ \t]+(?:is|was|ist|lautet):?[ \t]+|([ \t]+))(\\*["'])?"#)
 }
 
 fn forms() -> &'static Forms {
@@ -75,9 +80,8 @@ fn forms() -> &'static Forms {
             r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)(?:u|usr|user|user-?name|login)(?:[ \t]|[:=])"#,
         ),
         p_switch: re(r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)p(?:[ \t]+|[:=])(\\*["'])?"#),
-        prose: re(&format!(
-            r#"(?i)({KEYS})(?:[ \t]+(?:is|was|ist|lautet):?[ \t]+|([ \t]+))(\\*["'])?"#
-        )),
+        prose: re(&prose_form()),
+        prose_here: re(&format!("^(?:{})", prose_form())),
         // access tokens whose issuer marks them with a prefix
         prefixed: re(concat!(
             r"\b(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}",
@@ -520,7 +524,7 @@ fn credentials_len(value: &str, rest: &str) -> usize {
 
 /// Does a name have a value of its own? `rest`: what follows the name. Only
 /// the start of it is read: a long row of names is not read once per name.
-fn value_follows(rest: &str) -> bool {
+pub(super) fn value_follows(rest: &str) -> bool {
     let v = rest.trim_start_matches([' ', '\t', '"', '\'', '\\', ':', '=', '>']);
     let quoted = rest[..rest.len() - v.len()].ends_with(['"', '\'']);
     let near = &v[..v.char_indices().nth(64).map_or(v.len(), |(i, _)| i)];
@@ -536,6 +540,11 @@ fn value_follows(rest: &str) -> bool {
     let value = &near[..end.map_or(near.len(), |(i, _)| i)];
     // masked by an earlier step, or in an earlier pass
     value.starts_with("<redacted:") || is_value(value)
+}
+
+/// Does a value follow in words (` is x`)?
+pub(super) fn is_told(rest: &str) -> bool {
+    forms().told.is_match(rest)
 }
 
 /// Is a value nothing but the name of the next one? `rest`: what follows it.
@@ -649,7 +658,16 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
     while let Some(c) = forms().net.captures_at(s, pos) {
         let start = c.get(0).map_or(pos, |m| m.end());
         let quote = c.get(1).map(|m| m.as_str());
-        let len = value_len(s, start, quote);
+        let mut len = value_len(s, start, quote);
+        // the name of a value masked before ends no command line: a second pass
+        // must not find more than the first
+        if quote.is_none()
+            && super::masked_len(&s[start..]).is_none()
+            && cut_at_name(s, start, start + len)
+            && is_masked_name(s, start + len)
+        {
+            len = word_len(&s[start..]);
+        }
         pos = start + len;
         let v = &s[start..pos];
         // "net use \\s\h returned 2": in a command an option or nothing follows
@@ -672,7 +690,8 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
             let first = found.first;
             ends_at_name(s, pos) || first.is_some_and(|n| found.len.is_some() || ends(start + n))
         };
-        let mut ends = ends(pos) || quote.is_some_and(named);
+        let cut = quote.is_none() && cut_at_name(s, start, pos);
+        let mut ends = ends(pos) || cut || quote.is_some_and(named);
         let mut v = v;
         // closed on a later line with text behind it that ends no command: the
         // quote is not the one of this value, which takes its line as an open
@@ -682,7 +701,7 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
             v = &s[start..pos];
             ends = true;
         }
-        if ends && !v.starts_with(['/', '*']) && is_value(v) {
+        if ends && !v.starts_with(['/', '*']) && (is_value(v) || (cut && !harmless(v))) {
             out.redact(start, pos, "password");
         }
     }
@@ -735,7 +754,12 @@ fn mask_p_switch(s: &str, put: Put) -> Option<String> {
         pos = start + len;
         let v = &s[start..pos];
         let port = v.len() <= 5 && v.bytes().all(|b| b.is_ascii_digit());
-        if port || is_path(v) || v.starts_with(['-', '%', '$']) || !is_value(v) {
+        let cut = quote.is_none() && cut_at_name(s, start, pos);
+        if port
+            || is_path(v)
+            || v.starts_with(['-', '%', '$'])
+            || !(is_value(v) || (cut && !harmless(v)))
+        {
             continue;
         }
         out.redact(start, pos, "password");
@@ -751,22 +775,72 @@ pub(super) fn mask_prose(s: &str, put: Put) -> Option<String> {
         let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
             break;
         };
+        // left alone, the text may hold the name of another value
         pos = all.end();
+        let Some(told) = Told::new(s, name.start(), 0, &c) else {
+            continue;
+        };
+        let end = pos + value_len(s, pos, told.quote);
+        if told.tells(s, end) {
+            out.redact(pos, end, &kind_of(name.as_str()));
+            pos = end;
+        }
+    }
+    out.done()
+}
+
+/// The value told in words behind the name at `at`, when it is masked (or was
+/// before): its end, and whether it stands in quotes.
+pub(super) fn told_here(s: &str, at: usize) -> Option<(usize, bool)> {
+    let c = forms().prose_here.captures(&s[at..])?;
+    let told = Told::new(s, at, at, &c)?;
+    let (start, quoted) = (told.start, told.quote.is_some());
+    if let Some(n) = super::masked_len(&s[start..]) {
+        return Some((start + n, quoted));
+    }
+    let len = if quoted {
+        value_len(s, start, told.quote)
+    } else {
+        word_len(&s[start..])
+    };
+    told.tells(s, start + len).then_some((start + len, quoted))
+}
+
+/// A name and what stands between it and its value, told in words.
+struct Told<'a> {
+    start: usize,
+    quote: Option<&'a str>,
+    /// Nothing but blanks between them.
+    blank: bool,
+}
+
+impl<'a> Told<'a> {
+    /// `c`: a match of `prose` in the part of `s` that begins at `offset`. None
+    /// when no value follows.
+    fn new(s: &str, name: usize, offset: usize, c: &regex::Captures<'a>) -> Option<Self> {
         let quote = c.get(3).map(|m| m.as_str());
         let blank = c.get(2).map(|m| m.as_str());
         if quote.is_none() && blank.is_some_and(|b| !b.contains('\t')) {
-            continue;
+            return None;
         }
-        let before = &s.as_bytes()[..name.start()];
+        let before = &s.as_bytes()[..name];
         // the wording of a script parser: "Unexpected token 'x' in expression"
         let parser =
             before.len() >= 11 && before[before.len() - 11..].eq_ignore_ascii_case(b"unexpected ");
-        if parser || !is_secret_name(s, name.start(), name.as_str()) {
-            continue;
+        if parser || !is_secret_name(s, name, c.get(1)?.as_str()) {
+            return None;
         }
-        let start = pos;
-        let end = start + value_len(s, start, quote);
-        let found = quote.map(|q| quoted(&s[start..], q));
+        Some(Told {
+            start: offset + c.get(0)?.end(),
+            quote,
+            blank: blank.is_some(),
+        })
+    }
+
+    /// Does the value that ends at `end` look like a secret?
+    fn tells(&self, s: &str, end: usize) -> bool {
+        let start = self.start;
+        let found = self.quote.map(|q| quoted(&s[start..], q));
         let open = found.as_ref().is_some_and(|f| f.len.is_none());
         let first = found.and_then(|f| f.first);
         // A quote behind the bare name that stays open may be an apostrophe or
@@ -774,7 +848,7 @@ pub(super) fn mask_prose(s: &str, put: Put) -> Option<String> {
         // A value that ends before the name of the next secret is judged with it.
         let judged = if let Some(n) = first {
             start + n
-        } else if open && blank.is_some() {
+        } else if open && self.blank {
             // a value replaced further on the line took the closing quote with
             // it: all of the text before it counts then
             let line = &s[start..start + line_len(&s[start..])];
@@ -782,21 +856,16 @@ pub(super) fn mask_prose(s: &str, put: Put) -> Option<String> {
             start + masked.unwrap_or_else(|| word_len(&s[start..]))
         } else if open {
             end.max(start + line_len(&s[start..]))
+        } else if self.quote.is_none() {
+            start + word_len(&s[start..])
         } else {
             end
         };
         // the first word of an open value tells as well: the text behind it may
         // hold an address, which is no secret by its look
         let word = || &s[start..start + word_len(&s[start..])];
-        let tells = secret_like(&s[start..judged]) || (open && secret_like(word()));
-        // left alone, the text may hold the name of another value
-        pos = start;
-        if end > start && tells {
-            pos = end;
-            out.redact(start, pos, &kind_of(name.as_str()));
-        }
+        end > start && (secret_like(&s[start..judged]) || (open && secret_like(word())))
     }
-    out.done()
 }
 
 /// Length of a value in URL-encoded text (`password%3D<value>%26…`).

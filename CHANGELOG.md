@@ -8,6 +8,10 @@
   The time note of the report names the source (#10).
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).
+- A value without quotes no longer takes the name of the next secret that is
+  glued to it (`|`, `/`, `#`, `+`) when the value of that name goes on behind it:
+  the rest of a value of several words was left readable. A name glued to a
+  replaced token stays only when its value is masked, else both go (#52).
 
 ## [0.7.0] - 2026-12-23
 
