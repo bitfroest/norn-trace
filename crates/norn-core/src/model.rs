@@ -280,6 +280,8 @@ pub enum GapKind {
     Damaged,
     /// A file holds only a part of what was on the device.
     Cut,
+    /// A log that is written all the time does not cover the period.
+    Period,
     /// Read, but the content cannot be decoded.
     NotDecoded,
     /// Left out: no known format, too large, nested too deep.
@@ -297,6 +299,7 @@ impl GapKind {
             GapKind::Missing => "Missing",
             GapKind::Damaged => "Damaged or unreadable",
             GapKind::Cut => "Cut off",
+            GapKind::Period => "Period not covered",
             GapKind::NotDecoded => "Not decoded",
             GapKind::NotRead => "Not read",
             GapKind::Time => "Time",

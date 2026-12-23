@@ -292,6 +292,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         );
     }
     let mut sources = Vec::new();
+    let mut log_spans = Vec::new();
     let mut all: Vec<Event> = Vec::new();
     let mut jumps = Vec::new();
     let mut installed: Vec<(String, String)> = Vec::new();
@@ -435,6 +436,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             note: p.note.clone(),
             status: p.status.clone(),
         });
+        if let Some((first, last)) = p.span {
+            log_spans.push((parse::source_name(&f.path, f.kind), first, last));
+        }
         all.extend(p.events);
     }
 
@@ -558,6 +562,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         });
     }
     let (mut events, dropped_dupes) = timeline::merge(all);
+    let periods = periods(&events, &log_spans, &gaps);
     phase("time+merge", &mut t);
     crate::progress::report(&opts.progress, "rules", 0, 1);
 
@@ -707,7 +712,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         .filter(|s| *s != "dsregcmd")
         .chain((!dsreg_out.is_empty()).then_some("dsregcmd"))
         .collect();
+    // a log that begins late is the normal case (rotation) and no reason for a
+    // lower level; one that ends early is
+    gaps.extend(periods.end_early);
     let areas = crate::areas::db().levels(&names, &gaps);
+    gaps.extend(periods.start_late);
     gaps.extend(crate::areas::db().missing(&names));
 
     // product names of the MSI apps from the MsiInstaller events
@@ -925,6 +934,49 @@ pub(crate) fn package_period(events: &[Event]) -> (Option<DateTime<Utc>>, Option
         let all = || events.iter().filter_map(|e| e.utc);
         (all().min(), all().max())
     }
+}
+
+/// The logs that are written all the time and do not cover the period of the
+/// others. `logs`: event logs with their oldest and newest record (not every
+/// record becomes an event). Text logs without a known time zone are left out.
+fn periods(
+    events: &[Event],
+    logs: &[(String, DateTime<Utc>, DateTime<Utc>)],
+    gaps: &[Gap],
+) -> crate::areas::Periods {
+    use crate::areas::Span;
+    let db = crate::areas::db();
+    let mut asked: HashMap<&str, bool> = HashMap::new();
+    // per file; None: a time of it is not certain
+    let mut files: HashMap<&str, Option<Span>> = HashMap::new();
+    for e in events.iter().filter(|e| !e.source.starts_with("evtx:")) {
+        let source = e.source.as_str();
+        if !*asked
+            .entry(source)
+            .or_insert_with(|| db.is_continuous(source))
+        {
+            continue;
+        }
+        let Some(t) = e.utc else { continue };
+        let span = files.entry(&e.file).or_insert(Some(Span {
+            source,
+            first: t,
+            last: t,
+        }));
+        if e.tz == crate::model::TzBasis::Unknown {
+            *span = None;
+        }
+        if let Some(s) = span {
+            (s.first, s.last) = (s.first.min(t), s.last.max(t));
+        }
+    }
+    let mut spans: Vec<Span> = files.into_values().flatten().collect();
+    spans.extend(logs.iter().map(|(source, first, last)| Span {
+        source,
+        first: *first,
+        last: *last,
+    }));
+    db.periods(&spans, gaps)
 }
 
 fn agent_start_re() -> &'static Regex {
@@ -1460,6 +1512,36 @@ pub(crate) fn judged(
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
     (rules, events, hits)
+}
+
+#[cfg(test)]
+#[test]
+fn only_times_with_a_zone_tell_the_period_of_a_log() {
+    use crate::model::TzBasis;
+    let at = |h: i64| DateTime::from_timestamp(1_766_000_000 + h * 3600, 0).unwrap();
+    let agent = |h: i64, tz: TzBasis| {
+        let mut e = Event::new("appworkload", "AppWorkload.log", 1, "x".into());
+        (e.utc, e.tz) = (Some(at(h)), tz);
+        e
+    };
+    let system = [("evtx:system".to_string(), at(0), at(900))];
+    let of = |tz: TzBasis| {
+        let events = [agent(300, TzBasis::Explicit), agent(400, tz)];
+        let p = periods(&events, &system, &[]);
+        (p.start_late.len(), p.end_early.len())
+    };
+    assert_eq!(of(TzBasis::Explicit), (1, 1));
+    assert_eq!(of(TzBasis::Unknown), (0, 0));
+    // of an event log the records count, not the entries that were kept
+    let mut boot = Event::new("evtx:system", "System.evtx", 1, "x".into());
+    (boot.utc, boot.tz) = (Some(at(10)), TzBasis::Explicit);
+    let events = [
+        agent(0, TzBasis::Explicit),
+        agent(900, TzBasis::Explicit),
+        boot,
+    ];
+    let p = periods(&events, &system, &[]);
+    assert!(p.start_late.is_empty() && p.end_early.is_empty());
 }
 
 /// The same with the findings of the remediations.

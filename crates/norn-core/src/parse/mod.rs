@@ -38,6 +38,8 @@ pub struct Parsed {
     /// Parts of an event log that could not be read: single records and
     /// whole blocks, each counted once.
     pub corrupt: usize,
+    /// Oldest and newest record of an event log, also of those not kept.
+    pub span: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
     /// Bytes of a text file that are no text in any encoding tried.
     pub undecoded: usize,
     /// Events dropped by the keep filter.
@@ -223,6 +225,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                     p.note = format!("{} entries read, {} kept", r.total, r.events.len());
                     if r.errors > 0 {
                         p.note.push_str(&format!(", {} corrupt", r.errors));
+                        p.span = r.span;
                         p.corrupt = r.errors;
                     }
                     p.events = r.events;

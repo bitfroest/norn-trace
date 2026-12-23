@@ -8,6 +8,8 @@
 #   gap      what the report says when no source matches; without it nothing is
 #            said. `unless_missing` drops the gap when that other source is
 #            missing, too (its own gap says more).
+#   continuous  the log is written all the time, so its first and last entry tell
+#            the period it covers. Not for logs that may be quiet for days.
 # areas: what can be judged only with these sources.
 #   required without it the area cannot be judged (or only in part)
 #   helpful  adds detail; the area can be judged without it
@@ -19,6 +21,7 @@ sources:
   - id: ime
     source: '^(intunemanagementextension|appworkload)'
     names: [intunemanagementextension, appworkload]
+    continuous: true
     gap:
       what: IME-Logs (IntuneManagementExtension.log, AppWorkload.log)
       why: not found in the package
@@ -41,6 +44,7 @@ sources:
   - id: system-log
     source: '^evtx:system'
     names: ['evtx:system']
+    continuous: true
     gap:
       what: System event log
       why: not found in the package

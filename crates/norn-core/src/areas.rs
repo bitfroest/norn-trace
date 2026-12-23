@@ -2,6 +2,7 @@
 //! (data/areas.yaml).
 
 use crate::model::{Gap, GapKind};
+use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -24,6 +25,9 @@ pub struct Expected {
     pub source: Regex,
     pub names: Vec<String>,
     pub gap: Option<Text>,
+    /// Written all the time: its first and last entry tell what it covers.
+    #[serde(default)]
+    pub continuous: bool,
 }
 
 /// What the report says when it is missing.
@@ -90,6 +94,23 @@ pub fn incomplete(areas: &[AreaLevel]) -> String {
     open.map(text).collect::<Vec<_>>().join(" · ")
 }
 
+/// The time one file covers.
+pub struct Span<'a> {
+    pub source: &'a str,
+    pub first: DateTime<Utc>,
+    pub last: DateTime<Utc>,
+}
+
+/// Difference between two logs that says nothing.
+const TOLERANCE_HOURS: i64 = 24;
+
+/// Logs that do not cover the period of the others.
+#[derive(Default)]
+pub struct Periods {
+    pub start_late: Vec<Gap>,
+    pub end_early: Vec<Gap>,
+}
+
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Regex, D::Error> {
     let s = String::deserialize(d)?;
     Regex::new(&s).map_err(serde::de::Error::custom)
@@ -102,6 +123,80 @@ pub fn db() -> &'static Areas {
 }
 
 impl Areas {
+    /// Is a log of this name written all the time?
+    pub fn is_continuous(&self, source: &str) -> bool {
+        self.sources
+            .iter()
+            .any(|x| x.continuous && x.source.is_match(source))
+    }
+
+    /// The logs that are written all the time, compared with each other. A
+    /// single old or wrong date in another file does not count.
+    pub fn periods(&self, spans: &[Span], gaps: &[Gap]) -> Periods {
+        let logs = self
+            .sources
+            .iter()
+            .filter(|x| x.continuous)
+            .filter_map(|x| {
+                let of = || spans.iter().filter(|s| x.source.is_match(s.source));
+                let first = of().map(|s| s.first).min()?;
+                Some((x, first, of().map(|s| s.last).max()?))
+            });
+        let logs: Vec<_> = logs.collect();
+        let mut out = Periods::default();
+        let (Some(start), Some(end)) = (
+            logs.iter().map(|l| l.1).min(),
+            logs.iter().map(|l| l.2).max(),
+        ) else {
+            return out;
+        };
+        let time = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        let gap = |x: &Expected, why: String, impact: &str| Gap {
+            kind: GapKind::Period,
+            sources: x.names.clone(),
+            what: x.gap.as_ref().map_or(&x.names[0], |g| &g.what).clone(),
+            why,
+            impact: impact.into(),
+        };
+        for (x, first, last) in logs {
+            if first - start > Duration::hours(TOLERANCE_HOURS) {
+                let more = |s: &Span| {
+                    x.source.is_match(s.source)
+                        && spans.iter().filter(|o| o.source == s.source).count() > 1
+                };
+                let cut = |g: &Gap| {
+                    g.kind == GapKind::Cut && g.sources.iter().any(|s| x.source.is_match(s))
+                };
+                let why = if spans.iter().any(more) || gaps.iter().any(cut) {
+                    "; older entries were overwritten or cut"
+                } else {
+                    ""
+                };
+                out.start_late.push(gap(
+                    x,
+                    format!(
+                        "no entries before {}, other logs begin {}{why}",
+                        time(first),
+                        time(start)
+                    ),
+                    "what happened before that is not in this log",
+                ));
+            }
+            if end - last > Duration::hours(TOLERANCE_HOURS) {
+                out.end_early.push(gap(
+                    x,
+                    format!(
+                        "no entries after {}, other logs go on until {}",
+                        time(last),
+                        time(end)
+                    ),
+                    "the latest state is not in this log",
+                ));
+            }
+        }
+        out
+    }
+
     /// Is there a source of this id whose absence is a gap?
     pub fn is_reported(&self, id: &str) -> bool {
         self.sources.iter().any(|x| x.id == id && x.gap.is_some())
@@ -164,6 +259,7 @@ impl Areas {
                     GapKind::Damaged => "damaged",
                     GapKind::Cut => "cut off",
                     GapKind::NotRead => "not read",
+                    GapKind::Period => "ends early",
                     _ => continue,
                 };
                 say(state);
@@ -317,6 +413,61 @@ mod tests {
         assert_eq!(lost[4], "restarts: missing (System event log: damaged)");
         let large = levels(&all, &[(GapKind::NotRead, "evtx:system")]);
         assert_eq!(large[4], "restarts: partly (System event log: not read)");
+    }
+
+    #[test]
+    fn logs_that_do_not_cover_the_period() {
+        let at = |d: i64| DateTime::from_timestamp(1_766_000_000 + d * 3600, 0).unwrap();
+        let span = |source: &'static str, first: i64, last: i64| Span {
+            source,
+            first: at(first),
+            last: at(last),
+        };
+        let ime = "intunemanagementextension";
+        let of = |spans: &[Span]| {
+            let p = db().periods(spans, &[]);
+            let why = |l: Vec<Gap>| l.into_iter().map(|g| (g.sources[0].clone(), g.why));
+            (
+                why(p.start_late).collect::<Vec<_>>(),
+                why(p.end_early).collect::<Vec<_>>(),
+            )
+        };
+        let none = (vec![], vec![]);
+        // two entries at both ends: quiet, not incomplete; a day says nothing
+        assert_eq!(of(&[span("evtx:system", 0, 500), span(ime, 20, 480)]), none);
+        // nothing to compare with
+        assert_eq!(of(&[span(ime, 0, 5)]), none);
+        assert_eq!(of(&[]), none);
+        // a log that is not written all the time does not count
+        assert_eq!(of(&[span(ime, 400, 500), span("dism", 0, 900)]), none);
+        // the agent logs begin later; with a rotated file entries are lost
+        let (late, early) = of(&[span("evtx:system", 0, 500), span(ime, 300, 500)]);
+        assert!(late.len() == 1 && early.is_empty());
+        assert!(
+            late[0].0 == ime && !late[0].1.contains("overwritten"),
+            "{late:?}"
+        );
+        let (late, _) = of(&[
+            span("evtx:system", 0, 500),
+            span(ime, 300, 400),
+            span(ime, 400, 500),
+        ]);
+        assert!(late[0].1.contains("overwritten or cut"), "{late:?}");
+        // the agent stopped: the newest of its files counts
+        let spans = [
+            span("evtx:system", 0, 500),
+            span(ime, 0, 100),
+            span("appworkload", 50, 200),
+        ];
+        let (late, early) = of(&spans);
+        assert!(late.is_empty() && early.len() == 1, "{early:?}");
+        assert!(early[0].1.starts_with("no entries after "));
+        // that lowers the level of the area
+        let all = [ime, "appworkload", MDM, "evtx:system", "dsregcmd"];
+        let areas = db().levels(&all, &db().periods(&spans, &[]).end_early);
+        assert_eq!(areas[0].level, Level::Partly);
+        assert!(areas[0].reasons[0].ends_with(": ends early"));
+        assert!(areas[1..].iter().all(|a| a.level == Level::Complete));
     }
 
     #[test]
