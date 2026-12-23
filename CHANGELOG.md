@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- Platform scripts show who ran them (system or user) and the result the agent
+  reports ("policy result = ..."); without an exit code in the log they stayed
+  "Started". Rules can ask for the account of their lines with `context:` (#45).
 - **Every attempt of an app stands for itself** (#39). An attempt goes from the
   check over download, installation and exit code to the detection afterwards,
   told apart by app, revision and session of the agent. It is `succeeded`,
