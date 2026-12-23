@@ -22,7 +22,8 @@
   the update history is no longer a repeated error (#9).
 - Raw search hits in binary files next to a value of more than 4 KB with blanks
   in it no longer show its end: up to 64 KB on each side are scanned, and in a
-  longer text the search term stands alone (#13).
+  longer text, and next to a token of more than 4 KB without a name, the search
+  term stands alone (#13).
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).
 - A value without quotes no longer takes the name of the next secret that is

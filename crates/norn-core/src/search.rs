@@ -238,17 +238,29 @@ const LONG_CTX: usize = 64 * 1024;
 /// Text around a raw hit without secrets; `None` when the hit is inside one.
 /// Read from a wider part than shown: cut at the edge, the rest of a secret
 /// has no name in front of it any more. When even [`LONG_CTX`] cuts the text,
-/// the shown part may be the rest of a secret: the hit alone is shown then.
+/// the shown part may be the rest of a secret: the hit alone is shown then. So
+/// it is next to a run without a blank that is longer than the first look and
+/// whose end was not masked: it may be a token without a name.
 fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String> {
     let hit = raw_context(d, at, len, utf16, 0).0;
     let (mut wide, mut pos, mut cut) = raw_context(d, at, len, utf16, CLEAN_CTX);
-    if cut.0 || cut.1 {
+    let long = cut.0 || cut.1;
+    if long {
         (wide, pos, cut) = raw_context(d, at, len, utf16, LONG_CTX);
     }
     if cut.0 || cut.1 || is_key_line(&wide) {
         return Some(hit);
     }
     let (clean, hits) = crate::secrets::mask_text(&wide);
+    let shown = around(&wide, pos, hit.len(), CTX);
+    let open = |i: usize| {
+        let run = run_at(&wide, i);
+        let tail: Vec<char> = run.chars().rev().take(8).collect();
+        run.len() > CLEAN_CTX - CTX && clean.contains(&tail.iter().rev().collect::<String>())
+    };
+    if long && (open(shown.start) || open(shown.end)) {
+        return Some(hit);
+    }
     if hits.is_empty() {
         return Some(ctx_str(&wide, pos, hit.len()));
     }
@@ -267,6 +279,14 @@ fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String>
             .map(|i| i + pos - near.start)?
     };
     Some(ctx_str(&clean, pos, hit.len()))
+}
+
+/// The run of characters without a blank around a position.
+fn run_at(text: &str, at: usize) -> &str {
+    let blank = |c: char| c.is_whitespace();
+    let start = text[..at].trim_end_matches(|c| !blank(c)).len();
+    let end = text[at..].find(blank).map_or(text.len(), |i| at + i);
+    &text[start..end]
 }
 
 /// A line of nothing but base64, 32 characters or more: it may be one of a
@@ -632,6 +652,17 @@ mod tests {
                     "{c}"
                 );
                 assert!(!c.contains("pLm"), "{c}");
+            }
+            // no name to mask it by: the end of the run is not shown
+            for text in [
+                format!("\u{1}{} tool end", &v[..9_000]),
+                format!("\u{1}tool {}\u{1}", &v[..9_000]),
+                format!("word {} a b tool end", &v[..5_000]),
+                // the value ends at a sign inside of the run
+                format!("Bearer {}#{} tool end", &v[..900], &v[..3_500]),
+            ] {
+                let c = show(&text, "tool", utf16);
+                assert_eq!(c.as_deref(), Some("tool"), "{:.20}", text);
             }
             // ordinary text up to the edge of the first look: as before
             for text in [
