@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+- **Order of "Unmatched errors"** (#32): errors that name an app or update that
+  failed in the package come first, then the nearest to a blocker, among about
+  equally near ones those of a component with an open finding; historical errors
+  (last seen more than 7 days before the end of the package) come last. The
+  report says why. JSON: `historical`, `failed`, `in_finding` per group.
+
 ### Fixed
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).

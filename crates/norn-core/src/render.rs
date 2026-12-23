@@ -677,15 +677,16 @@ fn md_state(o: &mut String, r: &Report) {
     if !u.groups.is_empty() {
         let _ = writeln!(
             o,
-            "## Unmatched errors\n\nEvent-log entries with level Error/Critical that no rule covers ({} of {} error entries; {} covered by findings), grouped by provider and event ID, nearest to a blocker first.\n",
+            "## Unmatched errors\n\nEvent-log entries with level Error/Critical that no rule covers ({} of {} error entries; {} covered by findings), grouped by provider and event ID. First what names a failed app or update, then nearest to a blocker; errors last seen more than {} days before the end of the package come last.\n",
             u.total_errors - u.covered,
             u.total_errors,
-            u.covered
+            u.covered,
+            crate::assess::HISTORICAL_DAYS
         );
         for g in &u.groups {
             let _ = writeln!(
                 o,
-                "- **{}** event {}{} · {}× · {} to {}{} · `{}`\n  `{}`",
+                "- **{}** event {}{} · {}× · {} to {}{}{}{}{} · `{}`\n  `{}`",
                 md_text(&g.provider),
                 if g.event_id.is_empty() {
                     "?"
@@ -703,6 +704,16 @@ fn md_state(o: &mut String, r: &Report) {
                 g.minutes_to_blocker
                     .map(|m| format!(" · {m} min from a blocker"))
                     .unwrap_or_default(),
+                g.failed
+                    .as_ref()
+                    .map(|f| format!(" · names {}, which failed", md_text(f)))
+                    .unwrap_or_default(),
+                if g.in_finding {
+                    " · same component as a finding"
+                } else {
+                    ""
+                },
+                if g.historical { " · historical" } else { "" },
                 md_inline(&g.source).replace('`', "'"),
                 md_inline(&g.example).replace('`', "'")
             );
@@ -872,11 +883,7 @@ fn app_error(a: &crate::state::AppState) -> String {
 
 /// Stored deployment states with an error, one row per user, revision and app.
 fn html_apps(o: &mut String, r: &Report) {
-    let bad: Vec<_> = r
-        .apps
-        .iter()
-        .filter(|a| a.last_error.is_some_and(|e| e != 0) || a.status == Some(60))
-        .collect();
+    let bad: Vec<_> = r.apps.iter().filter(|a| a.failed()).collect();
     if bad.is_empty() {
         return;
     }

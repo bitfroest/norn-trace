@@ -27,8 +27,10 @@ needs a reason in its pull request.
    code-table entry. No `if provider == …` in code.
 4. **Order by evidence, not by name.** Lists the user reads first (findings,
    unmatched errors, the LLM export) are sorted by severity, time distance to
-   the nearest blocker and frequency. Never by a hard-coded provider or event
-   ID.
+   the nearest blocker and frequency. Unmatched errors also by age (historical
+   ones last), by whether they name an app or update that failed in the package,
+   and by whether their component gave the evidence of an open finding. Never by
+   a hard-coded provider or event ID.
 5. **Nothing disappears silently.** Every limit (groups, rows, bytes) reports
    what it left out; unreadable input becomes a gap with its reason.
 6. **Show what no rule knows.** Event-log errors no rule covers are listed
