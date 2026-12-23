@@ -101,6 +101,13 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     Zeilen auswählen (Klick, Ctrl+Klick, Shift+Klick, Ctrl+A) und wie in der
     Ereignisanzeige («Details als Text kopieren», Ctrl+C) oder als TSV für
     Excel (Ctrl+Shift+C) kopieren.
+- **Jeder Installationsversuch einer App einzeln:** Erkennung, Anwendbarkeit
+  (mit der Anforderung, die nicht erfüllt war), Download, Installation,
+  Exit-Code, Erkennung danach. Der Zustand ist `succeeded`, `failed` oder
+  `unknown`; `unknown` nennt die Etappe, die in den Logs fehlt, und heisst nicht
+  fehlgeschlagen. Der Zustand aus der Registry steht bei dem Versuch, den er
+  meldet. Abhängigkeiten und Ablösungen (Supersedence) kommen aus den Policies
+  im Agent-Log; wartet eine App auf eine andere, steht da, auf welche.
 - **CLI** (Windows, Linux): `norn-trace analyze …` schreibt eigenständiges HTML
   (kein CDN, hell/dunkel, Schweregrad-Filter), Markdown (Tickettext) und JSON.
 - **Nichts verlässt den Rechner.** Der einzige Netzzugriff ist das ausdrücklich

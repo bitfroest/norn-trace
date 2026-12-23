@@ -215,6 +215,14 @@ payloads. PSADT logs are linked to their app via the IMECache path. "Context"
 says which account the last attempt ran with (system or user), as far as the log
 names it.
 
+Every attempt to install or uninstall an app is listed for itself: detection,
+applicability (with the requirement that was not met), download, installation,
+exit code, detection afterwards. Its state is `succeeded`, `failed` or
+`unknown`; `unknown` names the stage that is not in the logs and does not mean
+failed. The enforcement state of the registry is shown at the attempt it
+reports. Dependencies and supersedence come from the policies in the agent log;
+an app that waits for a dependency says for which one.
+
 ### Remediations
 
 The "Remediations" section lists every Intune Remediation (proactive
