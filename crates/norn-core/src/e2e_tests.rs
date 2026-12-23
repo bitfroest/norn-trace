@@ -2390,6 +2390,100 @@ fn a_rule_can_ask_for_the_account() {
     assert!(of_rules.count() > 0);
 }
 
+/// The missing sources a package of these files is told to have: what and the
+/// sources of the gap.
+fn missing_of(name: &str, files: &[(&str, Vec<u8>)]) -> Vec<(String, Vec<String>)> {
+    let dir = tmp(name);
+    let input = dir.join("d.zip");
+    std::fs::write(&input, zip_with(files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    a.gaps
+        .iter()
+        .filter(|g| g.kind == crate::model::GapKind::Missing)
+        .map(|g| (g.what.clone(), g.sources.clone()))
+        .collect()
+}
+
+const NO_IME: &str = "IME-Logs (IntuneManagementExtension.log, AppWorkload.log)";
+const NO_APPWORKLOAD: &str = "AppWorkload.log";
+const NO_MDM: &str =
+    "Event log DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)";
+const NO_SYSTEM: &str = "System event log";
+const NO_DSREG: &str = "dsregcmd /status";
+
+/// What is said about the expected sources, for the usual cases (#44).
+#[test]
+fn expected_sources_that_are_missing_are_gaps() {
+    let log = || cm_record("an entry", 0, 1).into_bytes();
+    let evtx = evtx_with_a_corrupt_record;
+    let what = |name: &str, files: &[(&str, Vec<u8>)]| -> Vec<String> {
+        missing_of(name, files).into_iter().map(|g| g.0).collect()
+    };
+    let ds = b"| Device State |\r\n AzureAdJoined : YES\r\n".to_vec();
+    assert_eq!(
+        what("exp-none", &[("Logs/other.log", log())]),
+        [NO_IME, NO_MDM, NO_SYSTEM, NO_DSREG]
+    );
+    // an older agent writes the app flows to its main log
+    let mdm = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider%4Admin.evtx";
+    assert_eq!(
+        what(
+            "exp-old",
+            &[
+                ("IntuneManagementExtension.log", log()),
+                (mdm, evtx()),
+                ("(12) Events System Events.evtx", evtx()),
+                ("(3) Command dsregcmd_exe_status output.log", ds.clone()),
+            ]
+        ),
+        [NO_APPWORKLOAD]
+    );
+    // rotated and counted copies are the source, too
+    assert!(what(
+        "exp-all",
+        &[
+            ("AppWorkload-20261220-101500.log", log()),
+            (mdm, evtx()),
+            ("System~2.evtx", evtx()),
+            ("dsregcmd.txt", ds),
+        ]
+    )
+    .is_empty());
+}
+
+/// A folder or another file with the name of an expected source in its path is
+/// not that source (#44).
+#[test]
+fn the_path_of_another_file_hides_no_missing_source() {
+    let log = cm_record("an entry", 0, 1).into_bytes();
+    let missing = missing_of(
+        "exp-path",
+        &[
+            (
+                "(1) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/AgentExecutor.log",
+                log,
+            ),
+            ("System32/winevt/Application.evtx", evtx_with_a_corrupt_record()),
+        ],
+    );
+    let sources = |what: &str| -> Vec<String> {
+        let g = missing.iter().find(|g| g.0 == what);
+        g.unwrap_or_else(|| panic!("no gap {what}: {missing:?}"))
+            .1
+            .clone()
+    };
+    assert_eq!(sources(NO_SYSTEM), ["evtx:system"]);
+    assert_eq!(
+        sources(NO_IME),
+        ["intunemanagementextension", "appworkload"]
+    );
+}
+
 /// An event log whose only record cannot be read. There is no writer for
 /// event logs: a file header, and one chunk with a record of bytes that are no
 /// binary XML.
@@ -2516,98 +2610,4 @@ fn gaps_have_a_kind_and_sources_a_period() {
             assert!(damaged.contains("System.evtx") && damaged.contains("Application.evtx"));
         }
     }
-}
-
-/// The missing sources a package of these files is told to have: what and the
-/// sources of the gap.
-fn missing_of(name: &str, files: &[(&str, Vec<u8>)]) -> Vec<(String, Vec<String>)> {
-    let dir = tmp(name);
-    let input = dir.join("d.zip");
-    std::fs::write(&input, zip_with(files)).unwrap();
-    let a = analyze::run(&Options {
-        inputs: vec![input],
-        ..Default::default()
-    })
-    .unwrap();
-    std::fs::remove_dir_all(&dir).ok();
-    a.gaps
-        .iter()
-        .filter(|g| g.kind == crate::model::GapKind::Missing)
-        .map(|g| (g.what.clone(), g.sources.clone()))
-        .collect()
-}
-
-const NO_IME: &str = "IME-Logs (IntuneManagementExtension.log, AppWorkload.log)";
-const NO_APPWORKLOAD: &str = "AppWorkload.log";
-const NO_MDM: &str =
-    "Event log DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)";
-const NO_SYSTEM: &str = "System event log";
-const NO_DSREG: &str = "dsregcmd /status";
-
-/// What is said about the expected sources, for the usual cases (#44).
-#[test]
-fn expected_sources_that_are_missing_are_gaps() {
-    let log = || cm_record("an entry", 0, 1).into_bytes();
-    let evtx = evtx_with_a_corrupt_record;
-    let what = |name: &str, files: &[(&str, Vec<u8>)]| -> Vec<String> {
-        missing_of(name, files).into_iter().map(|g| g.0).collect()
-    };
-    let ds = b"| Device State |\r\n AzureAdJoined : YES\r\n".to_vec();
-    assert_eq!(
-        what("exp-none", &[("Logs/other.log", log())]),
-        [NO_IME, NO_MDM, NO_SYSTEM, NO_DSREG]
-    );
-    // an older agent writes the app flows to its main log
-    let mdm = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider%4Admin.evtx";
-    assert_eq!(
-        what(
-            "exp-old",
-            &[
-                ("IntuneManagementExtension.log", log()),
-                (mdm, evtx()),
-                ("(12) Events System Events.evtx", evtx()),
-                ("(3) Command dsregcmd_exe_status output.log", ds.clone()),
-            ]
-        ),
-        [NO_APPWORKLOAD]
-    );
-    // rotated and counted copies are the source, too
-    assert!(what(
-        "exp-all",
-        &[
-            ("AppWorkload-20261220-101500.log", log()),
-            (mdm, evtx()),
-            ("System~2.evtx", evtx()),
-            ("dsregcmd.txt", ds),
-        ]
-    )
-    .is_empty());
-}
-
-/// A folder or another file with the name of an expected source in its path is
-/// not that source (#44).
-#[test]
-fn the_path_of_another_file_hides_no_missing_source() {
-    let log = cm_record("an entry", 0, 1).into_bytes();
-    let missing = missing_of(
-        "exp-path",
-        &[
-            (
-                "(1) FoldersFiles ProgramData_Microsoft_IntuneManagementExtension_Logs/AgentExecutor.log",
-                log,
-            ),
-            ("System32/winevt/Application.evtx", evtx_with_a_corrupt_record()),
-        ],
-    );
-    let sources = |what: &str| -> Vec<String> {
-        let g = missing.iter().find(|g| g.0 == what);
-        g.unwrap_or_else(|| panic!("no gap {what}: {missing:?}"))
-            .1
-            .clone()
-    };
-    assert_eq!(sources(NO_SYSTEM), ["evtx:system"]);
-    assert_eq!(
-        sources(NO_IME),
-        ["intunemanagementextension", "appworkload"]
-    );
 }
