@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- Text appended to a file in another encoding (UTF-16 behind ANSI or UTF-8, and
+  the other way round) is read; its entries were lost without a note. Bytes that
+  are no text in the encoding of their part are listed under "Gaps" (#7).
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

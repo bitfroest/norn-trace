@@ -1,28 +1,231 @@
 //! Byte → text decoding for Windows log files (UTF-8, UTF-16 LE/BE, ANSI).
 
 /// Decode bytes of a text file. Handles BOMs, BOM-less UTF-16 LE and BE (as
-/// written by many Windows tools) and falls back to Windows-1252 for invalid UTF-8.
+/// written by many Windows tools) and falls back to Windows-1252 for invalid
+/// UTF-8. Text appended in another encoding (`>>` in Windows PowerShell writes
+/// UTF-16 into any file) is read in its own.
 pub fn decode(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(&bytes[3..]).into_owned();
+    decode_counted(bytes).0
+}
+
+/// [`decode`], and the number of bytes that are no text in the encoding of
+/// their part of the file.
+pub fn decode_counted(bytes: &[u8]) -> (String, usize) {
+    let mut out = Decoded::default();
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        out.eight_bit(rest, true);
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        out.utf16(rest, true);
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        out.utf16(rest, false);
+    } else if looks_utf16(bytes, true) {
+        out.utf16(bytes, true);
+    } else if looks_utf16(bytes, false) {
+        out.utf16(bytes, false);
+    } else {
+        out.eight_bit(bytes, false);
     }
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        return decode_utf16(&bytes[2..], true);
+    (out.text, out.lost)
+}
+
+/// Text in another encoding is told by a run of at least this many characters.
+const RUN: usize = 8;
+
+#[derive(Default)]
+struct Decoded {
+    text: String,
+    /// Bytes that could not be decoded.
+    lost: usize,
+}
+
+impl Decoded {
+    /// A text that begins in UTF-8 or ANSI. `utf8`: it has the mark of UTF-8.
+    fn eight_bit(&mut self, bytes: &[u8], utf8: bool) {
+        let mut from = 0;
+        while let Some(run) = wide_run(&bytes[from..]) {
+            self.narrow(&bytes[from..from + run.start], utf8);
+            self.wide(&bytes[from + run.text..from + run.end], run.le);
+            from += run.end;
+        }
+        self.narrow(&bytes[from..], utf8);
     }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        return decode_utf16(&bytes[2..], false);
+
+    /// A text that begins in UTF-16.
+    fn utf16(&mut self, bytes: &[u8], le: bool) {
+        let mut from = 0;
+        while let Some((start, end)) = narrow_run(&bytes[from..], le) {
+            self.wide(&bytes[from..from + start], le);
+            let part = &bytes[from + start..from + end];
+            self.narrow(
+                part.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(part),
+                false,
+            );
+            from += end;
+        }
+        self.wide(&bytes[from..], le);
     }
-    if looks_utf16(bytes, true) {
-        return decode_utf16(bytes, true);
+
+    fn narrow(&mut self, bytes: &[u8], utf8: bool) {
+        match std::str::from_utf8(bytes) {
+            Ok(s) => self.text.push_str(s),
+            Err(_) if utf8 => {
+                for part in bytes.utf8_chunks() {
+                    self.text.push_str(part.valid());
+                    if !part.invalid().is_empty() {
+                        self.text.push(char::REPLACEMENT_CHARACTER);
+                        self.lost += part.invalid().len();
+                    }
+                }
+            }
+            Err(_) => {
+                let (s, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes);
+                self.text.push_str(&s);
+            }
+        }
     }
-    if looks_utf16(bytes, false) {
-        return decode_utf16(bytes, false);
+
+    /// UTF-16; the half of a character at the end was cut off and does not count.
+    fn wide(&mut self, bytes: &[u8], le: bool) {
+        let units = bytes.chunks_exact(2).map(|c| unit(c, le));
+        for c in char::decode_utf16(units) {
+            self.text.push(c.unwrap_or_else(|_| {
+                self.lost += 2;
+                char::REPLACEMENT_CHARACTER
+            }));
+        }
     }
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => {
-            let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
-            cow.into_owned()
+}
+
+fn unit(pair: &[u8], le: bool) -> u16 {
+    let pair = [pair[0], pair[1]];
+    if le {
+        u16::from_le_bytes(pair)
+    } else {
+        u16::from_be_bytes(pair)
+    }
+}
+
+/// A character of a log line in ASCII.
+fn printable(b: u8) -> bool {
+    matches!(b, b'\t' | b'\r' | b'\n' | 0x20..=0x7E)
+}
+
+/// Start and end of the first run of 8-bit text in UTF-16. Two printable bytes
+/// may be one character there as well, see [`foreign`].
+fn narrow_run(bytes: &[u8], le: bool) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while at + RUN <= bytes.len() {
+        let pairs = || bytes[at..].chunks_exact(2);
+        let len = pairs()
+            .take_while(|p| p.iter().all(|b| printable(*b)))
+            .count();
+        if len * 2 >= RUN && foreign(&bytes[at..at + len * 2], le) {
+            return Some((at, at + narrow_end(&bytes[at..], le)));
+        }
+        at += (len + 1) * 2;
+    }
+    None
+}
+
+/// Does the file begin with a line of 8-bit text? A longer part in UTF-16 behind
+/// it must not decide how that line is read.
+fn begins_narrow(bytes: &[u8], le: bool) -> bool {
+    let near = &bytes[..bytes.len().min(512)];
+    let head = &near[..narrow_end(near, le)];
+    let ascii = head.iter().filter(|b| printable(**b)).count();
+    head.len() >= RUN && ascii * 4 >= head.len() * 3 && foreign(head, le)
+}
+
+/// Are there enough pairs that are no Chinese or Japanese character? Those have
+/// a high byte of 4E and above (30 for kana), while a line of a log has blanks,
+/// digits, capitals and line breaks on both sides.
+fn foreign(bytes: &[u8], le: bool) -> bool {
+    let pairs = bytes.chunks_exact(2).map(|p| unit(p, le));
+    // the ellipsis stands in rows in Chinese text
+    let other = pairs.filter(|u| !matches!(u >> 8, 0x30 | 0x4E..=0x7E) && *u != 0x2026);
+    other.count() * 32 >= bytes.len()
+}
+
+/// Where 8-bit text goes over into UTF-16 again: at the first NUL, or one
+/// byte before it when that is the first half of a character.
+fn narrow_end(bytes: &[u8], le: bool) -> usize {
+    match bytes.iter().position(|b| *b == 0) {
+        Some(nul) => nul - usize::from(le && nul > 0),
+        None => bytes.len(),
+    }
+}
+
+/// A run of UTF-16 in 8-bit text.
+struct Wide {
+    /// Where the 8-bit text ends.
+    start: usize,
+    /// Start of the text, behind a byte order mark.
+    text: usize,
+    end: usize,
+    le: bool,
+}
+
+fn wide_run(bytes: &[u8]) -> Option<Wide> {
+    let mut at = 0;
+    loop {
+        // no NUL, no UTF-16: most files end here
+        let nul = at + bytes[at..].iter().position(|b| *b == 0)?;
+        let first = nul.saturating_sub(1).max(at);
+        // `A\0B\0`; the byte before the first NUL may be the end of the 8-bit
+        // text when the pairs are big endian (`\n\0A\0B`)
+        let le = pairs_len(&bytes[first..], true);
+        let be = pairs_len(&bytes[nul..], false);
+        let marked = |mark: [u8; 2], i: usize| bytes[at..i].ends_with(&mark);
+        // UTF-16 seldom begins with a line feed of its own
+        let behind_line = first < nul && bytes[first] == b'\n';
+        let ends = nul + be * 2 == bytes.len();
+        let big = marked([0xFE, 0xFF], nul) || le < RUN || behind_line || ends;
+        let found = if be >= RUN && big {
+            Some((nul, be, false))
+        } else if le >= RUN {
+            Some((first, le, true))
+        } else {
+            None
+        };
+        if let Some((text, units, le)) = found {
+            let mark = if le { [0xFF, 0xFE] } else { [0xFE, 0xFF] };
+            let start = text - if marked(mark, text) { 2 } else { 0 };
+            let end = text + wide_len(&bytes[text..], units, le) * 2;
+            return Some(Wide {
+                start,
+                text,
+                end,
+                le,
+            });
+        }
+        at = nul + 1;
+    }
+}
+
+/// Number of Latin characters in UTF-16 at the start of `bytes`: pairs of one
+/// printable byte and one NUL.
+fn pairs_len(bytes: &[u8], le: bool) -> usize {
+    let latin = |p: &[u8]| {
+        let u = unit(p, le);
+        u8::try_from(u).is_ok_and(|b| printable(b) || b >= 0xA0)
+    };
+    bytes.chunks_exact(2).take_while(|p| latin(p)).count()
+}
+
+/// Length in characters of the UTF-16 text that begins with `units` Latin ones.
+/// A single other character (a dash, a typographic quote) does not end it when
+/// Latin ones follow.
+fn wide_len(bytes: &[u8], units: usize, le: bool) -> usize {
+    let mut len = units;
+    loop {
+        let rest = &bytes[len * 2..];
+        let other = (1..=4).find_map(|n| {
+            let more = pairs_len(rest.get(n * 2..)?, le);
+            (more >= 2).then_some(n + more)
+        });
+        match other {
+            Some(n) => len += n,
+            None => return len,
         }
     }
 }
@@ -32,7 +235,7 @@ pub fn decode(bytes: &[u8]) -> String {
 /// endian) and next to none on the other.
 fn looks_utf16(bytes: &[u8], le: bool) -> bool {
     let n = bytes.len().min(512);
-    if n < 8 {
+    if n < 8 || begins_narrow(bytes, le) {
         return false;
     }
     let sample = &bytes[..n - (n % 2)];
@@ -51,20 +254,6 @@ fn looks_utf16(bytes: &[u8], le: bool) -> bool {
     };
     let pairs = sample.len() / 2;
     high * 10 >= pairs * 6 && low * 10 <= pairs
-}
-
-fn decode_utf16(bytes: &[u8], le: bool) -> String {
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| {
-            if le {
-                u16::from_le_bytes([c[0], c[1]])
-            } else {
-                u16::from_be_bytes([c[0], c[1]])
-            }
-        })
-        .collect();
-    String::from_utf16_lossy(&units)
 }
 
 /// The first `max` bytes of `s`, cut at a char boundary.
@@ -133,6 +322,84 @@ mod tests {
         let mut odd = be.clone();
         odd.push(0);
         assert_eq!(decode(&odd), s);
+    }
+
+    fn wide(s: &str, le: bool) -> Vec<u8> {
+        let bytes = |u: u16| if le { u.to_le_bytes() } else { u.to_be_bytes() };
+        s.encode_utf16().flat_map(bytes).collect()
+    }
+
+    /// Text appended in another encoding (#7): every line once, no NUL.
+    #[test]
+    fn text_appended_in_another_encoding() {
+        let head = "2026-12-20 10:00:00 Start \u{2013} Prüfung\r\n2026-12-20 10:00:01 ok\r\n";
+        let tail = "2026-12-20 10:00:02 Größe \u{2013} geprüft\r\n2026-12-20 10:00:03 Ende\r\n";
+        let ansi: fn(&str) -> Vec<u8> = |s| encoding_rs::WINDOWS_1252.encode(s).0.into_owned();
+        let utf8: fn(&str) -> Vec<u8> = |s| s.as_bytes().to_vec();
+        let want = format!("{head}{tail}");
+        for le in [true, false] {
+            let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+            for n in [ansi, utf8] {
+                for with_mark in [mark, &[]] {
+                    let first = [with_mark, &wide(head, le), &n(tail)].concat();
+                    assert_eq!(
+                        decode_counted(&first),
+                        (want.clone(), 0),
+                        "UTF-16 first, {le}"
+                    );
+                    let last = [&n(head), with_mark, &wide(tail, le)].concat();
+                    assert_eq!(
+                        decode_counted(&last),
+                        (want.clone(), 0),
+                        "UTF-16 last, {le}"
+                    );
+                }
+                // there and back again, with an odd number of bytes between
+                let three = [mark, &wide(head, le), &n("one line!\r\n"), &wide(tail, le)].concat();
+                assert_eq!(decode(&three), format!("{head}one line!\r\n{tail}"));
+            }
+            let marked = [&[0xEF, 0xBB, 0xBF], head.as_bytes(), &wide(tail, le)].concat();
+            assert_eq!(decode(&marked), want);
+        }
+    }
+
+    /// Characters whose two bytes both look like ASCII are no 8-bit text.
+    #[test]
+    fn chinese_and_japanese_text_stays() {
+        let s = "\u{4E2D}\u{6587}\u{7528}\u{6237}\u{4E2D}\u{6587}\u{2026}\u{2026}\u{7528}\u{6237} \u{304B}\u{306A}\u{304B}\u{306A}\u{304B}\u{306A}\r\nok".repeat(20);
+        for le in [true, false] {
+            let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+            assert_eq!(
+                decode_counted(&[mark, &wide(&s, le)].concat()),
+                (s.clone(), 0)
+            );
+        }
+    }
+
+    #[test]
+    fn nul_bytes_are_no_utf16() {
+        for s in [
+            "a\0b\0c d e f g h",
+            "line\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0next",
+            "\0",
+            "",
+        ] {
+            assert_eq!(decode_counted(s.as_bytes()), (s.to_string(), 0));
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_no_text_are_counted() {
+        let mut half = vec![0xFF, 0xFE];
+        half.extend(wide("before ", true));
+        half.extend(0xD83Du16.to_le_bytes());
+        half.extend(wide(" after", true));
+        assert_eq!(decode_counted(&half), ("before \u{FFFD} after".into(), 2));
+        let utf8 = b"\xEF\xBB\xBFbefore \xFF\xFF after";
+        assert_eq!(
+            decode_counted(utf8),
+            ("before \u{FFFD}\u{FFFD} after".into(), 2)
+        );
     }
 
     #[test]
