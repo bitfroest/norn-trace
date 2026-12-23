@@ -34,6 +34,11 @@
   report says why. JSON: `historical`, `failed`, `in_finding` per group.
 
 ### Fixed
+- A missing source is told by the name of the source, no longer by a word
+  anywhere in the path of another file (#44). The System event log counted as
+  there with any other event log in a folder like `System32`, the IME logs with
+  any file in a folder named after the IntuneManagementExtension, as Intune
+  diagnostics have it. The expected sources are data now (`data/areas.yaml`).
 - Text appended to a file in another encoding (UTF-16 behind ANSI or UTF-8, and
   the other way round) is read; its entries were lost without a note. Bytes that
   are no text in the encoding of their part are listed under "Gaps" (#7).

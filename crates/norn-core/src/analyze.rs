@@ -682,61 +682,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let clusters = error_clusters(&events, &rules, &noise_hit);
     phase("clusters", &mut t);
 
-    // expected sources
-    let has = |pred: &dyn Fn(&SourceInfo) -> bool| sources.iter().any(pred);
-    let src_has = |s: &str| {
-        sources
-            .iter()
-            .any(|x| x.file.to_ascii_lowercase().contains(s))
-    };
-    if !src_has("intunemanagementextension") && !src_has("appworkload") {
-        gaps.push(Gap {
-            kind: GapKind::Missing,
-            sources: vec!["intunemanagementextension".into(), "appworkload".into()],
-            what: "IME-Logs (IntuneManagementExtension.log, AppWorkload.log)".into(),
-            why: "not found in the package".into(),
-            impact: "Win32/WinGet app flows and scripts cannot be reconstructed".into(),
-        });
-    } else if !src_has("appworkload") {
-        gaps.push(Gap {
-            kind: GapKind::Missing,
-            sources: vec!["appworkload".into()],
-            what: "AppWorkload.log".into(),
-            why: "not found in the package (older IME versions write app flows to IntuneManagementExtension.log)".into(),
-            impact: "app flows only from IntuneManagementExtension.log".into(),
-        });
-    }
-    if !src_has("devicemanagement-enterprise-diagnostics-provider") {
-        gaps.push(Gap {
-            kind: GapKind::Missing,
-            sources: vec![
-                "evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider".into(),
-            ],
-            what: "Event log DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)"
-                .into(),
-            why: "not found in the package (in Intune diagnostics usually inside mdmlogs-*.cab)"
-                .into(),
-            impact: "MDM/enrollment and policy errors are missing".into(),
-        });
-    }
-    if !has(&|s: &SourceInfo| s.kind == "evtx" && s.file.to_ascii_lowercase().contains("system")) {
-        gaps.push(Gap {
-            kind: GapKind::Missing,
-            sources: vec!["evtx:system".into()],
-            what: "System event log".into(),
-            why: "not found in the package".into(),
-            impact: "restarts cannot be detected (rules REBOOT-PENDING-3010 and REBOOT-DURING-INSTALL only partially)".into(),
-        });
-    }
-    if dsreg_state.is_none() {
-        gaps.push(Gap {
-            kind: GapKind::Missing,
-            sources: vec!["dsregcmd".into()],
-            what: "dsregcmd /status".into(),
-            why: "not found in the package".into(),
-            impact: "Entra join and PRT state unknown".into(),
-        });
-    }
+    // expected sources; dsregcmd counts by its content, not by the file name
+    let names: Vec<&str> = sources
+        .iter()
+        .map(|s| s.source.as_str())
+        .filter(|s| *s != "dsregcmd")
+        .chain(dsreg_state.is_some().then_some("dsregcmd"))
+        .collect();
+    gaps.extend(crate::areas::db().missing(&names));
 
     // product names of the MSI apps from the MsiInstaller events
     let names_by_code = crate::state::msi_names(&events);
