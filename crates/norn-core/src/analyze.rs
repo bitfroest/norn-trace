@@ -394,12 +394,40 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         all.extend(p.events);
     }
 
-    // what a collector left out while building the package
+    // what a collector left out while building the package, and what it knows
+    // about the device
+    let roots = crate::collector::roots(&bundle.files);
     for f in &bundle.files {
         if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
             let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
             gaps.extend(crate::collector::gaps(&text));
         }
+        if roots
+            .iter()
+            .any(|r| crate::collector::is_system(&f.path, r))
+        {
+            let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
+            facts.extend(crate::coords::from_system(&text));
+        }
+    }
+    if bundle.skipped > 0 {
+        let kinds: Vec<String> = bundle
+            .skipped_ext
+            .iter()
+            .map(|(e, n)| match e.as_str() {
+                "" => format!("others: {n}"),
+                e => format!(".{e}: {n}"),
+            })
+            .collect();
+        gaps.push(Gap {
+            what: format!("{} file(s) of a kind that is not read", bundle.skipped),
+            why: format!(
+                "neither a known log nor a known data format ({})",
+                kinds.join(", ")
+            ),
+            impact: "nothing in them is part of the analysis; the Explorer lists them as \"other\""
+                .into(),
+        });
     }
 
     phase("parse", &mut t);

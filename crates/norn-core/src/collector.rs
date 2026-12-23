@@ -2,6 +2,7 @@
 //! norn-collect): what the collector left out, cut or could not read
 //! is a gap of the package, not a finding about the device.
 
+use crate::input::BundleFile;
 use crate::model::Gap;
 use serde_json::Value;
 
@@ -17,22 +18,64 @@ const STEP_IMPACT: &str =
 const CUT_IMPACT: &str =
     "the beginning of this log is missing; earlier entries are not in the timeline";
 
+/// The log as JSON, when it is one of a collector this reader knows.
+fn read(text: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    (v.get("engine").and_then(Value::as_str) == Some(ENGINE)).then_some(v)
+}
+
 pub fn is_log(path: &str) -> bool {
     path.rsplit(['/', '\\'])
         .next()
         .is_some_and(|n| n.eq_ignore_ascii_case(LOG_NAME))
 }
 
+/// Facts of the device in the folder of the log.
+pub const SYSTEM_NAME: &str = "system.json";
+/// Texts below `Diagnostics` that repeat a section of [`SYSTEM_NAME`].
+const SYSTEM_TEXTS: &[&str] = &[
+    "device.txt",
+    "windows.txt",
+    "hardware.txt",
+    "network.txt",
+    "intunestatus.txt",
+    "security.txt",
+    "windowsupdates.txt",
+    "restart.txt",
+];
+
+/// Folders ("" or with '/' at the end) of the packages a known collector built.
+pub fn roots(files: &[BundleFile]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| is_log(&f.path) && read(&crate::text::decode(&f.data)).is_some())
+        .map(|f| f.path[..f.path.len() - LOG_NAME.len()].to_string())
+        .collect()
+}
+
+/// The facts file of the package in `root`.
+pub fn is_system(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|p| p.eq_ignore_ascii_case(SYSTEM_NAME))
+}
+
+/// A text that only repeats a section of the facts file of `root`.
+pub fn is_system_text(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .and_then(|p| p.split_once('/'))
+        .is_some_and(|(dir, name)| {
+            dir.eq_ignore_ascii_case("Diagnostics")
+                && SYSTEM_TEXTS.iter().any(|t| t.eq_ignore_ascii_case(name))
+        })
+}
+
 /// Gaps from the collector's log: steps that did not end `ok`, the problems
 /// noted per step and files cut to their newest part. Anything else in the
 /// file (and a file of another tool) is ignored.
 pub fn gaps(text: &str) -> Vec<Gap> {
-    let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+    let Some(v) = read(text) else {
         return Vec::new();
     };
-    if v.get("engine").and_then(Value::as_str) != Some(ENGINE) {
-        return Vec::new();
-    }
     let list = |v: &Value, key: &str| {
         v.get(key)
             .and_then(Value::as_array)
