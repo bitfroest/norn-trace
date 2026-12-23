@@ -50,6 +50,11 @@ struct Re {
     revision: Regex,
     intent: Regex,
     error_code: Regex,
+    agent_step: Regex,
+    targeted: Regex,
+    by_rule: Regex,
+    requirement: Regex,
+    requirement_rule: Regex,
     psadt_exit: Regex,
     psadt_divider: Regex,
     psadt_user: Regex,
@@ -101,6 +106,11 @@ fn re() -> &'static Re {
             revision: r(r"Handler invoked (?:with execution type: \w+ )?for policy with id: GUID and version: (\d+)|(?i:IMECache\\+GUID)_(\d+)"),
             intent: r(r"===Step=== InstallBehavior \w+, Intent (\d+)"),
             error_code: r(r#""EnforcementErrorCode":\{"OldValue":[^,]*,"NewValue":(-?\d+)|Set EnforcementStateMessage\.ErrorCode (-?\d+)"#),
+            agent_step: r(r"^\[Win32App\] ===Step=== (.+)"),
+            targeted: r(r"\[Win32App\] ExecManager: processing targeted app \(.*\bid='GUID'\)(?: with intent=(\d+))?|===Step=== Start to \w+ app GUID"),
+            by_rule: r(r"^\[Win32App\] Completed detectionManager (\w+), applicationDetectedByCurrentRule: (True|False)"),
+            requirement: r(r"^\[Win32App\] (?:applicationRequirementMetadata[. ])?(\w+)\b.*?applicability: (\w+?)(?:Build: |\W|$)"),
+            requirement_rule: r(r"^\[Win32App\] Checked ([\w ]+?)(?: exitCode| result)?[:,].*\bresult of requirementMet: False"),
             psadt_exit: r(r"(?i)\b(?:installation|uninstallation|repair|install|uninstall)\s+(?:failed|completed)(?:\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?\d+)\]"),
             // stars in 3.x, dashes in 4.1
             psadt_divider: r(r"(?:^|\s)(?:\*{20,}|-{20,})\s*$"),
@@ -219,6 +229,35 @@ fn is_app_source(src: &str) -> bool {
     )
 }
 
+/// Checks of an agent that writes no handler lines (before AppWorkload.log):
+/// `===Step===` lines begin them, the lines below have one result per rule.
+#[derive(Default)]
+struct OldCheck {
+    id: String,
+    /// "detection" or "applicability"; none between the checks.
+    kind: Option<&'static str>,
+    /// Result so far and its last line. Every rule has to be met.
+    result: Option<(bool, usize)>,
+}
+
+fn not_met(what: Option<String>) -> String {
+    what.map(|w| format!("not met: {w}")).unwrap_or_default()
+}
+
+/// The requirement a line of the agent reports: its name and whether it is met.
+fn requirement(m: &str) -> Option<(String, bool)> {
+    let r = re();
+    if let Some(c) = r.requirement_rule.captures(m) {
+        return Some((format!("requirement rule: {}", &c[1]), false));
+    }
+    let c = r.requirement.captures(m)?;
+    let name = match &c[1] {
+        "expected" => "client version",
+        x => x,
+    };
+    Some((name.to_string(), &c[2] == "Applicable"))
+}
+
 /// Lines of one log and of its rotated files stand under one name.
 fn log_of(e: &Event) -> String {
     let dir = e.file.rsplit_once(['/', '\\']).map_or("", |(d, _)| d);
@@ -297,6 +336,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     let mut noted: BTreeMap<String, Vec<Noted>> = BTreeMap::new();
     // the session the agent works for, per thread
     let mut sessions: HashMap<(String, String), String> = HashMap::new();
+    let mut old: HashMap<(String, String), OldCheck> = HashMap::new();
+    // the requirement that was not met, per thread, until the check ends
+    let mut unmet: HashMap<(String, String), String> = HashMap::new();
 
     for e in events {
         let m = e.first_line();
@@ -305,6 +347,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             agent_starts.push(e.idx);
             attempts.clear();
             sessions.clear();
+            old.clear();
         }
         let key = (log_of(e), e.thread.clone());
         let src = e.source.as_str();
@@ -424,9 +467,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             sessions.remove(&key);
         }
         let user = sessions.get(&key).cloned();
-        let mut note = |id: &str, signal: Signal| {
+        let mut note_at = |event: usize, id: &str, signal: Signal| {
             noted.entry(id.to_string()).or_default().push(Noted {
-                event: e.idx,
+                event,
                 user: user.clone(),
                 package: false,
                 signal,
@@ -434,10 +477,81 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         };
         if let Some(x) = r.subgraph.find(m) {
             for g in r.guid.find_iter(&m[x.end()..]) {
-                note(&g.as_str().to_lowercase(), Signal::Processing);
+                note_at(e.idx, &g.as_str().to_lowercase(), Signal::Processing);
             }
+            unmet.remove(&key);
             continue;
         }
+        let targeted = r.targeted.captures(m);
+        let new_step = r.agent_step.captures(m);
+        if targeted.is_some() || new_step.is_some() {
+            // the check before this line is over
+            if let Some(o) = old.get_mut(&key) {
+                let result = o.result.take();
+                if let (Some(kind), Some((ok, at))) = (o.kind.take(), result) {
+                    let (status, detail) = match (kind, ok) {
+                        ("detection", true) => ("Detected", String::new()),
+                        ("detection", false) => ("NotDetected", String::new()),
+                        (_, true) => ("Applicable", String::new()),
+                        _ => ("NotApplicable", not_met(unmet.remove(&key))),
+                    };
+                    step(
+                        &mut flows,
+                        &o.id,
+                        "win32",
+                        &events[at],
+                        kind,
+                        status,
+                        &detail,
+                    );
+                    let s = Signal::Step(kind.into(), status.into(), detail);
+                    note_at(at, &o.id, s);
+                }
+            }
+        }
+        if let Some(c) = &targeted {
+            if let Some(g) = c.get(1).or(c.get(3)) {
+                let id = g.as_str().to_lowercase();
+                if old.get(&key).is_none_or(|o| o.id != id) {
+                    note_at(e.idx, &id, Signal::Processing);
+                }
+                ctx.insert(key.clone(), id.clone());
+                let o = OldCheck {
+                    id,
+                    ..Default::default()
+                };
+                old.insert(key.clone(), o);
+            }
+        }
+        if let (Some(c), Some(o)) = (&new_step, old.get_mut(&key)) {
+            let what = c[1].to_lowercase();
+            o.kind = match () {
+                _ if what.starts_with("skip") => None,
+                _ if what.contains("detection") => Some("detection"),
+                _ if what.contains("applicability") => Some("applicability"),
+                // the extended rules belong to the applicability
+                _ if what.contains("requirement") => Some("applicability"),
+                _ => None,
+            };
+        }
+        if let Some((name, met)) = requirement(m) {
+            if !met {
+                unmet.entry(key.clone()).or_insert(name);
+            }
+            if let Some(o) = old.get_mut(&key) {
+                if o.kind == Some("applicability") {
+                    let ok = o.result.is_none_or(|x| x.0) && met;
+                    o.result = Some((ok, e.idx));
+                }
+            }
+        }
+        if let (Some(c), Some(o)) = (r.by_rule.captures(m), old.get_mut(&key)) {
+            if o.kind == Some("detection") {
+                let ok = o.result.is_none_or(|x| x.0) && &c[2] == "True";
+                o.result = Some((ok, e.idx));
+            }
+        }
+        let mut note = |id: &str, signal: Signal| note_at(e.idx, id, signal);
 
         // --- apps: establish id context
         let mut id: Option<String> = None;
@@ -552,7 +666,11 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         } else if let Some(c) = r.detection.captures(m) {
             step(&mut flows, &id, "win32", e, "detection", &c[3], &c[2]);
         } else if let Some(c) = r.applicability.captures(m) {
-            step(&mut flows, &id, "win32", e, "applicability", &c[3], &c[2]);
+            let detail = match (&c[3], unmet.remove(&key)) {
+                ("Applicable", _) | (_, None) => c[2].to_string(),
+                (_, what) => format!("{}; {}", &c[2], not_met(what)),
+            };
+            step(&mut flows, &id, "win32", e, "applicability", &c[3], &detail);
         } else if r.download_start.is_match(m) {
             step(&mut flows, &id, "win32", e, "download-start", "", "");
         } else if r.hash_fail.is_match(m) {
@@ -714,77 +832,34 @@ pub fn success_after(f: &Flow, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
     }
 }
 
-/// The stages of the last attempt, and the failures before a later success.
+/// The stages of the last attempt (of the last check if there was none), and
+/// the failures before a later success.
 fn history(f: &mut Flow, assigned: Option<&Stage>) {
     let steps = &f.steps;
     let mut out: Vec<Stage> = assigned.cloned().into_iter().collect();
-    let mut put = |name: &str, state: String, s: &FlowStep| {
-        out.push(Stage {
-            name: name.into(),
-            state,
-            time: s.time.clone(),
-        })
-    };
-    // where the last attempt begins: its first download or execution step
-    // behind the last detection that came before it
-    let run = steps
-        .iter()
-        .rposition(|s| matches!(s.kind.as_str(), "execute-start" | "installer-start"))
-        .or_else(|| steps.iter().rposition(|s| s.kind == "psadt-exit"));
-    let loaded = steps
-        .iter()
-        .rposition(|s| s.kind == "download-start")
-        .filter(|d| run.is_none_or(|r| *d < r) || run.is_some_and(|r| *d > r));
-    let run = run.filter(|r| loaded.is_none_or(|d| d < *r));
-    let begin = loaded.or(run).unwrap_or(steps.len());
-    if let Some(d) = steps[..begin].iter().rev().find(|s| s.kind == "detection") {
-        put("Detection", d.status.clone(), d);
-    }
-    let until = run.unwrap_or(steps.len());
-    if let Some(from) = loaded {
-        let dl = steps[from..until].iter().rev().find(|s| {
-            matches!(s.kind.as_str(), "download" | "download-ok")
-                || s.kind == "hash" && s.status != "ok"
-                || s.kind == "state" && s.status.starts_with("Error")
-        });
-        match dl {
-            Some(d) if d.kind == "download" => put("Download", d.status.clone(), d),
-            Some(d) if d.kind == "download-ok" => put("Download", "Done".into(), d),
-            Some(d) => put("Download", "Failed".into(), d),
-            None => put("Download", "Started".into(), &steps[from]),
-        }
-    }
-    if let Some(r) = run {
-        let start = steps[..=r]
-            .iter()
-            .rev()
-            .find(|s| s.kind == "execute-start")
-            .unwrap_or(&steps[r]);
-        let action = match start.kind.as_str() {
-            "execute-start" => start.status.clone(),
-            "psadt-exit" => "Package log".into(),
-            _ => "Started".into(),
-        };
-        put("Installation", action, start);
-        let rest = &steps[r..];
-        if let Some(x) = rest
-            .iter()
-            .rev()
-            .find(|s| s.kind == "exit-code")
-            .or_else(|| rest.iter().rev().find(|s| s.kind == "psadt-exit"))
-        {
-            put("Exit code", x.status.clone(), x);
-            if let Some(d) = rest
-                .iter()
-                .skip_while(|s| s.event != x.event)
-                .find(|s| s.kind == "detection")
-            {
-                put("Detection afterwards", d.status.clone(), d);
+    match f.attempts.last() {
+        Some(a) => out.extend(a.stages.iter().cloned()),
+        None => {
+            for (kind, name) in [
+                ("detection", attempts::DETECTION),
+                ("applicability", attempts::APPLICABILITY),
+            ] {
+                if let Some(s) = steps.iter().rev().find(|s| s.kind == kind) {
+                    out.push(Stage {
+                        name: name.into(),
+                        state: attempts::with_reason(&s.status, &s.detail),
+                        time: s.time.clone(),
+                    });
+                }
             }
         }
     }
     if let Some(l) = steps.last() {
-        put("Final state", f.outcome.clone(), l);
+        out.push(Stage {
+            name: "Final state".into(),
+            state: f.outcome.clone(),
+            time: l.time.clone(),
+        });
     }
     // failures that a later success cleared
     let mut failed: Vec<String> = Vec::new();

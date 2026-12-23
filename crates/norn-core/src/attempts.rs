@@ -306,11 +306,7 @@ impl Machine {
                     None => None,
                 }
                 .unwrap_or_else(|| Open::new(n));
-                let state = match detail.split_once("not met: ") {
-                    Some((_, what)) => format!("{status} ({what})"),
-                    None => status.to_string(),
-                };
-                o.put(APPLICABILITY, &state, e);
+                o.put(APPLICABILITY, &with_reason(status, detail), e);
                 self.open.insert(slot.clone(), o);
             }
             "download-start" => {
@@ -488,6 +484,14 @@ impl Machine {
                 self.open.insert(slot.clone(), o);
             }
         }
+    }
+}
+
+/// The state of the applicability with the requirement that was not met.
+pub fn with_reason(status: &str, detail: &str) -> String {
+    match detail.split_once("not met: ") {
+        Some((_, what)) => format!("{status} ({})", what.split(" (×").next().unwrap_or(what)),
+        None => status.to_string(),
     }
 }
 
@@ -894,5 +898,154 @@ mod tests {
         let f = flow(package(0, bad));
         assert_eq!(states(&f), [(Failed, "")]);
         assert_eq!(names(&f.attempts[0])[0], "Installation=Package log");
+    }
+
+    #[test]
+    fn the_history_is_the_last_attempt() {
+        let f = agent(
+            5,
+            &cat(&[
+                check(),
+                download(),
+                start("Install"),
+                exit(0, "Success"),
+                end("Success"),
+                vec![detection("Detected")],
+                check(),
+            ]),
+        );
+        let of = |f: &Flow| -> Vec<String> {
+            f.history
+                .iter()
+                .map(|s| format!("{}={}", s.name, s.state))
+                .collect()
+        };
+        let mut want = names(&f.attempts[0]);
+        want.push(format!("Final state={}", f.outcome));
+        assert_eq!(of(&f), want);
+        assert!(want.contains(&"Applicability=Applicable".to_string()));
+
+        // an app that was only checked has these stages too
+        let f = agent(5, &check());
+        assert!(f.attempts.is_empty());
+        assert_eq!(
+            of(&f),
+            [
+                "Detection=NotDetected",
+                "Applicability=Applicable",
+                "Final state=Not detected"
+            ]
+        );
+    }
+
+    #[test]
+    fn applicability_names_the_requirement_that_is_not_met() {
+        let state = |line: &str| {
+            let f = agent(
+                5,
+                &[
+                    detection("NotDetected"),
+                    "[Win32App] RequiredOSArchitecture: 32,is64BitOperatingSystem: True,AllowedArchitectures: X64,applicability: ApplicableBuild: 26300.".into(),
+                    line.into(),
+                    format!("[Win32App][ApplicabilityActionHandler] Applicability check for policy with id: {APP} resulted in action status: Success and applicability state: NotApplicable."),
+                    // of another app
+                    "[Win32App] Checked Powershell script exitCode: 0 Operator: 1, result of requirementMet: False".into(),
+                ],
+            );
+            assert_eq!(f.history[1].name, APPLICABILITY);
+            f.history[1].state.clone()
+        };
+        assert_eq!(
+            state("[Win32App] Checked Powershell script exitCode: 0 EnforceSignatureCheck: 0 RunAs32Bit: 0 InstallExRunAs: 1, Operator: 1, result of requirementMet: False"),
+            "NotApplicable (requirement rule: Powershell script)"
+        );
+        assert_eq!(
+            state("[Win32App] applicationRequirementMetadata RequiredFreespace: 11.00, availableFreeSpaceInMB: 1.00 on Drive C:\\, applicability: NotApplicable."),
+            "NotApplicable (RequiredFreespace)"
+        );
+        // nothing says which one: nothing is named
+        assert_eq!(
+            state("[Win32App] applicationRequirementMetadata.RequiredMemory is , skip check."),
+            "NotApplicable"
+        );
+    }
+
+    /// Before AppWorkload.log the agent wrote its steps to its main log and
+    /// without the handlers.
+    #[test]
+    fn the_older_dialect_has_the_same_stages() {
+        let steps = |applicable: &str, found: [&str; 2]| {
+            let by_rule = |state: &str| {
+                format!("[Win32App] Completed detectionManager SideCarRegistryDetectionManager, applicationDetectedByCurrentRule: {state}")
+            };
+            let head = vec![
+                format!("[Win32App] ExecManager: processing targeted app (name='Contoso Widget', id='{APP}') with intent=3 for user session 1"),
+                format!("[Win32App] ===Step=== Start to Present app {APP}"),
+                "[Win32App] ===Step=== Detection rules".into(),
+                by_rule("True"),
+                // every rule has to be met
+                by_rule("False"),
+                "[Win32App] ===Step=== Check applicability".into(),
+                format!("[Win32App] applicationRequirementMetadata RequiredFreespace: 11.00, availableFreeSpaceInMB: 12.00 on Drive C:\\, applicability: {applicable}."),
+                "[Win32App] ===Step=== Check Extended requirement rules".into(),
+                "[Win32App] ===Step=== Check detection without existing AppResult".into(),
+            ];
+            let run = cat(&[
+                vec![
+                    "[Win32App] ===Step=== Download".into(),
+                    format!("[Win32App] Downloading app on session 1. App: {APP}"),
+                    "[Win32App] file hash validation pass, starts decrypting".into(),
+                    "[Win32App] Decryption is done successfully.".into(),
+                    "[Win32App] ===Step=== ExecuteWithRetry".into(),
+                    "[Win32App] ===Step=== Execute retry 0".into(),
+                    "[Win32App] ===Step=== InstallBehavior RegularWin32App, Intent 3, UninstallCommandLine x.exe".into(),
+                    format!("[Win32App] SetCurrentDirectory: C:\\Windows\\IMECache\\{APP}_2"),
+                    "[Win32App] Launch Win32AppInstaller in machine session".into(),
+                    "[Win32App] Create installer process successfully.".into(),
+                ],
+                exit(0, "Success"),
+                vec![
+                    "[Win32App] ===Step=== Detection rules after Execution".into(),
+                    by_rule(found[0]),
+                    by_rule(found[1]),
+                    "[Win32App] ===Step=== Set ComplianceStateMessage with applicationDetectedAfterExecution".into(),
+                    "[Win32App] ===Step=== Set EnforcementStateMessage".into(),
+                ],
+            ]);
+            let lines = match applicable {
+                "Applicable" => cat(&[head, run]),
+                _ => head,
+            };
+            let lines: Vec<(u32, String)> = lines.into_iter().map(|l| (5, l)).collect();
+            flow(log(
+                "intunemanagementextension",
+                "Logs/IntuneManagementExtension.log",
+                0,
+                &lines,
+            ))
+        };
+        let f = steps("Applicable", ["True", "True"]);
+        assert_eq!(states(&f), [(Succeeded, "")]);
+        assert_eq!(
+            names(&f.attempts[0]),
+            [
+                "Detection=NotDetected",
+                "Applicability=Applicable",
+                "Download=Done",
+                "Installation=Install",
+                "Exit code=0",
+                "Detection afterwards=Detected"
+            ]
+        );
+        assert_eq!(f.attempts[0].revision, "2");
+        assert_eq!(f.outcome, "Installed");
+
+        let f = steps("Applicable", ["True", "False"]);
+        assert_eq!(states(&f), [(Failed, "")]);
+        assert_eq!(f.outcome, "Not detected after install");
+
+        let f = steps("NotApplicable", ["", ""]);
+        assert!(f.attempts.is_empty());
+        assert_eq!(f.history[1].state, "NotApplicable (RequiredFreespace)");
     }
 }
