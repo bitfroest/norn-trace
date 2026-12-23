@@ -9,7 +9,7 @@
 use crate::analyze::Hit;
 use crate::codes;
 use crate::flows;
-use crate::model::{Event, Flow, Severity};
+use crate::model::{instant_text, Event, Flow, Severity};
 use crate::rules::Rule;
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -182,8 +182,9 @@ impl Boots {
     }
 }
 
+/// For times next to the System event log, which states UTC.
 fn at(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+    instant_text(t, false)
 }
 
 fn s(n: usize) -> &'static str {
@@ -288,11 +289,13 @@ fn resolution(
 }
 
 /// Judge every hit; may split one into an open and a resolved part.
+/// `local_only`: no source states a time zone (see [`instant_text`]).
 pub fn assess(
     rules: &[Rule],
     events: &[Event],
     flows: &[Flow],
     end: Option<DateTime<Utc>>,
+    local_only: bool,
     hits: &mut Vec<Hit>,
 ) {
     let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -301,7 +304,7 @@ pub fn assess(
     for h in hits.iter_mut() {
         let r = &rules[h.rule];
         if r.def.resolved_by.is_some() {
-            if let Some(resolved) = split_resolved(r, events, &by_id, h) {
+            if let Some(resolved) = split_resolved(r, events, &by_id, local_only, h) {
                 extra.push(resolved);
             }
         }
@@ -407,6 +410,7 @@ fn split_resolved(
     r: &Rule,
     events: &[Event],
     by_id: &HashMap<&str, &Flow>,
+    local_only: bool,
     h: &mut Hit,
 ) -> Option<Hit> {
     let flow = h.subject.as_deref().and_then(|x| by_id.get(x)).copied();
@@ -459,11 +463,11 @@ fn split_resolved(
             push_note(
                 h,
                 &if none_at_all {
-                    format!("Last seen {}. The package records no success of this kind at all, so whether it was solved later cannot be told.", at(t))
+                    format!("Last seen {}. The package records no success of this kind at all, so whether it was solved later cannot be told.", instant_text(t, local_only))
                 } else {
                     format!(
                         "Open: no later success in this package (last seen {}).",
-                        at(t)
+                        instant_text(t, local_only)
                     )
                 },
             );
@@ -497,7 +501,9 @@ fn split_resolved(
     let n = old.count;
     h.events = open;
     h.count = h.events.len();
-    let t = last(&h.events).map(at).unwrap_or_else(|| "?".into());
+    let t = last(&h.events)
+        .map(|t| instant_text(t, local_only))
+        .unwrap_or_else(|| "?".into());
     let back = match (last(&h.events), last(&old.events)) {
         (Some(a), Some(b)) => a > b,
         _ => false,

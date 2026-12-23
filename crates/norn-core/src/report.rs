@@ -898,7 +898,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             })
             .collect(),
         pmpc: a.pmpc.for_report(&|i| fmt_time(a, i), &m, &mv, &mp),
-        kbs: crate::state::kb_mentions(&a.events)
+        kbs: crate::state::kb_mentions(&a.events, a.tz.local_only)
             .into_iter()
             .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
             .collect(),
