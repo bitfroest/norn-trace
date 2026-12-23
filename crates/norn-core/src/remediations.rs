@@ -1247,29 +1247,29 @@ fn syntax_message(t: &str) -> String {
         .collect()
 }
 
-/// State of the policy from its last run with a result; the other runs are
-/// history.
 /// Name of the transcript a script writes (`Start-Transcript` prints its path),
 /// without folder, extension and a time at the end. None for the name
-/// PowerShell gives by itself: it holds only the host and random letters.
+/// PowerShell gives by itself: it holds only the host and random letters. The word
+/// has to stand before any path: a folder named "Transcripts" is no message.
 fn transcript_name(output: &str) -> Option<String> {
     static R: OnceLock<(Regex, Regex)> = OnceLock::new();
     let (path, time) = R.get_or_init(|| {
         // constant patterns, covered by the tests
         (
-            Regex::new(r#"(?im)^[^\r\n]*(?:transcript|aufzeichnung)[^\r\n]*?[\\/]([^\\/\r\n"<>|:*?]+)\.(?:log|txt)\b"#).unwrap(),
-            Regex::new(r"[-_. ]*\d{4}[-_.]?\d{2}[-_.]?\d{2}(?:[-_T. ]?\d+)*$").unwrap(),
+            Regex::new(r#"(?im)^[^\\/\r\n]*(?:transcript|aufzeichnung)[^\r\n]*?[\\/]([^\\/\r\n"<>|:*?]+)\.(?:log|txt)\b"#).unwrap(),
+            Regex::new(r"[-_. ]*(?:\d{4}[-_.]?\d{2}[-_.]?\d{2}|\d{2}[-_.]\d{2}[-_.]\d{4})(?:[-_T. ]?\d+)*$").unwrap(),
         )
     });
     path.captures_iter(output).find_map(|c| {
         let name = time.replace(c[1].trim(), "").into_owned();
-        let own = name
-            .to_ascii_lowercase()
-            .starts_with("powershell_transcript");
+        let lower = name.to_ascii_lowercase();
+        let own = lower.starts_with("powershell_transcript") || lower == "transcript";
         (!own && !name.is_empty()).then_some(name)
     })
 }
 
+/// State of the policy from its last run with a result; the other runs are
+/// history.
 fn conclude(rem: &mut Remediation) {
     for x in rem.run_list.iter_mut() {
         x.finish();
@@ -2060,11 +2060,19 @@ mod tests {
         // German Windows; the time in the file name differs with every run
         let r = hint(P1, 1, &["Die Aufzeichnung wurde beendet. Die Ausgabedatei ist \"C:\\Logs\\Contoso Fonts_20261218-101500.log\"."]);
         assert_eq!(r.script_log.as_deref(), Some("Contoso Fonts"));
+        let r = hint(
+            P1,
+            1,
+            &[r"Transcript started, output file is C:\Logs\Fix_18-12-2026.log"],
+        );
+        assert_eq!(r.script_log.as_deref(), Some("Fix"));
         for silent in [
             // the name PowerShell gives by itself: host and random letters
             r"Transcript stopped, output file is C:\Temp\PowerShell_transcript.HOST1.a1B2c3D4.20261218101500.txt",
             r"Transcript stopped, output file is C:\Temp\20261218101500.txt",
             r"copied C:\Temp\other.log",
+            r"copied C:\Transcripts\other.log",
+            r"Transcript started, output file is C:\Temp\transcript.txt",
             "Transcript stopped",
         ] {
             let r = hint(P1, 1, &[silent]);
