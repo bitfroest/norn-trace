@@ -136,13 +136,27 @@ fn begins_narrow(bytes: &[u8], le: bool) -> bool {
     head.len() >= RUN && ascii * 4 >= head.len() * 3 && foreign(head, le)
 }
 
-/// Are there enough pairs that are no Chinese or Japanese character? Those have
-/// a high byte of 4E and above (30 for kana), while a line of a log has blanks,
-/// digits, capitals and line breaks on both sides.
+/// Is this 8-bit text and not UTF-16 whose bytes all look like ASCII?
+///
+/// Read as UTF-16, 8-bit text has many different bytes on both sides of its
+/// pairs. Text of one script, or a row of one sign, has a single high byte
+/// (09 for Devanagari, 25 for box drawing, 20 for bullets). Chinese and
+/// Japanese characters do vary on both sides, but their high byte is 4E and
+/// above (30 for kana), while a line of a log has blanks, digits, capitals and
+/// line breaks there.
 fn foreign(bytes: &[u8], le: bool) -> bool {
-    let pairs = bytes.chunks_exact(2).map(|p| unit(p, le));
+    let pairs = || bytes.chunks_exact(2).map(|p| unit(p, le));
+    let distinct = |side: fn(u16) -> u8| {
+        let mut seen = [false; 256];
+        pairs().for_each(|u| seen[usize::from(side(u))] = true);
+        seen.iter().filter(|s| **s).count()
+    };
+    let n = bytes.len() / 2;
+    if distinct(|u| (u >> 8) as u8) < (n / 2).clamp(3, 6) || distinct(|u| u as u8) < 3 {
+        return false;
+    }
     // the ellipsis stands in rows in Chinese text
-    let other = pairs.filter(|u| !matches!(u >> 8, 0x30 | 0x4E..=0x7E) && *u != 0x2026);
+    let other = pairs().filter(|u| !matches!(u >> 8, 0x30 | 0x4E..=0x7E) && *u != 0x2026);
     other.count() * 32 >= bytes.len()
 }
 
@@ -373,6 +387,74 @@ mod tests {
                 decode_counted(&[mark, &wide(&s, le)].concat()),
                 (s.clone(), 0)
             );
+        }
+    }
+
+    /// A file that is UTF-16 throughout stays UTF-16, whatever it is written
+    /// in: characters whose two bytes both look like ASCII (Devanagari, box
+    /// drawing, bullets, arrows) are no 8-bit text. Every character of the
+    /// BMP, in rows of 4, 8 and 40.
+    #[test]
+    fn utf16_throughout_is_read_as_utf16() {
+        let tail =
+            "\r\n2026-12-20 10:00:00 a line of an ordinary log, long enough to tell the file\r\n";
+        let mut wrong = Vec::new();
+        for c in (0..=0xFFFFu32).filter_map(char::from_u32) {
+            let both = [c as u32 >> 8, c as u32 & 0xFF]
+                .iter()
+                .all(|b| printable(*b as u8));
+            for n in [4, 8, 40] {
+                let s = format!("Line: {}{tail}", c.to_string().repeat(n));
+                for le in [true, false] {
+                    let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+                    let bytes = wide(&s, le);
+                    let marked = decode_counted(&[mark, &bytes].concat());
+                    // without a mark only where main takes the file for UTF-16
+                    let bare = both.then(|| decode_counted(&bytes));
+                    if marked != (s.clone(), 0) || bare.is_some_and(|b| b != (s.clone(), 0)) {
+                        wrong.push(c as u32);
+                    }
+                }
+            }
+        }
+        wrong.dedup();
+        assert!(
+            wrong.is_empty(),
+            "{} characters, first U+{:04X}, last U+{:04X}",
+            wrong.len(),
+            wrong[0],
+            wrong[wrong.len() - 1]
+        );
+    }
+
+    /// The same for lines as scripts write them.
+    #[test]
+    fn utf16_lines_of_one_script_or_sign_stay() {
+        for s in [
+            "Password: \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\r\n2026-12-20 10:00:00 ok\r\n".to_string(),
+            format!("{0}\r\n Title\r\n{0}\r\n2026-12-20 10:00:00 ok\r\n", "\u{2550}".repeat(60)),
+            // Hindi words, Gujarati, Malayalam
+            "\u{0938}\u{0902}\u{0926}\u{0947}\u{0936} \u{0935}\u{093F}\u{092B}\u{0932} \u{0930}\u{0939}\u{093E}\r\n2026-12-20 10:00:00 ok\r\n".repeat(8),
+            "\u{0A97}\u{0AC1}\u{0A9C}\u{0AB0}\u{0ABE}\u{0AA4}\u{0AC0} \u{0D2E}\u{0D32}\u{0D2F}\u{0D3E}\u{0D33}\u{0D02}\r\nok\r\n".repeat(8),
+            // signs of several blocks in a row
+            "\u{2122}\u{2022}\u{2550}\u{2122}\u{2022}\u{2550}\u{2122}\u{2022}\u{2550} done\r\n2026-12-20 10:00:00 ok\r\n".to_string(),
+        ] {
+            for le in [true, false] {
+                let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+                assert_eq!(
+                    decode_counted(&[mark, &wide(&s, le)].concat()),
+                    (s.clone(), 0),
+                    "{le}"
+                );
+            }
+        }
+        // a banner at the very start, no mark
+        let s = format!(
+            "{}\r\n2026-12-20 10:00:00 Start of the script, with a line of text\r\n",
+            "\u{2550}".repeat(12)
+        );
+        for le in [true, false] {
+            assert_eq!(decode_counted(&wide(&s, le)), (s.clone(), 0), "{le}");
         }
     }
 
