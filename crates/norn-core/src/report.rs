@@ -756,7 +756,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 impact: g.impact.clone(),
             })
             .collect(),
-        device: a.device.iter().map(|(k, v)| (k.clone(), m(v))).collect(),
+        device: crate::parse::dsreg::rows(&a.dsreg, &m, &mp),
         installed: a.installed.iter().map(|(k, v)| (m(k), mv(v))).collect(),
         sources: a
             .sources

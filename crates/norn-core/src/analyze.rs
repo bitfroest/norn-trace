@@ -139,7 +139,8 @@ pub struct Analysis {
     pub clusters: Vec<Cluster>,
     pub gaps: Vec<Gap>,
     pub sources: Vec<SourceInfo>,
-    pub device: Vec<(String, String)>,
+    /// Outputs of `dsregcmd /status`: file and content.
+    pub dsreg: Vec<(String, dsreg::DsregState)>,
     /// Key facts of the package (host name, OS, IDs, user, period), unmasked.
     pub coords: Vec<crate::coords::Coord>,
     pub installed: Vec<(String, String)>,
@@ -279,11 +280,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut sources = Vec::new();
     let mut all: Vec<Event> = Vec::new();
     let mut jumps = Vec::new();
-    let mut device: Vec<(String, String)> = Vec::new();
     let mut installed: Vec<(String, String)> = Vec::new();
     let mut inventory = Vec::new();
     let mut literals: Vec<(String, String)> = Vec::new();
-    let mut dsreg_state: Option<dsreg::DsregState> = None;
+    let mut dsreg_out: Vec<(String, dsreg::DsregState)> = Vec::new();
     let mut facts = crate::coords::Facts::default();
     let mut secrets = crate::secrets::Hits::new();
     // the bytes of the text files without a secret; the tree shares them
@@ -377,13 +377,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                     literals.push((kind.to_string(), v.to_string()));
                 }
             }
-            for k in dsreg::SHOWN {
-                if let Some(v) = ds.get(k) {
-                    device.push((format!("dsregcmd: {k}"), v.to_string()));
-                }
-            }
+            // shown with its output, without the address behind it
+            literals.extend(ds.account().map(|a| ("account".into(), a.to_string())));
             facts.extend(crate::coords::from_dsreg(&ds));
-            dsreg_state = Some(ds);
+            dsreg_out.push((f.path.clone(), ds));
         }
         if !p.reg.is_empty() {
             sidecar.extend(
@@ -650,7 +647,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &events,
         &fr,
         &jumps,
-        dsreg_state.as_ref(),
+        dsreg_out.last().map(|d| &d.1),
         &mut hits,
     );
     let pmpc = crate::pmpc::build(&events, &unclear_dates);
@@ -688,7 +685,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         .iter()
         .map(|s| s.source.as_str())
         .filter(|s| *s != "dsregcmd")
-        .chain(dsreg_state.is_some().then_some("dsregcmd"))
+        .chain((!dsreg_out.is_empty()).then_some("dsregcmd"))
         .collect();
     gaps.extend(crate::areas::db().missing(&names));
 
@@ -733,7 +730,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             gaps
         },
         sources,
-        device,
+        dsreg: dsreg_out,
         coords,
         installed,
         inventory,

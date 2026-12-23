@@ -54,6 +54,8 @@
   for an HTML tag and dropped it, so a masked address read like a broken one.
   The head explains the tokens. A lone carriage return in an output no longer
   ends the code span around it (#66).
+- "Device state" lists equal outputs of `dsregcmd /status` once and names file
+  and account; of any other output only the lines that differ (#67).
 - A missing source is told by the name of the source, no longer by a word
   anywhere in the path of another file (#44). The System event log counted as
   there with any other event log in a folder like `System32`, the IME logs with

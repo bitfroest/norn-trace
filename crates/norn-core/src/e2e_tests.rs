@@ -2972,3 +2972,92 @@ fn tokens_stay_visible_in_rendered_markdown() {
         assert!(md.contains("`<domain-1>`"), "{name}");
     }
 }
+
+/// Several outputs of dsregcmd: equal ones once with their files, of another
+/// one only the lines that differ, with file and account (#67).
+#[test]
+fn equal_dsregcmd_outputs_are_listed_once() {
+    let out = |account: &str, prt: &str, more: &str| {
+        format!("| Device State |\r\n\r\n             AzureAdJoined : YES\r\n              DomainJoined : NO\r\n               Device Name : PC-CONTOSO-7\r\n                AzureAdPrt : {prt}\r\n{more}    Executing Account Name : {account}\r\n")
+            .into_bytes()
+    };
+    let system = "CONTOSO\\PC-CONTOSO-7$, PC-CONTOSO-7$@contoso.example";
+    let user = "CONTOSO\\kim.muster, kim.muster@contoso.example";
+    let run = |name: &str, files: &[(&str, Vec<u8>)], masked: bool| {
+        let input = tmp(name).join("T1.zip");
+        std::fs::write(&input, zip_with(files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, masked)
+    };
+    let pairs = |r: &crate::report::Report| -> Vec<String> {
+        r.device.iter().map(|(k, v)| format!("{k}: {v}")).collect()
+    };
+
+    // the same twice, and a third time as the user
+    let files = [
+        ("a/dsregcmd.txt", out(system, "NO", "")),
+        ("b/dsregcmd.txt", out(system, "NO", "")),
+        (
+            "c/dsregcmd.txt",
+            out(user, "YES", "             WamDefaultSet : YES\r\n"),
+        ),
+    ];
+    let r = run("dsreg", &files, false);
+    assert_eq!(
+        pairs(&r),
+        [
+            "dsregcmd: Source: T1.zip/a/dsregcmd.txt (as CONTOSO\\PC-CONTOSO-7$); T1.zip/b/dsregcmd.txt (as CONTOSO\\PC-CONTOSO-7$)".to_string(),
+            "dsregcmd: AzureAdJoined: YES".into(),
+            "dsregcmd: DomainJoined: NO".into(),
+            "dsregcmd: AzureAdPrt: NO".into(),
+            "dsregcmd, other output: Source: T1.zip/c/dsregcmd.txt (as CONTOSO\\kim.muster)".into(),
+            "dsregcmd, other output: AzureAdPrt: YES".into(),
+            "dsregcmd, other output: WamDefaultSet: YES".into(),
+        ]
+    );
+    let md = crate::render::markdown(&r);
+    assert_eq!(md.matches("AzureAdJoined: YES").count(), 1, "{md}");
+    // a line the other output does not have is a difference too
+    let mut rev = files.to_vec();
+    rev.swap(0, 2);
+    let r = run("dsreg-rev", &rev, false);
+    let p = pairs(&r);
+    assert!(
+        p.contains(&"dsregcmd, other output: WamDefaultSet: (not in this output)".into()),
+        "{p:?}"
+    );
+
+    // accounts and paths are masked, whatever form the name has
+    for account in [
+        user,
+        "CONTOSO\\kim.muster",
+        "AzureAD\\KimMuster, kim.muster@contoso.example",
+        "contoso.example\\kim muster, kim.muster@contoso.example",
+        "PC-CONTOSO-7\\kim",
+    ] {
+        let domain = "                DomainName : CONTOSO\r\n";
+        let mut files = files.to_vec();
+        files[2] = ("Users/kim.muster/dsregcmd.txt", out(account, "YES", domain));
+        let r = run("dsreg-mask", &files, true);
+        let p = pairs(&r).join("\n");
+        assert!(p.contains("other output"), "{p}");
+        assert_eq!(p.matches("(as <").count(), 3, "{account}: {p}");
+        for v in ["kim", "PC-CONTOSO-7", "contoso.example"] {
+            assert!(!p.to_lowercase().contains(&v.to_lowercase()), "{v}: {p}");
+        }
+    }
+    // one output without the account
+    let one = "| Device State |\r\n\r\n             AzureAdJoined : YES\r\n";
+    let r = run("dsreg-one", &[("dsregcmd.txt", one.into())], false);
+    assert_eq!(
+        pairs(&r),
+        [
+            "dsregcmd: Source: T1.zip/dsregcmd.txt",
+            "dsregcmd: AzureAdJoined: YES"
+        ]
+    );
+}

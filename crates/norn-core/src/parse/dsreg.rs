@@ -52,6 +52,61 @@ impl DsregState {
             .find(|(a, _)| a == k)
             .map(|(_, v)| v.as_str())
     }
+    /// Account that ran the command: `DOMAIN\name` of "DOMAIN\name, name@domain".
+    pub fn account(&self) -> Option<&str> {
+        let a = self
+            .get("Executing Account Name")?
+            .split(", ")
+            .next()?
+            .trim();
+        (!a.is_empty()).then_some(a)
+    }
+}
+
+/// Rows of the report for the outputs of a package (file, state): the first in
+/// full with its file and account, files with the same values next to it; of
+/// any other output only the values that differ from the first.
+/// `text` and `path` mask values and file paths.
+pub fn rows(
+    outputs: &[(String, DsregState)],
+    text: &dyn Fn(&str) -> String,
+    path: &dyn Fn(&str) -> String,
+) -> Vec<(String, String)> {
+    let shown = |s: &DsregState| -> Vec<Option<String>> {
+        SHOWN.iter().map(|k| s.get(k).map(String::from)).collect()
+    };
+    // values shown -> the outputs that have them, in the order of the package
+    let mut groups: Vec<(Vec<Option<String>>, Vec<String>)> = Vec::new();
+    for (file, state) in outputs {
+        let source = match state.account() {
+            Some(a) => format!("{} (as {})", path(file), text(a)),
+            None => path(file),
+        };
+        let values = shown(state);
+        match groups.iter_mut().find(|g| g.0 == values) {
+            Some(g) => g.1.push(source),
+            None => groups.push((values, vec![source])),
+        }
+    }
+    let mut out = Vec::new();
+    for (n, (values, sources)) in groups.iter().enumerate() {
+        let name = match n {
+            0 => "dsregcmd".to_string(),
+            1 => "dsregcmd, other output".to_string(),
+            n => format!("dsregcmd, other output {n}"),
+        };
+        out.push((format!("{name}: Source"), sources.join("; ")));
+        for (i, key) in SHOWN.iter().enumerate() {
+            let value = match &values[i] {
+                same if n > 0 && *same == groups[0].0[i] => continue,
+                Some(v) => text(v),
+                None if n > 0 => "(not in this output)".to_string(),
+                None => continue,
+            };
+            out.push((format!("{name}: {key}"), value));
+        }
+    }
+    out
 }
 
 pub fn looks_like(text: &str) -> bool {
