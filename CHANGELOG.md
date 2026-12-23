@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
+  not decoded, not read, time, collector. The reports and the window list the
+  gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`
+  and `sources` (the logical sources a gap concerns) per gap; `source`, `first`
+  and `last` (time of the first and last entry kept) per source.
+- Records of an event log that cannot be read are a gap with their number; they
+  were only a remark in the list of sources (#44).
 - The coordinates take host name, OS, build, model, serial number (new), user,
   join type and tenant from the `system.json` of norn-collect where `dsregcmd`,
   the registry and msinfo32 say nothing (#9).

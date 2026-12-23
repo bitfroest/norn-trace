@@ -1,6 +1,6 @@
 //! Markdown and self-contained HTML output.
 
-use crate::model::{Finding, Severity, SourceRef};
+use crate::model::{Finding, Gap, GapKind, Severity, SourceRef};
 use crate::report::Report;
 use std::fmt::Write;
 
@@ -157,16 +157,19 @@ pub fn markdown(r: &Report) -> String {
     }
     if !r.gaps.is_empty() {
         let _ = writeln!(o, "## Gaps\n");
-        for g in &r.gaps {
-            let _ = writeln!(
-                o,
-                "- **{}**: {} → {}",
-                md_inline(&g.what),
-                md_inline(&g.why),
-                g.impact
-            );
+        for (kind, list) in gaps_by_kind(&r.gaps) {
+            let _ = writeln!(o, "{}:\n", kind.label());
+            for g in list {
+                let _ = writeln!(
+                    o,
+                    "- **{}**: {} → {}",
+                    md_inline(&g.what),
+                    md_inline(&g.why),
+                    g.impact
+                );
+            }
+            let _ = writeln!(o);
         }
-        let _ = writeln!(o);
     }
     if !r.device.is_empty() {
         let _ = writeln!(o, "## Device state\n");
@@ -839,8 +842,11 @@ pub fn llm(r: &Report) -> String {
     }
     if !r.gaps.is_empty() {
         let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
-        for g in &r.gaps {
-            let _ = writeln!(o, "- {}: {}", md_inline(&g.what), md_inline(&g.why));
+        for (kind, list) in gaps_by_kind(&r.gaps) {
+            let _ = writeln!(o, "{}:", kind.label());
+            for g in list {
+                let _ = writeln!(o, "- {}: {}", md_inline(&g.what), md_inline(&g.why));
+            }
         }
     }
     if o.len() > LIMIT {
@@ -1028,6 +1034,19 @@ fn html_badge(s: &SourceRef, loc: bool) -> String {
         esc(&tip),
         esc(&text)
     )
+}
+
+/// The gaps of each kind, in the order of the report.
+pub fn gaps_by_kind(gaps: &[Gap]) -> Vec<(GapKind, Vec<&Gap>)> {
+    let mut out: Vec<(GapKind, Vec<&Gap>)> = Vec::new();
+    for g in gaps {
+        match out.iter_mut().find(|(k, _)| *k == g.kind) {
+            Some((_, list)) => list.push(g),
+            None => out.push((g.kind, vec![g])),
+        }
+    }
+    out.sort_by_key(|(k, _)| *k);
+    out
 }
 
 pub fn flow_failed(o: &str) -> bool {
@@ -1277,14 +1296,17 @@ pub fn html(r: &Report) -> String {
             o,
             "<table><tr><th>What is missing</th><th>Reason</th><th>Impact</th></tr>"
         );
-        for g in &r.gaps {
-            let _ = write!(
-                o,
-                "<tr><td>{}</td><td>{}</td><td class=\"muted\">{}</td></tr>",
-                esc(&g.what),
-                esc(&g.why),
-                esc(&g.impact)
-            );
+        for (kind, list) in gaps_by_kind(&r.gaps) {
+            let _ = write!(o, "<tr><th colspan=\"3\">{}</th></tr>", kind.label());
+            for g in list {
+                let _ = write!(
+                    o,
+                    "<tr><td>{}</td><td>{}</td><td class=\"muted\">{}</td></tr>",
+                    esc(&g.what),
+                    esc(&g.why),
+                    esc(&g.impact)
+                );
+            }
         }
         let _ = write!(o, "</table>");
     }

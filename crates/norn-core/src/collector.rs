@@ -2,7 +2,7 @@
 //! norn-collect): what the collector left out, cut or could not read
 //! is a gap of the package, not a finding about the device.
 
-use crate::model::Gap;
+use crate::model::{Gap, GapKind};
 use chrono::{DateTime, NaiveDateTime};
 use serde_json::Value;
 
@@ -80,6 +80,23 @@ pub fn offset(text: &str) -> Option<(NaiveDateTime, i32)> {
     Some((t.naive_local(), t.offset().local_minus_utc() / 60))
 }
 
+/// Logical source of a file the collector names, as far as its name tells.
+fn source_of(path: &str) -> Vec<String> {
+    use crate::input::FileKind;
+    let lower = path.to_ascii_lowercase();
+    let kind = if lower.ends_with(".evtx") {
+        FileKind::Evtx
+    } else if lower.ends_with(".etl") {
+        FileKind::Etl
+    } else {
+        FileKind::Log
+    };
+    if path.trim().is_empty() {
+        return Vec::new();
+    }
+    vec![crate::parse::source_name(&path.replace('\\', "/"), kind)]
+}
+
 /// Gaps from the collector's log: steps that did not end `ok`, the problems
 /// noted per step and files cut to their newest part. Anything else in the
 /// file (and a file of another tool) is ignored.
@@ -107,6 +124,8 @@ pub fn gaps(text: &str) -> Vec<Gap> {
             let status = status.replace('_', " ");
             let reason = text_of(&step, "reason");
             out.push(Gap {
+                kind: GapKind::Collector,
+                sources: Vec::new(),
                 what: what.clone(),
                 why: if reason.is_empty() {
                     status
@@ -119,6 +138,8 @@ pub fn gaps(text: &str) -> Vec<Gap> {
         for p in list(&step, "problems") {
             if let Some(p) = p.as_str().filter(|p| !p.trim().is_empty()) {
                 out.push(Gap {
+                    kind: GapKind::Collector,
+                    sources: Vec::new(),
                     what: what.clone(),
                     why: p.to_string(),
                     impact: STEP_IMPACT.into(),
@@ -130,6 +151,8 @@ pub fn gaps(text: &str) -> Vec<Gap> {
         let note = text_of(&f, "note");
         if note.starts_with("cut to ") {
             out.push(Gap {
+                kind: GapKind::Cut,
+                sources: source_of(&text_of(&f, "path")),
                 what: text_of(&f, "path"),
                 why: note,
                 impact: CUT_IMPACT.into(),
@@ -140,6 +163,8 @@ pub fn gaps(text: &str) -> Vec<Gap> {
         let more = out.len() - MAX_GAPS;
         out.truncate(MAX_GAPS);
         out.push(Gap {
+            kind: GapKind::Collector,
+            sources: Vec::new(),
             what: format!("{more} more notes of the collector"),
             why: format!(
                 "only the first {MAX_GAPS} are listed here; all of them are in {LOG_NAME}"

@@ -35,6 +35,8 @@ pub struct Parsed {
     pub reg: Vec<reg::RegValue>,
     pub inventory: Vec<(String, String)>,
     pub error: Option<String>,
+    /// Records of an event log that could not be read.
+    pub corrupt: usize,
     /// Events dropped by the keep filter.
     pub filtered: usize,
     /// Decoding status for binary formats (ETL): decoded / partial / WPP gap.
@@ -218,6 +220,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
                     p.note = format!("{} entries read, {} kept", r.total, r.events.len());
                     if r.errors > 0 {
                         p.note.push_str(&format!(", {} corrupt", r.errors));
+                        p.corrupt = r.errors;
                     }
                     p.events = r.events;
                     p.secrets = r.secrets;
