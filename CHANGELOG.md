@@ -29,6 +29,11 @@
   the window ("Remediation 1a2b3c4d · Contoso_CleanCacheV1"). It is a hint, not
   the name: a name from the logs, the registry or a names file replaces it.
   JSON: `script_log` per remediation.
+- **Completeness of the package per area** (#44): apps and scripts, enrollment,
+  updates, sign-in and restarts are `complete`, `partly` or `missing`, with the
+  source that decides it. The head names the areas that are not complete, the
+  table stands above the gaps, in the reports, the LLM export and the window.
+  JSON: `areas` and `summary.coverage`.
 - **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
   not decoded, not read, time, collector. The reports and the window list the
   gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`

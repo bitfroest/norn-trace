@@ -398,7 +398,7 @@ function renderSummary() {
       ${chip(report.gaps.length, "w", report.gaps.length === 1 ? "gap" : "gaps", "sources")}
       ${chip(s.context, "i", "info")}
       <span class="chip muted">${s.events} entries · ${s.files} files</span>
-    </div>`;
+    </div>${s.coverage ? `<div class="muted">Not covered completely: ${esc(s.coverage)}</div>` : ""}`;
 }
 $("summary").addEventListener("click", (e) => {
   const c = e.target.closest("[data-goto]");
@@ -690,7 +690,8 @@ const GAP_KINDS = { "missing": "Missing", "damaged": "Damaged or unreadable", "c
 const gapHead = (g, before) => before && before.kind === g.kind ? "" : `<div class="muted">${esc(GAP_KINDS[g.kind] || g.kind || "")}</div>`;
 function renderSources() {
   $("gap-cnt").textContent = report.gaps.length;
-  $("gap-list").innerHTML = report.gaps.map((g, i, l) => `${gapHead(g, l[i - 1])}<div class="card warning"><h3>${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>';
+  const areas = `<table class="grid"><thead><tr><th>Area</th><th>Sources</th><th>Why</th></tr></thead><tbody>${report.areas.map((a) => `<tr><td>${esc(a.title)}</td><td>${esc(a.level)}</td><td class="muted">${esc(a.reasons.join("; "))}</td></tr>`).join("")}</tbody></table>`;
+  $("gap-list").innerHTML = areas + (report.gaps.map((g, i, l) => `${gapHead(g, l[i - 1])}<div class="card warning"><h3>${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>');
   $("time-note").textContent = report.summary.time_note || "All sources carry a time zone.";
   $("dev-cnt").textContent = report.device.length;
   $("device-list").innerHTML = report.device.map(([k, v]) => `<div><span class="muted">${esc(k)}:</span> ${esc(v)}</div>`).join("") || '<p class="muted">No device data.</p>';

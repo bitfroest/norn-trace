@@ -79,6 +79,9 @@ pub fn markdown(r: &Report) -> String {
     if !s.time_note.is_empty() {
         let _ = writeln!(o, "- Time: {}", s.time_note);
     }
+    if !s.coverage.is_empty() {
+        let _ = writeln!(o, "- Not covered completely: {}", md_text(&s.coverage));
+    }
     let _ = writeln!(
         o,
         "- Generated: {} with norn-trace {}{}\n",
@@ -149,6 +152,7 @@ pub fn markdown(r: &Report) -> String {
         }
         let _ = writeln!(o);
     }
+    md_areas(&mut o, r);
     if !r.gaps.is_empty() {
         let _ = writeln!(o, "## Gaps\n");
         for (kind, list) in gaps_by_kind(&r.gaps) {
@@ -881,6 +885,7 @@ pub fn llm(r: &Report) -> String {
             }
         }
     }
+    md_areas(&mut o, r);
     if !r.gaps.is_empty() {
         let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
         for (kind, list) in gaps_by_kind(&r.gaps) {
@@ -1200,6 +1205,20 @@ fn html_stages(stages: &[crate::model::Stage]) -> String {
     }
 }
 
+/// What the package has for each area of the analysis.
+fn md_areas(o: &mut String, r: &Report) {
+    if r.areas.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## Completeness of the package\n");
+    let _ = writeln!(o, "| Area | Sources | Why |\n|---|---|---|");
+    for a in &r.areas {
+        let why = md_text(&a.reasons.join("; "));
+        let _ = writeln!(o, "| {} | {} | {why} |", a.title, a.level.as_str());
+    }
+    let _ = writeln!(o);
+}
+
 /// The gaps of each kind, in the order of the report.
 pub fn gaps_by_kind(gaps: &[Gap]) -> Vec<(GapKind, Vec<&Gap>)> {
     let mut out: Vec<(GapKind, Vec<&Gap>)> = Vec::new();
@@ -1321,6 +1340,13 @@ pub fn html(r: &Report) -> String {
         esc(s.last.as_deref().unwrap_or("?")),
         esc(&s.time_note)
     );
+    if !s.coverage.is_empty() {
+        let _ = write!(
+            o,
+            "<p class=\"muted\">Not covered completely: {}</p>",
+            esc(&s.coverage)
+        );
+    }
     let _ = write!(o, "<div class=\"filters\"><b>Filter:</b>");
     for (v, l) in [
         ("blocker", "Blocker"),
@@ -1469,6 +1495,19 @@ pub fn html(r: &Report) -> String {
     }
     let _ = write!(o, "</table>");
 
+    if !r.areas.is_empty() {
+        let _ = write!(o, "<h2>Completeness of the package</h2><table><tr><th>Area</th><th>Sources</th><th>Why</th></tr>");
+        for a in &r.areas {
+            let _ = write!(
+                o,
+                "<tr><td>{}</td><td>{}</td><td class=\"muted\">{}</td></tr>",
+                esc(&a.title),
+                a.level.as_str(),
+                esc(&a.reasons.join("; "))
+            );
+        }
+        let _ = write!(o, "</table>");
+    }
     let _ = write!(o, "<h2>Gaps ({})</h2>", r.gaps.len());
     if r.gaps.is_empty() {
         let _ = write!(o, "<p>No gaps detected.</p>");

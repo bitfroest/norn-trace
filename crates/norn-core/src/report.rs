@@ -34,6 +34,8 @@ pub struct Summary {
     pub time_note: String,
     /// All times are local times of the device without a known zone.
     pub local_time: bool,
+    /// The areas the package does not cover completely, in one line.
+    pub coverage: String,
     pub duration_ms: u128,
 }
 
@@ -77,6 +79,8 @@ pub struct Report {
     pub flows: Vec<Flow>,
     pub clusters: Vec<ClusterOut>,
     pub gaps: Vec<Gap>,
+    /// Apps, enrollment, updates, sign-in, restarts: is what they need there?
+    pub areas: Vec<crate::areas::AreaLevel>,
     pub device: Vec<(String, String)>,
     pub installed: Vec<(String, String)>,
     pub sources: Vec<SourceInfo>,
@@ -728,6 +732,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         last: times.last().and_then(|i| fmt_time(a, *i)),
         time_note: time_note.trim().to_string(),
         local_time: tz.local_only,
+        coverage: crate::areas::incomplete(&a.areas),
         duration_ms: a.duration_ms,
     };
 
@@ -777,6 +782,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 impact: g.impact.clone(),
             })
             .collect(),
+        areas: a.areas.clone(),
         device: crate::parse::dsreg::rows(&a.dsreg, &m, &mp),
         installed: a.installed.iter().map(|(k, v)| (m(k), mv(v))).collect(),
         sources: a
