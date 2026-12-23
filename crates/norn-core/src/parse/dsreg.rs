@@ -1,6 +1,6 @@
 //! `dsregcmd /status` output: join and PRT state.
 
-use crate::model::{Account, Elevated, ExecContext};
+use crate::model::{is_authority, is_system_name, Account, Elevated, ExecContext};
 
 /// Keys shown in the report (values of other keys may be personal data).
 pub const SHOWN: &[&str] = &[
@@ -51,10 +51,12 @@ impl DsregState {
     /// Who ran the command. The user part of the output describes this account.
     pub fn execution(&self) -> ExecContext {
         let (owner, name) = self.account();
-        // "NT AUTHORITY", "NT-AUTORITÄT": built-in accounts
-        let built_in = owner.contains(' ') || owner.starts_with("NT-");
+        let built_in = is_authority(owner);
         let context = self.get("User Context").unwrap_or("").to_ascii_uppercase();
-        let mut x = if name.ends_with('$') || name.eq_ignore_ascii_case("SYSTEM") {
+        let mut x = if name.ends_with('$')
+            || name.eq_ignore_ascii_case("SYSTEM")
+            || built_in && is_system_name(name)
+        {
             ExecContext::named("system", None)
         } else if !name.is_empty() && !built_in || name.is_empty() && context.ends_with(" USER") {
             ExecContext::named("user", None)
@@ -220,6 +222,10 @@ mod tests {
             (computer, "", (System, Yes)),
             ("NT AUTHORITY\\SYSTEM", "", (System, Yes)),
             ("NT-AUTORITÄT\\SYSTEM", "", (System, Yes)),
+            ("AUTORITE NT\\Système", "", (System, Yes)),
+            ("NT AUTHORITY\\SISTEMA", "", (System, Yes)),
+            // a person can have that name
+            ("CONTOSO\\sistema", "", (User, Unknown)),
             (user, "", (User, Unknown)),
             ("kim@contoso.example", "", (User, Unknown)),
             ("NT AUTHORITY\\LOCAL SERVICE", "", (NoAccount, Unknown)),

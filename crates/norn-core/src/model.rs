@@ -412,16 +412,24 @@ impl ExecContext {
         let Some((owner, account)) = name.trim().split_once('\\') else {
             return Self::default();
         };
-        // "NT AUTHORITY", "NT-AUTORITÄT", "AUTORITE NT": a domain has no blank
-        let authority = owner.contains(' ') || owner.starts_with("NT-");
-        let system = ["system", "système", "sistema"].contains(&account.to_lowercase().as_str());
-        match (authority, system) {
+        match (is_authority(owner), is_system_name(account)) {
             (true, true) => Self::named("system", Some(evidence)),
             (true, false) => Self::default(),
             (false, _) if account.is_empty() || account.ends_with('$') => Self::default(),
             (false, _) => Self::named("user", Some(evidence)),
         }
     }
+}
+
+/// The owner of built-in accounts, in the language of Windows: "NT AUTHORITY",
+/// "NT-AUTORITÄT", "AUTORITE NT". A domain has no blank.
+pub(crate) fn is_authority(owner: &str) -> bool {
+    owner.contains(' ') || owner.starts_with("NT-")
+}
+
+/// Name of the SYSTEM account behind such an owner.
+pub(crate) fn is_system_name(account: &str) -> bool {
+    ["system", "système", "sistema"].contains(&account.to_lowercase().as_str())
 }
 
 #[derive(Debug, Clone, Serialize)]
