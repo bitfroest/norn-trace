@@ -85,12 +85,9 @@ fn detect_jumps_raw(events: &[Event]) -> Vec<TimeJump> {
 
 /// Resolve UTC for all events. `user_offset`: minutes east of UTC from --tz.
 /// `stated`: local times and offsets a collector noted for the device; unlike
-/// one in a log an offset of 0 counts here.
-pub fn resolve_utc(
-    events: &mut [Event],
-    user_offset: Option<i32>,
-    stated: &[(NaiveDateTime, i32)],
-) -> TzReport {
+/// one in a log an offset of 0 counts here. With packages of several collectors
+/// every file takes its offset from its own package (there may be two devices).
+pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Stated]) -> TzReport {
     let mut rep = TzReport {
         user_offset,
         ..Default::default()
@@ -98,24 +95,31 @@ pub fn resolve_utc(
     // samples of explicit offsets (local time, offset)
     // Only local-time logs that state their offset are evidence for the device
     // zone (PSADT/ConfigMgr bias, "+0100" suffixes); UTC logs ("Z") are not.
-    let mut samples: Vec<Sample> = events
+    let mut samples: Vec<(Option<&str>, Sample)> = events
         .iter()
         .filter(|e| e.utc.is_none())
         .filter(|e| {
             e.offset_min.is_some_and(|o| o != 0) || e.source == "psadt" && e.offset_min.is_some()
         })
-        .filter_map(|e| Some((e.local?, e.offset_min?, false)))
+        .filter_map(|e| Some((home(stated, &e.file), (e.local?, e.offset_min?, false))))
         .collect();
-    samples.extend(stated.iter().map(|&(local, off)| (local, off, true)));
+    samples.extend(stated.iter().map(|s| {
+        let at = (s.local, s.offset_min, true);
+        (home(stated, &s.root), at)
+    }));
     samples.sort();
     rep.samples = samples.len();
-    let mut seen: Vec<i32> = samples.iter().map(|s| s.1).collect();
+    let mut seen: Vec<i32> = samples.iter().map(|s| s.1 .1).collect();
     seen.sort();
     seen.dedup();
     rep.offsets_seen = seen;
+    let inferred_offsets = match user_offset {
+        Some(_) => vec![None; events.len()],
+        None => infer(events, &samples, stated),
+    };
     let mut known = false;
     let mut inferred: Option<(NaiveDateTime, NaiveDateTime)> = None;
-    for e in events.iter_mut() {
+    for (e, found) in events.iter_mut().zip(inferred_offsets) {
         if e.utc.is_some() {
             known = true;
             continue;
@@ -128,7 +132,7 @@ pub fn resolve_utc(
             e.utc = Some(to_utc(local, off));
             e.offset_min = Some(off);
             e.tz = TzBasis::User;
-        } else if let Some((_, off, collector)) = nearest(&samples, local) {
+        } else if let Some((_, off, collector)) = found {
             rep.from_collector |= collector;
             rep.from_logs |= !collector;
             e.utc = Some(to_utc(local, off));
@@ -153,8 +157,115 @@ fn to_utc(local: NaiveDateTime, off_min: i32) -> DateTime<Utc> {
     DateTime::<Utc>::from_naive_utc_and_offset(local - Duration::minutes(off_min as i64), Utc)
 }
 
+/// What a collector noted: the local time of the device when it built the
+/// package in the folder `root`, and the offset in minutes east of UTC.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stated {
+    pub root: String,
+    pub local: NaiveDateTime,
+    pub offset_min: i32,
+}
+
 /// A local time, its offset, and whether a collector noted it (else a log).
 type Sample = (NaiveDateTime, i32, bool);
+/// The reference points before and behind the clock was set back.
+type SetBack = (Sample, Sample);
+
+/// The package a file belongs to. None with one package only (what lies next to
+/// it is about the same device), and for a file outside of all of them.
+fn home<'a>(stated: &'a [Stated], file: &str) -> Option<&'a str> {
+    let first = &stated.first()?.root;
+    if stated.iter().all(|s| s.root == *first) {
+        return None;
+    }
+    stated
+        .iter()
+        .map(|s| s.root.as_str())
+        .filter(|r| file.starts_with(r))
+        .max_by_key(|r| r.len())
+}
+
+/// The reference point each event without a zone takes its offset from: the
+/// nearest one of its package, and at the end of daylight saving time the one
+/// before or behind the step of the clock in its file.
+fn infer(
+    events: &[Event],
+    samples: &[(Option<&str>, Sample)],
+    stated: &[Stated],
+) -> Vec<Option<Sample>> {
+    let mut sets: HashMap<Option<&str>, (Vec<Sample>, Vec<SetBack>)> = HashMap::new();
+    let mut out = Vec::with_capacity(events.len());
+    // the events of one file stand together, in the order of the file
+    for file in events.chunk_by(|a, b| a.file == b.file) {
+        let own = home(stated, &file[0].file);
+        let (points, ends) = sets.entry(own).or_insert_with(|| {
+            let of = samples.iter().filter(|s| own.is_none() || s.0 == own);
+            let mut points: Vec<Sample> = of.map(|s| s.1).collect();
+            points.sort();
+            let ends = clock_set_back(&points);
+            (points, ends)
+        });
+        let from = out.len();
+        let open = |e: &Event| {
+            e.local
+                .filter(|_| e.utc.is_none() && e.offset_min.is_none())
+        };
+        out.extend(file.iter().map(|e| nearest(points, open(e)?)));
+        for (before, behind) in ends.iter() {
+            let Some(step) = step_back(file, before, behind) else {
+                continue;
+            };
+            // near the change only: further away the nearest one is right
+            let near = Duration::hours(3);
+            for (i, e) in file.iter().enumerate() {
+                let Some(t) = open(e) else { continue };
+                if i < step && to_utc(t, before.1) > utc_of(before) - near {
+                    out[from + i] = Some(*before);
+                } else if i >= step && to_utc(t, behind.1) < utc_of(behind) + near {
+                    out[from + i] = Some(*behind);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn utc_of(s: &Sample) -> DateTime<Utc> {
+    to_utc(s.0, s.1)
+}
+
+/// Neighbouring reference points between which the clock was set back an hour.
+fn clock_set_back(points: &[Sample]) -> Vec<SetBack> {
+    // by UTC: in the repeated hour the local times say nothing about the order
+    let mut p = points.to_vec();
+    p.sort_by_key(|s| (utc_of(s), s.1));
+    p.windows(2)
+        .filter(|w| w[0].1 - w[1].1 == 60)
+        .map(|w| (w[0], w[1]))
+        .collect()
+}
+
+/// Index of the entry with which the clock of `file` is an hour behind, when it
+/// was set back between the two points. None when no entry or more than one
+/// steps back like that: then the file does not tell.
+fn step_back(file: &[Event], before: &Sample, behind: &Sample) -> Option<usize> {
+    let mut last: Option<NaiveDateTime> = None;
+    let mut found = None;
+    for (i, e) in file.iter().enumerate() {
+        let Some(t) = e.local else { continue };
+        if let Some(l) = last.filter(|l| *l > t) {
+            // the pause between the two entries shortens the step
+            let about_an_hour = (30..=62).contains(&(l - t).num_minutes());
+            let between =
+                to_utc(l, before.1) < utc_of(behind) && to_utc(t, behind.1) > utc_of(before);
+            if about_an_hour && between && found.replace(i).is_some() {
+                return None;
+            }
+        }
+        last = Some(t);
+    }
+    found
+}
 
 fn nearest(samples: &[Sample], t: NaiveDateTime) -> Option<Sample> {
     if samples.is_empty() {
@@ -245,6 +356,15 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
 
+    fn stated(root: &str, local: &str, offset_min: i32) -> Stated {
+        let local = NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S").unwrap();
+        Stated {
+            root: root.into(),
+            local,
+            offset_min,
+        }
+    }
+
     fn ev(file: &str, local: &str, off: Option<i32>) -> Event {
         let mut e = Event::new("s", file, 1, "m".into());
         e.local = Some(NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S").unwrap());
@@ -274,12 +394,11 @@ mod tests {
     /// The offset a collector noted (#10): for logs without one, also when it is 0.
     #[test]
     fn offset_of_a_collector() {
-        let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
         for (off, want) in [
             (60, "2026-12-19T09:30:00+00:00"),
             (0, "2026-12-19T10:30:00+00:00"),
         ] {
-            let stated = [(at("2026-12-20 11:00:00"), off)];
+            let stated = [stated("", "2026-12-20 11:00:00", off)];
             let mut v = vec![ev("ime.log", "2026-12-19 10:30:00", None)];
             let rep = resolve_utc(&mut v, None, &stated);
             assert_eq!(v[0].utc.unwrap().to_rfc3339(), want);
@@ -300,7 +419,7 @@ mod tests {
             ev("ime.log", "2026-10-20 12:30:00", None),
             ev("ime.log", "2026-12-19 10:30:00", None),
         ];
-        let rep = resolve_utc(&mut v, None, &[(at("2026-12-20 11:00:00"), 60)]);
+        let rep = resolve_utc(&mut v, None, &[stated("", "2026-12-20 11:00:00", 60)]);
         assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-10-20T10:30:00+00:00");
         assert_eq!(v[2].utc.unwrap().to_rfc3339(), "2026-12-19T09:30:00+00:00");
         // each source gave an entry its offset
@@ -310,8 +429,91 @@ mod tests {
             ev("psadt.log", "2026-12-20 10:00:00", Some(60)),
             ev("ime.log", "2026-12-20 10:01:00", None),
         ];
-        let rep = resolve_utc(&mut v, None, &[(at("2026-12-20 11:00:00"), 60)]);
+        let rep = resolve_utc(&mut v, None, &[stated("", "2026-12-20 11:00:00", 60)]);
         assert!(rep.from_logs && !rep.from_collector);
+    }
+
+    /// UTC of the entries without an offset, as "HH:MM".
+    fn times(v: &[Event]) -> Vec<String> {
+        v.iter()
+            .filter(|e| e.tz == TzBasis::Inferred)
+            .map(|e| e.utc.unwrap().format("%H:%M").to_string())
+            .collect()
+    }
+
+    /// The clock goes back from 03:00 to 02:00: the order of the file tells which
+    /// of the two hours an entry belongs to (#61).
+    #[test]
+    fn the_repeated_hour_follows_the_order_of_the_file() {
+        let day = |t: &str| format!("2026-10-25 {t}:00");
+        let run = |points: &[(&str, i32)], lines: &[&str]| {
+            let mut v: Vec<Event> = points
+                .iter()
+                .map(|(t, off)| ev("psadt.log", &day(t), Some(*off)))
+                .collect();
+            v.extend(lines.iter().map(|t| ev("ime.log", &day(t), None)));
+            resolve_utc(&mut v, None, &[]);
+            times(&v)
+        };
+        // points on both sides of the step, in the repeated hour itself
+        assert_eq!(
+            run(
+                &[("02:50", 120), ("02:10", 60)],
+                &["01:58", "02:12", "02:55", "02:01", "02:49", "03:10"]
+            ),
+            ["23:58", "00:12", "00:55", "01:01", "01:49", "02:10"]
+        );
+        // points hours away
+        assert_eq!(
+            run(
+                &[("00:30", 120), ("07:00", 60)],
+                &["02:10", "02:50", "02:05", "02:55", "03:20"]
+            ),
+            ["00:10", "00:50", "01:05", "01:55", "02:20"]
+        );
+        // no step (nothing was written in one of the hours), or several of them
+        // (no order to go by): the nearest point, as before
+        assert_eq!(
+            run(&[("00:30", 120), ("07:00", 60)], &["01:50", "04:30"]),
+            ["23:50", "03:30"]
+        );
+        assert_eq!(
+            run(
+                &[("00:30", 120), ("07:00", 60)],
+                &["02:50", "02:05", "02:55", "02:10"]
+            ),
+            ["00:50", "00:05", "00:55", "00:10"]
+        );
+        // a step of an hour where the offset did not change is none of the clock
+        assert_eq!(
+            run(&[("00:30", 120), ("07:00", 120)], &["02:50", "02:00"]),
+            ["00:50", "00:00"]
+        );
+    }
+
+    /// Packages of two devices: each file takes the offset of its own (#61).
+    #[test]
+    fn two_packages_keep_their_offsets() {
+        let both = [
+            stated("A.zip/", "2026-12-20 11:00:00", 60),
+            stated("B.zip/", "2026-12-20 05:00:00", -300),
+        ];
+        let mut v = vec![
+            ev("A.zip/ime.log", "2026-12-20 05:01:00", None),
+            ev("B.zip/psadt.log", "2026-12-20 10:58:00", Some(-300)),
+            ev("B.zip/ime.log", "2026-12-20 10:59:00", None),
+            // outside of both: the nearest one
+            ev("ime.log", "2026-12-20 05:01:00", None),
+        ];
+        resolve_utc(&mut v, None, &both);
+        assert_eq!(times(&v), ["04:01", "15:59", "10:01"]);
+        // one package: a log next to it is about the same device
+        let mut v = vec![
+            ev("psadt.log", "2026-10-20 12:00:00", Some(120)),
+            ev("A.zip/ime.log", "2026-10-20 12:30:00", None),
+        ];
+        resolve_utc(&mut v, None, &both[..1]);
+        assert_eq!(times(&v), ["10:30"]);
     }
 
     #[test]

@@ -80,6 +80,11 @@
   the app tables, the steps, stages and earlier attempts of the flows (JSON:
   `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the
   failed Patch My PC installations (#65).
+- Entries without a zone from the hour that is repeated at the end of daylight
+  saving time keep the order of their file: the offset changes where the clock of
+  the file steps back, not at the nearest reference point (#61).
+- With packages of norn-collect from several devices in one run every file takes
+  its offset from its own package (#61).
 - The time note names both sources when some entries took their offset from
   PSADT/ConfigMgr timestamps and others from the log of the collector (#61).
 - Markdown and LLM text: a token of the masking (`<domain-1>`) outside of code

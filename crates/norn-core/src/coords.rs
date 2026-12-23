@@ -501,12 +501,12 @@ pub fn package_name(inputs: &[String]) -> Option<Fact> {
 /// When the package was built: from the log of its collector (local time and
 /// offset), else from the name Intune gives a download
 /// (`DiagLogs-HOST-20260102T030405Z.zip`). The newest one of several packages.
-pub fn collected(stated: &[(NaiveDateTime, i32)], inputs: &[String]) -> Vec<Fact> {
+pub fn collected(stated: &[crate::timeline::Stated], inputs: &[String]) -> Vec<Fact> {
     static R: OnceLock<Regex> = OnceLock::new();
     let name = R.get_or_init(|| Regex::new(r"(?i)^DiagLogs-.*-(\d{8}T\d{6})Z\b").unwrap());
     let log = stated
         .iter()
-        .map(|(t, off)| *t - Duration::minutes(i64::from(*off)))
+        .map(|s| s.local - Duration::minutes(i64::from(s.offset_min)))
         .max();
     let named = inputs
         .iter()

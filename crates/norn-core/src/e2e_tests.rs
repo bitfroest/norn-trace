@@ -1163,6 +1163,40 @@ fn time_note_names_both_sources() {
     assert!(!only.contains(logs) && only.contains(collector), "{only}");
 }
 
+/// Two packages in one run, from devices in different zones (#61).
+#[test]
+fn packages_of_two_devices_keep_their_offsets() {
+    let dir = tmp("two-devices");
+    let zip = |name: &str, generated: &str, time: &str| {
+        let log = serde_json::json!({
+            "engine": "norn-collect", "generated": generated, "steps": [], "files": []
+        });
+        let ime = format!("<![LOG[entry of {name}]LOG]!><time=\"{time}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n");
+        let files = [
+            ("collector-log.json", log.to_string().into_bytes()),
+            ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+        ];
+        let input = dir.join(format!("{name}.zip"));
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        input
+    };
+    // each entry is nearer to the time the other package was built
+    let a = analyze::run(&Options {
+        inputs: vec![
+            zip("A", "2026-12-20 11:00:00 +01:00", "05:01:00"),
+            zip("B", "2026-12-20 05:00:00 -05:00", "10:59:00"),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    for (name, want) in [("A", "2026-12-20 04:01:00"), ("B", "2026-12-20 15:59:00")] {
+        let text = format!("entry of {name}");
+        let e = a.events.iter().find(|e| e.message.contains(&text)).unwrap();
+        let utc = e.utc.unwrap().format("%Y-%m-%d %H:%M:%S").to_string();
+        assert_eq!(utc, want, "{name}");
+    }
+}
+
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]
