@@ -759,6 +759,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .gaps
             .iter()
             .map(|g| Gap {
+                kind: g.kind,
+                sources: g.sources.iter().map(|s| ms(s)).collect(),
                 what: m(&g.what),
                 why: m(&g.why),
                 impact: g.impact.clone(),
@@ -771,6 +773,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .iter()
             .map(|s| SourceInfo {
                 file: mp(&s.file),
+                source: ms(&s.source),
+                first: s.first,
+                last: s.last,
                 kind: s.kind.clone(),
                 events: s.events,
                 note: s.note.clone(),

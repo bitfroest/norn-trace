@@ -1987,6 +1987,8 @@ fn bytes_that_are_no_text_become_a_gap() {
         gap[0].what
     );
     assert_eq!(gap[0].why, "3 bytes not decodable");
+    assert_eq!(gap[0].kind, crate::model::GapKind::Damaged);
+    assert_eq!(gap[0].sources, ["intunemanagementextension"]);
     let found: Vec<&str> = a.events.iter().map(|e| e.first_line()).collect();
     assert_eq!(found.len(), 3, "{found:?}");
     assert!(found[1].starts_with("second ") && found[1].ends_with(" entry"));
@@ -2381,6 +2383,139 @@ fn a_rule_can_ask_for_the_account() {
         gap("ASK-USER")
     );
     assert!(gap("ASK-NOT-ELEVATED").starts_with("8 lines"));
+    let of_rules = a.gaps.iter().filter(|g| g.what.contains("ASK-"));
+    assert!(of_rules
+        .clone()
+        .all(|g| g.kind == crate::model::GapKind::Other && g.sources.is_empty()));
+    assert!(of_rules.count() > 0);
+}
+
+/// An event log whose only record cannot be read. There is no writer for
+/// event logs: a file header, and one chunk with a record of bytes that are no
+/// binary XML.
+fn evtx_with_a_corrupt_record() -> Vec<u8> {
+    let put = |b: &mut [u8], at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    let mut f = vec![0u8; 4096];
+    put(&mut f, 0, b"ElfFile\0");
+    put(&mut f, 24, &2u64.to_le_bytes());
+    put(&mut f, 32, &128u32.to_le_bytes());
+    put(&mut f, 36, &1u16.to_le_bytes());
+    put(&mut f, 38, &3u16.to_le_bytes());
+    put(&mut f, 40, &4096u16.to_le_bytes());
+    put(&mut f, 42, &1u16.to_le_bytes());
+    let mut c = vec![0u8; 65536];
+    put(&mut c, 0, b"ElfChnk\0");
+    for at in [8, 16, 24, 32] {
+        put(&mut c, at, &1u64.to_le_bytes());
+    }
+    let size = 24 + 16 + 4u32;
+    put(&mut c, 40, &128u32.to_le_bytes());
+    put(&mut c, 44, &512u32.to_le_bytes());
+    put(&mut c, 48, &(512 + size).to_le_bytes());
+    put(&mut c, 512, &[0x2a, 0x2a, 0, 0]);
+    put(&mut c, 516, &size.to_le_bytes());
+    put(&mut c, 520, &1u64.to_le_bytes());
+    put(&mut c, 536, &[0xEE; 16]);
+    put(&mut c, 552, &size.to_le_bytes());
+    f.extend(c);
+    f
+}
+
+/// Every gap says of what kind it is and which sources it concerns; damaged
+/// files stand together, and a source says which period its entries cover
+/// (#44).
+#[test]
+fn gaps_have_a_kind_and_sources_a_period() {
+    let log = [
+        cm_record("first entry", 0, 1),
+        cm_record("second entry", 75, 1),
+    ]
+    .concat();
+    let dir = tmp("gap-kinds");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/IntuneManagementExtension.log", log.into_bytes()),
+            ("EventLogs/System.evtx", evtx_with_a_corrupt_record()),
+            ("EventLogs/Application.evtx", b"no event log".to_vec()),
+            ("Logs/trace.xyz", b"something else".to_vec()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [false, true] {
+        let r = crate::report::build(&a, masked);
+        let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+        let gaps = json["gaps"].as_array().unwrap();
+        let gap = |what: &str| {
+            gaps.iter()
+                .find(|g| g["what"].as_str().unwrap().contains(what))
+                .unwrap_or_else(|| panic!("no gap {what}: {gaps:#?}"))
+        };
+        let sources = |g: &serde_json::Value| -> Vec<String> {
+            let list = g["sources"].as_array().expect("sources");
+            list.iter().map(|s| s.as_str().unwrap().into()).collect()
+        };
+        // a record that cannot be read is a gap, not only a note of the source
+        let g = gap("System.evtx");
+        assert_eq!(g["kind"], "damaged");
+        // the reader counts a block it cannot open once, whatever it holds
+        assert_eq!(
+            g["why"],
+            "1 part of the event log cannot be read (each a record or a whole block of records)"
+        );
+        assert_eq!(sources(g), ["evtx:system"]);
+        let g = gap("Application.evtx");
+        assert_eq!(g["kind"], "damaged");
+        assert_eq!(sources(g), ["evtx:application"]);
+        let g = gap("AppWorkload.log");
+        assert_eq!(g["kind"], "missing");
+        assert_eq!(sources(g), ["appworkload"]);
+        assert_eq!(gap("dsregcmd")["kind"], "missing");
+        assert_eq!(gap("Time zone")["kind"], "time");
+        assert_eq!(gap("not read")["kind"], "not-read");
+        assert!(sources(gap("not read")).is_empty());
+        // one kind after the other, none twice
+        let mut kinds: Vec<&str> = gaps.iter().map(|g| g["kind"].as_str().unwrap()).collect();
+        kinds.dedup();
+        assert_eq!(kinds, ["missing", "damaged", "not-read", "time"]);
+
+        let src = |file: &str| {
+            let list = json["sources"].as_array().unwrap();
+            list.iter()
+                .find(|s| s["file"].as_str().unwrap().ends_with(file))
+                .unwrap_or_else(|| panic!("no source {file}"))
+        };
+        let ime = src("IntuneManagementExtension.log");
+        assert_eq!(ime["source"], "intunemanagementextension");
+        assert_eq!(ime["first"], "2026-12-20T10:00:00Z");
+        assert_eq!(ime["last"], "2026-12-20T10:01:15Z");
+        let sys = src("System.evtx");
+        assert_eq!(sys["source"], "evtx:system");
+        assert!(sys["first"].is_null() && sys["last"].is_null());
+
+        // the views name the kinds, in the same order
+        let md = crate::render::markdown(&r);
+        let md = &md[md.find("## Gaps").unwrap()..];
+        let html = crate::render::html(&r);
+        let html = &html[html.find("<h2>Gaps").unwrap()..];
+        let llm = crate::render::llm(&r);
+        let llm = &llm[llm.find("## Gaps").unwrap()..];
+        for text in [md, html, llm] {
+            let at: Vec<usize> = ["Missing", "Damaged or unreadable", "Not read", "Time"]
+                .iter()
+                .map(|l| text.find(l).unwrap_or_else(|| panic!("no {l} in {text}")))
+                .collect();
+            assert!(at.is_sorted(), "{at:?}");
+            let damaged = &text[at[1]..at[2]];
+            assert!(damaged.contains("System.evtx") && damaged.contains("Application.evtx"));
+        }
+    }
 }
 
 /// The transcript of a script stands next to the id of a remediation without a
