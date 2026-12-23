@@ -1211,6 +1211,7 @@ fn md_areas(o: &mut String, r: &Report) {
         return;
     }
     let _ = writeln!(o, "## Completeness of the package\n");
+    let _ = writeln!(o, "{}\n", crate::areas::MEANING);
     let _ = writeln!(o, "| Area | Sources | Why |\n|---|---|---|");
     for a in &r.areas {
         let why = md_text(&a.reasons.join("; "));
@@ -1496,7 +1497,7 @@ pub fn html(r: &Report) -> String {
     let _ = write!(o, "</table>");
 
     if !r.areas.is_empty() {
-        let _ = write!(o, "<h2>Completeness of the package</h2><table><tr><th>Area</th><th>Sources</th><th>Why</th></tr>");
+        let _ = write!(o, "<h2>Completeness of the package</h2><p class=\"muted\">{}</p><table><tr><th>Area</th><th>Sources</th><th>Why</th></tr>", esc(crate::areas::MEANING));
         for a in &r.areas {
             let _ = write!(
                 o,

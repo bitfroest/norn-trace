@@ -47,6 +47,9 @@ pub struct Area {
     pub helpful: Vec<String>,
 }
 
+/// What the levels say, above the table.
+pub const MEANING: &str = "Complete: the sources the area is judged by are in the package and were read. Sources that only add detail may still be absent.";
+
 /// How much of what an area needs is in the package. No percentage: it would
 /// look more exact than it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -123,23 +126,27 @@ impl Areas {
                     reasons.push(reason);
                 }
             };
-            if !there(x) {
+            // a file that could not be read is no source of the package, but it was there
+            let mut found = there(x);
+            for g in gaps
+                .iter()
+                .filter(|g| g.sources.iter().any(|s| x.source.is_match(s)))
+            {
+                let state = match g.kind {
+                    GapKind::Damaged => "damaged",
+                    GapKind::Cut => "cut off",
+                    GapKind::NotRead => "not read",
+                    _ => continue,
+                };
+                say(state);
+                found = true;
+            }
+            if !found {
                 // a missing source inside of another one that is missing says nothing new
                 let inside = x.gap.as_ref().and_then(|g| g.unless_missing.as_ref());
                 let said = inside.and_then(get).is_some_and(|o| !there(o));
                 if (required || x.gap.is_some()) && !said {
                     say("not in the package");
-                }
-                continue;
-            }
-            for g in gaps
-                .iter()
-                .filter(|g| g.sources.iter().any(|s| x.source.is_match(s)))
-            {
-                match g.kind {
-                    GapKind::Damaged => say("damaged"),
-                    GapKind::Cut => say("cut off"),
-                    _ => {}
                 }
             }
         }
@@ -267,6 +274,7 @@ mod tests {
                 (GapKind::Damaged, "evtx:system"),
                 (GapKind::Cut, "appworkload"),
                 (GapKind::Time, "dsregcmd"),
+                (GapKind::NotRead, "evtx:security"),
                 (GapKind::Damaged, "another.log"),
             ],
         );
@@ -276,6 +284,11 @@ mod tests {
             bad[0].starts_with("apps: partly (") && bad[0].contains("AppWorkload.log: cut off")
         );
         assert_eq!(bad[3], complete[3]);
+        // the only file of a source could not be read: it is not "not in the package"
+        let lost = levels(&all[..3], &[(GapKind::Damaged, "evtx:system")]);
+        assert_eq!(lost[4], "restarts: missing (System event log: damaged)");
+        let large = levels(&all, &[(GapKind::NotRead, "evtx:system")]);
+        assert_eq!(large[4], "restarts: partly (System event log: not read)");
     }
 
     #[test]

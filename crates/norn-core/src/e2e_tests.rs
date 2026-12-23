@@ -2900,6 +2900,45 @@ fn reports_tell_the_level_of_every_area() {
     assert!(html.contains(cells) && html.contains("Not covered completely: "));
 }
 
+/// A file of the archive that cannot be unpacked is damage of its source: its
+/// area is not complete, and the source is not called absent (#44).
+#[test]
+fn a_file_that_cannot_be_unpacked_lowers_its_area() {
+    let log = || cm_record("an entry", 0, 1).into_bytes();
+    let run = |name: &str, broken: &str| {
+        let mut zip = zip_with(&[
+            ("IntuneManagementExtension.log", log()),
+            ("AppWorkload.log", log()),
+            ("AppWorkload-20261219-100000.log", log()),
+            ("System.evtx", evtx_with_a_corrupt_record()),
+        ]);
+        // a wrong checksum in the directory of the archive
+        let entry =
+            |w: &[u8]| w.starts_with(b"PK\x01\x02") && w[46..].starts_with(broken.as_bytes());
+        let at = zip.windows(46 + broken.len()).position(entry).unwrap();
+        zip[at + 16] ^= 0xFF;
+        let input = tmp(name).join("d.zip");
+        std::fs::write(&input, zip).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::areas::incomplete(&a.areas)
+    };
+    let rotated = run("broken-rotated", "AppWorkload-2026");
+    assert!(
+        rotated.contains("Apps and scripts: partly (")
+            && rotated.contains("AppWorkload.log: damaged"),
+        "{rotated}"
+    );
+    let system = run("broken-system", "System.evtx");
+    assert!(
+        system.contains("Restarts: missing (System event log: damaged)"),
+        "{system}"
+    );
+}
+
 /// A folder or another file with the name of an expected source in its path is
 /// not that source (#44).
 #[test]

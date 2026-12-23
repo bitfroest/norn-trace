@@ -12,7 +12,7 @@
 #   required without it the area cannot be judged (or only in part)
 #   helpful  adds detail; the area can be judged without it
 #   Level of an area: `missing` when no required source is there; `partly` when
-#   one of its sources is damaged or cut, when a required one is missing, or a
+#   one of its sources is damaged, cut or was not read, when a required one is missing, or a
 #   helpful one whose absence is a gap; else `complete`.
 
 sources:

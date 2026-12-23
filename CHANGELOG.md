@@ -33,7 +33,8 @@
   updates, sign-in and restarts are `complete`, `partly` or `missing`, with the
   source that decides it. The head names the areas that are not complete, the
   table stands above the gaps, in the reports, the LLM export and the window.
-  JSON: `areas` and `summary.coverage`.
+  JSON: `areas` and `summary.coverage`. A file that could not be unpacked or is
+  too large names its source in the gap.
 - **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
   not decoded, not read, time, collector. The reports and the window list the
   gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`

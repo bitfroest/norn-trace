@@ -725,10 +725,17 @@ fn add_member_ext(
     }
 }
 
+/// The source a file that was not read would have been, for its gap.
+fn source_of(member: &str) -> Vec<String> {
+    let kind = classify(member);
+    let name = |k| crate::parse::source_name(member, k);
+    kind.map(name).into_iter().collect()
+}
+
 fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
     b.gaps.push(Gap {
         kind: GapKind::Damaged,
-        sources: Vec::new(),
+        sources: source_of(what),
         what: what.to_string(),
         why: format!("unreadable: {err}"),
         impact: "content is missing from the analysis".into(),
@@ -738,7 +745,7 @@ fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
 fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
     b.gaps.push(Gap {
         kind: GapKind::NotRead,
-        sources: Vec::new(),
+        sources: source_of(what),
         what: what.to_string(),
         why: format!(
             "file of {} MB exceeds the limit of {} MB",
@@ -941,7 +948,7 @@ fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
             Ok(_) => add_member(b, &member, kind, buf, depth + 1),
             Err(e) => b.gaps.push(Gap {
                 kind: GapKind::Damaged,
-                sources: Vec::new(),
+                sources: source_of(&member),
                 what: member,
                 why: format!("CAB entry not extractable ({first_err}; fallback: {e})"),
                 impact: "content is missing from the analysis".into(),
@@ -1005,7 +1012,7 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
             Ok(_) => add_member(b, &member, kind, buf, depth + 1),
             Err(e) => b.gaps.push(Gap {
                 kind: GapKind::Damaged,
-                sources: Vec::new(),
+                sources: source_of(&member),
                 what: member,
                 why: format!("CAB entry not extractable ({ctype}): {e}"),
                 impact: "content is missing from the analysis".into(),
