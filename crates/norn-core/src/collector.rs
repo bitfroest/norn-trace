@@ -3,6 +3,7 @@
 //! is a gap of the package, not a finding about the device.
 
 use crate::model::Gap;
+use chrono::{DateTime, NaiveDateTime};
 use serde_json::Value;
 
 /// File name of the collector's log at any level of the package.
@@ -23,16 +24,30 @@ pub fn is_log(path: &str) -> bool {
         .is_some_and(|n| n.eq_ignore_ascii_case(LOG_NAME))
 }
 
+/// The log as JSON, when it is one of a collector this reader knows.
+fn read(text: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    (v.get("engine").and_then(Value::as_str) == Some(ENGINE)).then_some(v)
+}
+
+/// Local time of the device when the package was built, and its offset in minutes
+/// east of UTC (`"generated": "2026-12-20 11:00:00 +01:00"`).
+pub fn offset(text: &str) -> Option<(NaiveDateTime, i32)> {
+    let v = read(text)?;
+    let at = v.get("generated")?.as_str()?.trim();
+    let t = DateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S %:z")
+        .or_else(|_| DateTime::parse_from_rfc3339(at))
+        .ok()?;
+    Some((t.naive_local(), t.offset().local_minus_utc() / 60))
+}
+
 /// Gaps from the collector's log: steps that did not end `ok`, the problems
 /// noted per step and files cut to their newest part. Anything else in the
 /// file (and a file of another tool) is ignored.
 pub fn gaps(text: &str) -> Vec<Gap> {
-    let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+    let Some(v) = read(text) else {
         return Vec::new();
     };
-    if v.get("engine").and_then(Value::as_str) != Some(ENGINE) {
-        return Vec::new();
-    }
     let list = |v: &Value, key: &str| {
         v.get(key)
             .and_then(Value::as_array)
@@ -111,6 +126,29 @@ mod tests {
             g[MAX_GAPS].what.starts_with("5 more notes"),
             "{:?}",
             g[MAX_GAPS]
+        );
+    }
+
+    #[test]
+    fn offset_of_the_device() {
+        let of = |engine: &str, at: &str| {
+            let log = serde_json::json!({"engine": engine, "generated": at});
+            offset(&log.to_string()).map(|(t, o)| (t.to_string(), o))
+        };
+        let t = "2026-12-20 11:00:00".to_string();
+        for (at, min) in [
+            ("2026-12-20 11:00:00 +01:00", 60),
+            ("2026-12-20 11:00:00 -03:30", -210),
+            ("2026-12-20 11:00:00 +00:00", 0),
+            ("2026-12-20T11:00:00+01:00", 60),
+        ] {
+            assert_eq!(of(ENGINE, at), Some((t.clone(), min)), "{at}");
+        }
+        assert_eq!(of(ENGINE, "2026-12-20 11:00:00"), None);
+        assert_eq!(of("other", "2026-12-20 11:00:00 +01:00"), None);
+        assert_eq!(
+            offset(r#"{"engine": "norn-collect", "generated": 5}"#),
+            None
         );
     }
 
