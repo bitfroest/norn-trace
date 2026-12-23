@@ -655,9 +655,21 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         ));
     } else if tz.inferred_events > 0 {
         time_note.push_str(&format!(
-            "{} entries without time zone: offset taken from the package's PSADT/ConfigMgr timestamps (seen: {}); uncertain by ±1 h around DST changes. ",
+            "{} entries without time zone: offset taken from {} (seen: {}); {}. ",
             tz.inferred_events,
-            tz.offsets_seen.iter().map(|o| format!("UTC{:+03}:{:02}", o / 60, (o % 60).abs())).collect::<Vec<_>>().join(", ")
+            if tz.from_collector {
+                "the log of the collector that built the package"
+            } else {
+                "the package's PSADT/ConfigMgr timestamps"
+            },
+            tz.offsets_seen.iter().map(|o| format!("UTC{:+03}:{:02}", o / 60, (o % 60).abs())).collect::<Vec<_>>().join(", "),
+            if !tz.from_collector {
+                "uncertain by ±1 h around DST changes"
+            } else if tz.inferred_days {
+                "it is the one of the day of collection, entries from before a DST change are 1 h off"
+            } else {
+                "it is the one of the day of collection"
+            }
         ));
     }
     if tz.local_only {

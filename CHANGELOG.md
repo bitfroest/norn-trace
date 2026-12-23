@@ -12,6 +12,9 @@
   `context` of remediations stays as it was.
 
 ### Fixed
+- Text logs without a time zone in a package of norn-collect take the offset the
+  collector noted (`generated` in `collector-log.json`); they were sorted as UTC.
+  The time note of the report names the source (#10).
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).
 
