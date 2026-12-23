@@ -16,6 +16,10 @@ struct Re {
     imecache: Regex,
     hs_policy: Regex,
     ps_policy: Regex,
+    ps_start: Regex,
+    ps_result: Regex,
+    ps_account: Regex,
+    ps_line: Regex,
     name_json: Regex,
     name_paren: Regex,
     name_paren2: Regex,
@@ -73,6 +77,10 @@ fn re() -> &'static Re {
             imecache: r(r"(?i)IMECache\\+GUID_\d+"),
             hs_policy: r(r"(?i)\[HS\] Processing policy with id = GUID"),
             ps_policy: r(r"(?i)\[PowerShell\][^\n]*?(?:Processing policy with id|policy id|for policy)\s*=?\s*GUID"),
+            ps_start: r(r"(?i)^\[PowerShell\] Processing policy with id\s*=?\s*GUID(?: for user GUID)?"),
+            ps_result: r(r"(?i)^\[PowerShell\].*\bPolicy id\s*=\s*GUID, policy result\s*=\s*(\w+)"),
+            ps_account: r(r"(?i)^\[PowerShell\] The policy needs be run as (user|system)\b|^Launch powershell executor in (user|machine|system) session"),
+            ps_line: r(r"(?i)^(?:\[PowerShell\]|PowerShell: |Launch powershell executor|Powershell execution is done|\S.*\bagentexecutor\.exe\W+\s*-powershell\b)"),
             name_json: r(r#""Id":"GUID","Name":"([^"]+)""#),
             name_paren: r(r"\(id = GUID, name =? ?([^)]+?)\)"),
             name_paren2: r(r"\(name\s*=\s*'([^']+)',\s*id\s*=\s*'GUID'\)"),
@@ -345,6 +353,8 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     }
 
     let mut packages: HashMap<(&str, &str), PackageLog> = HashMap::new();
+    // the run of a platform script per thread: its account, the user it is for
+    let mut scripts: HashMap<(String, String), (usize, Option<String>)> = HashMap::new();
     // what the lines say about the attempts, per app
     let mut noted: BTreeMap<String, Vec<Noted>> = BTreeMap::new();
     // the session the agent works for, per thread
@@ -361,6 +371,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             attempts.clear();
             // the numbers of the threads are given anew
             ctx.clear();
+            scripts.clear();
             sessions.clear();
             old.clear();
             unmet.clear();
@@ -453,11 +464,52 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             continue;
         }
         if is_ime {
+            // the lines of a run stand in one thread, from its start to its result
+            if let Some(c) = r.ps_start.captures(m) {
+                let user_id = c.get(2).map(|u| u.as_str().to_lowercase());
+                scripts.insert(key.clone(), (accounts.open(), user_id));
+            }
+            let run = scripts.get(&key).filter(|_| r.ps_line.is_match(m));
+            if let Some((i, user_id)) = run {
+                accounts.of.insert(e.idx, *i);
+                if let Some(c) = r.ps_account.captures(m) {
+                    let id = ctx.get(&key).cloned();
+                    subject[e.idx] = id.clone();
+                    let x = &mut accounts.list[*i];
+                    // the decision and the start say the same: the first one stands
+                    if x.evidence.is_none() {
+                        let named = c.get(1).or(c.get(2)).map_or("", |a| a.as_str());
+                        *x = ExecContext::named(&named.to_lowercase(), Some(e.idx));
+                        if x.account == Account::User {
+                            x.user_id.clone_from(user_id);
+                        }
+                        if let Some(f) = id.and_then(|id| flows.get_mut(&id)) {
+                            if f.kind == "script" {
+                                f.execution = Some(x.clone());
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            if let Some(c) = r.ps_result.captures(m) {
+                let id = c[1].to_lowercase();
+                subject[e.idx] = Some(id.clone());
+                scripts.remove(&key);
+                if flows.get(&id).is_none_or(|f| f.kind == "script") {
+                    step(&mut flows, &id, "script", e, "result", &c[2], "");
+                    ran(&mut flows, &id, None);
+                }
+                continue;
+            }
             if let Some(c) = r.ps_policy.captures(m) {
                 let id = c[1].to_lowercase();
                 ctx.insert(key.clone(), id.clone());
                 subject[e.idx] = Some(id.clone());
-                if !flows.contains_key(&id) || flows[&id].kind == "script" {
+                // any other line about the script is no new run
+                let start = r.ps_start.is_match(m);
+                let known = flows.get(&id).map(|f| f.kind == "script");
+                if known.is_none() || known == Some(true) && start {
                     step(&mut flows, &id, "script", e, "start", "", "");
                     ran(&mut flows, &id, Some(ExecContext::default()));
                 }
@@ -1084,11 +1136,17 @@ pub fn outcome(f: &Flow) -> String {
                 _ => out,
             })
             .into(),
-        "script" => match f.steps.iter().rev().find(|s| s.kind == "exit") {
-            Some(s) if s.status == "0" => "Success".into(),
-            Some(s) => format!("Exit {}", s.status),
-            None => "Started".into(),
-        },
+        // the exit code says more than the result the agent makes of it
+        "script" => f
+            .steps
+            .iter()
+            .fold("Started".to_string(), |out, s| match s.kind.as_str() {
+                "start" => "Started".into(),
+                "exit" if s.status == "0" => "Success".into(),
+                "exit" => format!("Exit {}", s.status),
+                "result" if out == "Started" => s.status.clone(),
+                _ => out,
+            }),
         _ => {
             let mut out = String::from("Checked only");
             let mut after_success = false;

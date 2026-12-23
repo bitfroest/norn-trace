@@ -2322,6 +2322,99 @@ fn app_flows_name_the_account_of_the_last_attempt() {
     assert_eq!(sessions, ["user session", "machine session"]);
 }
 
+/// The agent says who runs a platform script and how it ended, in the thread of
+/// the run (#45). Wording from a log quoted on Microsoft Q&A (question 111103).
+#[test]
+fn platform_scripts_name_their_account() {
+    let id = |n: u32| format!("55555555-aaaa-4bbb-8ccc-{n:012}");
+    let user = "33333333-aaaa-4bbb-8ccc-000000000001";
+    let mut log = String::new();
+    let mut i = 0;
+    let mut add = |m: &str, thread: u32| {
+        log += &cm_record(m, i, 1).replace("thread=\"5\"", &format!("thread=\"{thread}\""));
+        i += 1;
+    };
+    let start = |n: u32| {
+        format!(
+            "[PowerShell] Processing policy with id = {} for user {user}",
+            id(n)
+        )
+    };
+    let end = |n: u32, how: &str| {
+        format!(
+            "[PowerShell] User Id = {user}, Policy id = {}, policy result = {how}",
+            id(n)
+        )
+    };
+    let run_as = |a: &str| format!("[PowerShell] The policy needs be run as {a}");
+    // two runs at the same time
+    add(&start(1), 11);
+    add("[PowerShell] Hash validation pass.", 11);
+    add(&start(2), 12);
+    add(&run_as("User"), 11);
+    add("[PowerShell] After impersonation: CONTOSO\\kim.example", 11);
+    add(&run_as("System"), 12);
+    add("PowerShell: Running mode = 1", 11);
+    add("Launch powershell executor in user session", 11);
+    add(&end(2, "Failed"), 12);
+    add(&end(1, "Success"), 11);
+    // names no account; the one of the run before does not count
+    add(&start(3), 11);
+    add("Powershell execution is done, exitCode = 7", 11);
+    add(&end(3, "Failed"), 11);
+    // the last run counts; only the start names the account
+    for (session, how) in [("user", "Failed"), ("machine", "Success")] {
+        add(&start(4), 11);
+        add(
+            &format!("Launch powershell executor in {session} session"),
+            11,
+        );
+        add(&end(4, how), 11);
+    }
+    // cut off
+    add(&start(5), 11);
+
+    let input = tmp("script-account").join("d.zip");
+    let name = "Logs/IME/IntuneManagementExtension.log";
+    std::fs::write(&input, zip_with(&[(name, log.into_bytes())])).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let flow = |n: u32| a.flows.iter().find(|f| f.id == id(n)).unwrap();
+    for (n, account, outcome) in [
+        (1, "user", "Success"),
+        (2, "system", "Failed"),
+        (3, "unknown", "Exit 7"),
+        (4, "system", "Success"),
+        (5, "unknown", "Started"),
+    ] {
+        let f = flow(n);
+        let x = f.execution.as_ref().unwrap();
+        assert_eq!(
+            (x.account.as_str(), f.outcome.as_str()),
+            (account, outcome),
+            "script {n}"
+        );
+        assert_eq!(f.kind, "script");
+        assert_eq!(x.user_id.is_some(), account == "user", "script {n}");
+    }
+    // one start per run, the result line is none
+    let steps = |n: u32| {
+        flow(n)
+            .steps
+            .iter()
+            .map(|s| s.kind.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(steps(1), ["start", "result"]);
+    assert_eq!(steps(4), ["start", "result", "start", "result"]);
+    let r = crate::report::build(&a, true);
+    let json = crate::report::to_json(&r);
+    assert!(!json.contains(user) && !json.contains("kim.example"));
+}
+
 /// The user a remediation ran as is masked in the new field like everywhere
 /// else, and its flow shows the same account.
 #[test]
