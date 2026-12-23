@@ -290,36 +290,44 @@ fn psadt_user_value<'a>(domain: &str, name: &'a str) -> Option<(&'static str, &'
     }
 }
 
+/// Domains of built-in accounts, as Windows names them in English and German.
+const BUILTIN_DOMAINS: &[&str] = &[
+    "nt authority",
+    "nt-autorität",
+    "nt service",
+    "nt-dienst",
+    "builtin",
+    "vordefiniert",
+    "font driver host",
+    "window manager",
+];
+
 /// Name and domain of an account a source states as such ("CONTOSO\\kim"), as
 /// literals; none for built-in accounts. A domain that is the same everywhere
 /// ("AzureAD", "WORKGROUP") stays readable.
 pub(crate) fn account_literals(account: &str) -> Vec<(String, String)> {
     let (domain, name) = account.split_once('\\').unwrap_or(("", account));
     let (domain, name) = (domain.trim(), name.trim());
-    let builtin = [
-        "nt authority",
-        "nt-autorität",
-        "nt service",
-        "builtin",
-        "font driver host",
-        "window manager",
-    ];
-    let low = domain.to_lowercase();
-    let Some((kind, name)) = evt_user_value(name).filter(|_| !builtin.contains(&low.as_str()))
-    else {
+    let own = !BUILTIN_DOMAINS.contains(&domain.to_lowercase().as_str());
+    let Some((kind, name)) = evt_user_value(name).filter(|_| own) else {
         return Vec::new();
     };
-    let mut out = vec![(kind.to_string(), name.to_string())];
+    let mut out = Vec::new();
+    if !is_builtin_profile(name) && !STOP_WORDS.contains(&name.to_lowercase().as_str()) {
+        out.push((kind.to_string(), name.to_string()));
+    }
     out.extend(domain_literal(domain));
-    out.retain(|(_, v)| !STOP_WORDS.contains(&v.to_lowercase().as_str()));
     out
 }
 
-/// A domain a source states as such, as a literal.
+/// A domain a source states as such, as a literal; none for one that is the same
+/// everywhere or an ordinary word of the logs.
 pub(crate) fn domain_literal(domain: &str) -> Option<(String, String)> {
     let d = domain.trim();
-    let common = ["azuread", "workgroup", "microsoftaccount", "."];
-    let common = d.is_empty() || common.iter().any(|c| d.eq_ignore_ascii_case(c));
+    let low = d.to_lowercase();
+    let common = ["", ".", "azuread", "workgroup", "microsoftaccount"].contains(&low.as_str())
+        || BUILTIN_DOMAINS.contains(&low.as_str())
+        || STOP_WORDS.contains(&low.as_str());
     (!common).then(|| ("domain".to_string(), d.to_string()))
 }
 
@@ -1613,8 +1621,6 @@ mod tests {
         }
     }
 
-    /// Issue #11: with many names the pattern of all of them could not be built,
-    /// and no known name was masked any more.
     #[test]
     fn stated_accounts_as_literals() {
         let of = |a: &str| {
@@ -1632,12 +1638,34 @@ mod tests {
             ("NT AUTHORITY\\SYSTEM", ""),
             ("NT-AUTORITÄT\\Netzwerkdienst", ""),
             ("Window Manager\\DWM-1", ""),
+            ("CONTOSO\\defaultuser0", "domain=CONTOSO"),
+            ("Local\\kim", "user=kim"),
             ("\\", ""),
         ] {
             assert_eq!(of(account), want, "{account}");
         }
     }
 
+    #[test]
+    fn stated_domains_as_literals() {
+        let of = |d: &str| domain_literal(d).map(|(_, v)| v);
+        assert_eq!(of(" CONTOSO ").as_deref(), Some("CONTOSO"));
+        assert_eq!(of("contoso.example").as_deref(), Some("contoso.example"));
+        // USERDOMAIN of a process that runs as SYSTEM, and words of the logs
+        for d in [
+            "NT AUTHORITY",
+            "NT-AUTORITÄT",
+            "WORKGROUP",
+            "Intune",
+            "",
+            ".",
+        ] {
+            assert_eq!(of(d), None, "{d}");
+        }
+    }
+
+    /// Issue #11: with many names the pattern of all of them could not be built,
+    /// and no known name was masked any more.
     #[test]
     fn many_names_are_all_masked() {
         let names: Vec<String> = (0..20_000).map(|i| format!("kk{i:05}zz")).collect();
