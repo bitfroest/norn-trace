@@ -133,31 +133,7 @@ pub fn markdown(r: &Report) -> String {
         }
         let _ = writeln!(o);
     }
-    let failed: Vec<_> = r.flows.iter().filter(|f| flow_failed(&f.outcome)).collect();
-    if !failed.is_empty() {
-        let _ = writeln!(o, "## Failed flows\n");
-        let _ = writeln!(
-            o,
-            "| Kind | App/script | Context | Outcome | Last exit code | Last attempt |\n|---|---|---|---|---|---|"
-        );
-        for f in failed {
-            let _ = writeln!(
-                o,
-                "| {} | {} | {} | {} | {} | {} |",
-                f.kind,
-                md_text(&f.name.clone().unwrap_or_else(|| f.id.clone())),
-                flow_context(f),
-                md_text(&f.outcome),
-                f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
-                f.history
-                    .iter()
-                    .map(|g| format!("{}: {}", g.name, md_text(&g.state)))
-                    .collect::<Vec<_>>()
-                    .join(" → ")
-            );
-        }
-        let _ = writeln!(o);
-    }
+    md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
     if !r.clusters.is_empty() {
@@ -613,6 +589,35 @@ fn html_pmpc(o: &mut String, r: &Report) {
     }
 }
 
+/// The flows that failed, one row each, with the account they ran with.
+fn md_failed_flows(o: &mut String, r: &Report) {
+    let failed: Vec<_> = r.flows.iter().filter(|f| flow_failed(&f.outcome)).collect();
+    if !failed.is_empty() {
+        let _ = writeln!(o, "## Failed flows\n");
+        let _ = writeln!(
+            o,
+            "| Kind | App/script | Context | Outcome | Last exit code | Last attempt |\n|---|---|---|---|---|---|"
+        );
+        for f in failed {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} | {} | {} |",
+                f.kind,
+                md_text(&f.name.clone().unwrap_or_else(|| f.id.clone())),
+                flow_context(f),
+                md_text(&f.outcome),
+                f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
+                f.history
+                    .iter()
+                    .map(|g| format!("{}: {}", g.name, md_text(&g.state)))
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            );
+        }
+        let _ = writeln!(o);
+    }
+}
+
 fn md_remediations(o: &mut String, r: &Report) {
     if r.remediations.is_empty() {
         return;
@@ -641,7 +646,7 @@ fn md_remediations(o: &mut String, r: &Report) {
             problem_text(x),
             md_text(&format!("{} ({})", x.label(), x.id)),
             x.versions.join(", "),
-            x.context.as_deref().unwrap_or(""),
+            x.execution.label(),
             x.runs,
             x.result_run.as_deref().unwrap_or(""),
             md_text(&d),
@@ -846,6 +851,7 @@ pub fn llm(r: &Report) -> String {
     {
         md_finding(&mut o, f);
     }
+    md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
     if !r.windows.is_empty() {
@@ -1068,8 +1074,8 @@ fn html_badge(s: &SourceRef, loc: bool) -> String {
 }
 
 /// The account a flow ran with ("" if nothing ran).
-pub fn flow_context(f: &Flow) -> &'static str {
-    f.execution.as_ref().map_or("", |x| x.account.as_str())
+pub fn flow_context(f: &Flow) -> String {
+    f.execution.as_ref().map(|x| x.label()).unwrap_or_default()
 }
 
 /// Attempts of one app a Markdown report lists; the others are counted.
@@ -1094,7 +1100,7 @@ pub fn attempt_text(f: &Flow, i: usize) -> String {
         let _ = write!(o, " · for {}", a.session);
     }
     if let Some(x) = &a.execution {
-        let _ = write!(o, " · context {}", x.account.as_str());
+        let _ = write!(o, " · context {}", x.label());
     }
     if let Some(s) = &a.stored {
         let state = s.state.map_or("?".to_string(), |v| v.to_string());
@@ -1656,7 +1662,7 @@ fn html_remediations(o: &mut String, r: &Report) {
                     esc(run.start.as_deref().unwrap_or(&run.source)),
                     if run.cut { " (start not in the log)" } else { "" },
                     seconds(run.duration_s),
-                    esc(run.context.as_deref().unwrap_or("")),
+                    esc(&run.execution.label()),
                     esc(&d),
                     esc(&m),
                     esc(&p),
@@ -1732,7 +1738,7 @@ fn html_remediations(o: &mut String, r: &Report) {
             esc(&x.label()),
             esc(&x.id),
             esc(&x.versions.join(", ")),
-            esc(x.context.as_deref().unwrap_or("")),
+            esc(&x.execution.label()),
             x.runs,
             esc(x.result_run.as_deref().unwrap_or("")),
             esc(&d),

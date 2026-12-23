@@ -359,6 +359,12 @@ impl ExecContext {
         Some(format!("{account}{rights}"))
     }
 
+    /// [`Self::text`] as every view shows it: "unknown" if nothing is known.
+    pub fn label(&self) -> String {
+        self.text()
+            .unwrap_or_else(|| Account::Unknown.as_str().into())
+    }
+
     /// `name`: "system", "machine" or "user", as the logs write it.
     pub fn named(name: &str, evidence: Option<usize>) -> Self {
         let account = match name.to_ascii_lowercase().as_str() {

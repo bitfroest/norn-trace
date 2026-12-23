@@ -538,15 +538,20 @@ function revealFinding(i) {
   card.scrollIntoView({ block: "start" });
 }
 
-// the account it ran with; nothing if nothing ran
-const flowContext = (f) => f.execution ? ` · ${f.execution.account === "unknown" ? "context unknown" : esc(f.execution.account) + " context"}` : "";
+// the account something ran with, in the words of the reports (model.rs, ExecContext::label)
+function contextText(x) {
+  const rights = x.elevated === "yes" && x.account !== "system" ? ", elevated" : x.elevated === "no" ? ", not elevated" : "";
+  return (x.account === "unknown" && rights ? "unknown account" : x.account) + rights;
+}
+// nothing if nothing ran
+const flowContext = (f) => f.execution ? ` · context ${esc(contextText(f.execution))}` : "";
 const stagesHtml = (list) => (list || []).length ? `<div class="stages">${list.map((s) => `<div class="line"><b>${esc(s.name)}</b> ${esc(s.state)} <span class="muted">${esc(s.time || "")}</span></div>`).join("")}</div>` : "";
 // one attempt in words, as in the reports (render.rs, attempt_text)
 function attemptText(f, i) {
   const a = f.attempts[i];
   const hex = (e) => "0x" + e.toString(16).toUpperCase().padStart(8, "0");
   return [`Attempt ${i + 1} of ${f.attempts.length}: ${a.state}${a.missing ? ", not in the logs: " + a.missing : ""}`,
-    a.revision && `revision ${a.revision}`, a.session && `for ${a.session}`, a.execution && `context ${a.execution.account}`,
+    a.revision && `revision ${a.revision}`, a.session && `for ${a.session}`, a.execution && `context ${contextText(a.execution)}`,
     a.stored && `registry: state ${a.stored.state ?? "?"}${a.stored.error == null ? "" : ", error " + hex(a.stored.error)}`].filter(Boolean).join(" · ");
 }
 // relations, earlier attempts folded, the last one open
@@ -594,7 +599,7 @@ function remRuns(x) {
   const rows = runs.map((r) => {
     const [d, m, p] = remCells(r);
     const log = r.event == null ? esc(r.start || r.source) : `<button class="rem-log" data-event="${r.event}" title="Open the start of this run in the Logs view">${esc(r.start || r.source)}</button>`;
-    return `<tr><td>${log}${r.cut ? " (start not in the log)" : ""}</td><td>${r.duration_s == null ? "" : Math.round(r.duration_s) + " s"}</td><td title="${esc(r.user_id ? "session of user " + r.user_id : "")}">${esc(r.context || "")}</td><td>${esc(d)}</td><td>${esc(m)}</td><td>${esc(p)}</td><td title="${esc(r.reason)}"><span class="badge ${REM_BAD[r.state] || ""}">${esc(r.state)}</span></td></tr>`;
+    return `<tr><td>${log}${r.cut ? " (start not in the log)" : ""}</td><td>${r.duration_s == null ? "" : Math.round(r.duration_s) + " s"}</td><td title="${esc(r.user_id ? "session of user " + r.user_id : "")}">${esc(contextText(r.execution))}</td><td>${esc(d)}</td><td>${esc(m)}</td><td>${esc(p)}</td><td title="${esc(r.reason)}"><span class="badge ${REM_BAD[r.state] || ""}">${esc(r.state)}</span></td></tr>`;
   }).join("");
   return `<div><b>Runs</b> <span class="muted">last ${runs.length} of ${x.run_list.length}</span></div><table class="grid"><thead><tr><th>Start</th><th>Duration</th><th>Context</th><th>Detection</th><th>Remediation</th><th>Detection afterwards</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
@@ -608,7 +613,7 @@ function remHtml(x, i) {
   const errs = (x.errors || []).map((e) => `<div class="mono bad">${withCodes(e)}</div>`).join("");
   const body = `<div class="steps">
     <div>${esc(x.reason)}</div>
-    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.script_log ? " · transcript of its script: " + esc(x.script_log) : ""}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${x.context ? " · " + esc(x.context) + " context" : ""} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
+    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.script_log ? " · transcript of its script: " + esc(x.script_log) : ""}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${" · context " + esc(contextText(x.execution))} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
     <table class="grid"><tbody><tr><td>Last run with a result</td><td>${esc(x.result_run || "–")}${x.duration_s == null ? "" : ` · ${Math.round(x.duration_s)} s`}</td></tr><tr><td>Detection</td><td>${esc(d)}</td></tr><tr><td>Remediation</td><td>${esc(r)}</td></tr><tr><td>Detection afterwards</td><td>${esc(p)}</td></tr><tr><td>Problem still present</td><td>${remProblem(x)}</td></tr></tbody></table>
     <div class="muted">History: ${esc(remHistory(x))}</div>
     ${remRuns(x)}

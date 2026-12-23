@@ -212,8 +212,8 @@ Flows are grouped per Win32/WinGet app (policy → download → hash → install
 exit code → mapping → detection) and per script/remediation (detection →
 remediation → post-detection), with GUIDs mapped to names from the IME policy
 payloads. PSADT logs are linked to their app via the IMECache path. "Context"
-says which account the last attempt ran with (system or user), as far as the log
-names it.
+says which account the last attempt ran with (system or user) and whether
+administrator rights were there or missing, as far as the log tells it.
 
 Every attempt to install or uninstall an app is listed for itself: detection,
 applicability (with the requirement that was not met), download, installation,

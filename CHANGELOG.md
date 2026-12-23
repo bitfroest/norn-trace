@@ -65,6 +65,11 @@
   their number is a gap. A wrong word is an error when the rules are loaded.
 
 ### Changed
+- The account something ran with is told in the same words in every view (#45):
+  "system", "user", "user, not elevated", "user, elevated" or "unknown", for app
+  attempts, flows, remediations and their runs, in the reports, the LLM export
+  and the window. The rights were in the JSON only. The LLM export lists the
+  failed flows with it. `context` of remediations in the JSON is unchanged.
 - **Order of "Unmatched errors"** (#32): errors that name an app or update that
   failed in the package come first, then the nearest to a blocker, among about
   equally near ones those of a component with an open finding; historical errors
