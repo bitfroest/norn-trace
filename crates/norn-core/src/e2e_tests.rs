@@ -2722,6 +2722,63 @@ fn expected_sources_that_are_missing_are_gaps() {
     .is_empty());
 }
 
+/// The level of the areas in every report: the ones that are not complete in the
+/// head, all of them above the gaps (#44).
+#[test]
+fn reports_tell_the_level_of_every_area() {
+    let input = tmp("area-levels").join("d.zip");
+    let mdm = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider%4Admin.evtx";
+    let log = || cm_record("an entry", 0, 1).into_bytes();
+    let ds = b"| Device State |\r\n AzureAdJoined : YES\r\n".to_vec();
+    let files = [
+        ("IntuneManagementExtension.log", log()),
+        ("AppWorkload.log", log()),
+        (mdm, evtx_with_a_corrupt_record()),
+        ("dsregcmd.txt", ds),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+    let levels: Vec<String> = json["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| format!("{}={}", a["id"], a["level"]).replace('"', ""))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            "apps=complete",
+            "enrollment=partly",
+            "updates=missing",
+            "sign-in=complete",
+            "restarts=missing"
+        ]
+    );
+    let restarts = "Restarts: missing (System event log: not in the package)";
+    assert!(
+        r.summary.coverage.ends_with(restarts),
+        "{}",
+        r.summary.coverage
+    );
+    assert!(!r.summary.coverage.contains("Apps and scripts"));
+    let row = "| Restarts | missing | System event log: not in the package |";
+    let md = crate::render::markdown(&r);
+    assert!(
+        md.contains("- Not covered completely: ") && md.contains(row),
+        "{md}"
+    );
+    assert!(crate::render::llm(&r).contains(row));
+    let html = crate::render::html(&r);
+    let cells = "<td>Restarts</td><td>missing</td>";
+    assert!(html.contains(cells) && html.contains("Not covered completely: "));
+}
+
 /// A folder or another file with the name of an expected source in its path is
 /// not that source (#44).
 #[test]

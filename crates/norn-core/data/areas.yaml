@@ -11,6 +11,9 @@
 # areas: what can be judged only with these sources.
 #   required without it the area cannot be judged (or only in part)
 #   helpful  adds detail; the area can be judged without it
+#   Level of an area: `missing` when no required source is there; `partly` when
+#   one of its sources is damaged or cut, when a required one is missing, or a
+#   helpful one whose absence is a gap; else `complete`.
 
 sources:
   - id: ime
@@ -52,20 +55,32 @@ sources:
   - id: windows-update
     source: '^(etl:windowsupdate|reportingevents$)'
     names: ['etl:windowsupdate', reportingevents]
+  - id: agent-executor
+    source: '^agentexecutor'
+    names: [agentexecutor]
+  - id: health-scripts
+    source: '^healthscripts'
+    names: [healthscripts]
+  - id: update-orchestrator
+    source: '^etl:updatesessionorchestration'
+    names: ['etl:updatesessionorchestration']
+  - id: autopilot
+    source: '^etl:diagnosticlogcsp_collector_autopilot'
+    names: ['etl:diagnosticlogcsp_collector_autopilot']
 
 areas:
   - id: apps
     title: Apps and scripts
     required: [ime]
-    helpful: [appworkload]
+    helpful: [appworkload, agent-executor, health-scripts]
   - id: enrollment
     title: Enrollment and policies
     required: [mdm-log]
-    helpful: [dsregcmd]
+    helpful: [dsregcmd, autopilot]
   - id: updates
     title: Windows Update
     required: [system-log]
-    helpful: [windows-update]
+    helpful: [windows-update, update-orchestrator]
   - id: sign-in
     title: Sign-in (Entra ID)
     required: [dsregcmd]

@@ -3,7 +3,7 @@
 
 use crate::model::{Gap, GapKind};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 const YAML: &str = include_str!("../data/areas.yaml");
@@ -47,6 +47,46 @@ pub struct Area {
     pub helpful: Vec<String>,
 }
 
+/// How much of what an area needs is in the package. No percentage: it would
+/// look more exact than it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Complete,
+    Partly,
+    Missing,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Complete => "complete",
+            Level::Partly => "partly",
+            Level::Missing => "missing",
+        }
+    }
+}
+
+/// An area and what the package has for it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AreaLevel {
+    pub id: String,
+    pub title: String,
+    pub level: Level,
+    /// The sources that decide it, each with its state; empty if complete.
+    pub reasons: Vec<String>,
+}
+
+/// The areas that are not complete, in one line ("" if all are).
+pub fn incomplete(areas: &[AreaLevel]) -> String {
+    let open = areas.iter().filter(|a| a.level != Level::Complete);
+    let text = |a: &AreaLevel| {
+        let level = a.level.as_str();
+        format!("{}: {level} ({})", a.title, a.reasons.join("; "))
+    };
+    open.map(text).collect::<Vec<_>>().join(" · ")
+}
+
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Regex, D::Error> {
     let s = String::deserialize(d)?;
     Regex::new(&s).map_err(serde::de::Error::custom)
@@ -59,6 +99,63 @@ pub fn db() -> &'static Areas {
 }
 
 impl Areas {
+    /// The level of every area. `names`: the logical names of the sources that
+    /// were found; `gaps`: what is wrong with them.
+    pub fn levels(&self, names: &[&str], gaps: &[Gap]) -> Vec<AreaLevel> {
+        self.areas
+            .iter()
+            .map(|a| self.level(a, names, gaps))
+            .collect()
+    }
+
+    fn level(&self, area: &Area, names: &[&str], gaps: &[Gap]) -> AreaLevel {
+        let get = |id: &String| self.sources.iter().find(|x| x.id == *id);
+        let there = |x: &Expected| names.iter().any(|n| x.source.is_match(n));
+        let mut reasons = Vec::new();
+        for (id, required) in
+            (area.required.iter().map(|x| (x, true))).chain(area.helpful.iter().map(|x| (x, false)))
+        {
+            let Some(x) = get(id) else { continue };
+            let label = x.gap.as_ref().map_or(&x.names[0], |g| &g.what);
+            let mut say = |state: &str| {
+                let reason = format!("{label}: {state}");
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
+                }
+            };
+            if !there(x) {
+                // a missing source inside of another one that is missing says nothing new
+                let inside = x.gap.as_ref().and_then(|g| g.unless_missing.as_ref());
+                let said = inside.and_then(get).is_some_and(|o| !there(o));
+                if (required || x.gap.is_some()) && !said {
+                    say("not in the package");
+                }
+                continue;
+            }
+            for g in gaps
+                .iter()
+                .filter(|g| g.sources.iter().any(|s| x.source.is_match(s)))
+            {
+                match g.kind {
+                    GapKind::Damaged => say("damaged"),
+                    GapKind::Cut => say("cut off"),
+                    _ => {}
+                }
+            }
+        }
+        let any = area.required.iter().filter_map(get).any(there);
+        AreaLevel {
+            id: area.id.clone(),
+            title: area.title.clone(),
+            level: match (any, reasons.is_empty()) {
+                (false, _) => Level::Missing,
+                (true, true) => Level::Complete,
+                (true, false) => Level::Partly,
+            },
+            reasons,
+        }
+    }
+
     /// A gap for every expected source that none of these logical names is.
     pub fn missing(&self, names: &[&str]) -> Vec<Gap> {
         let there = |x: &Expected| names.iter().any(|n| x.source.is_match(n));
@@ -108,6 +205,77 @@ mod tests {
         let n = ids.len();
         ids.dedup();
         assert_eq!(ids.len(), n, "an id is used twice: {ids:?}");
+    }
+
+    /// "id: level (reasons)" of every area.
+    fn levels(names: &[&str], gaps: &[(GapKind, &str)]) -> Vec<String> {
+        let gap = |(kind, source): &(GapKind, &str)| Gap {
+            kind: *kind,
+            sources: vec![source.to_string()],
+            what: "x".into(),
+            why: String::new(),
+            impact: String::new(),
+        };
+        let gaps: Vec<Gap> = gaps.iter().map(gap).collect();
+        let text = |a: AreaLevel| {
+            let level = a.level.as_str();
+            format!("{}: {level} ({})", a.id, a.reasons.join("; "))
+        };
+        db().levels(names, &gaps).into_iter().map(text).collect()
+    }
+
+    const MDM: &str =
+        "evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider/admin";
+
+    #[test]
+    fn level_of_an_area() {
+        let all = [
+            "intunemanagementextension",
+            "appworkload",
+            MDM,
+            "evtx:system",
+            "dsregcmd",
+        ];
+        let complete = [
+            "apps: complete ()",
+            "enrollment: complete ()",
+            "updates: complete ()",
+            "sign-in: complete ()",
+            "restarts: complete ()",
+        ];
+        assert_eq!(levels(&all, &[]), complete);
+        // nothing at all: each names what it needs, AppWorkload.log not on its own
+        let none = levels(&[], &[]);
+        assert!(none.iter().all(|x| x.contains(": missing (")), "{none:?}");
+        assert!(!none[0].contains("; "), "{}", none[0]);
+        // no agent log: only the apps
+        let no_ime = levels(&all[2..], &[]);
+        assert!(
+            no_ime[0].starts_with("apps: missing (IME-Logs"),
+            "{}",
+            no_ime[0]
+        );
+        assert_eq!(no_ime[1..], complete[1..]);
+        // an older agent
+        let old = levels(&[all[0], all[2], all[3], all[4]], &[]);
+        assert_eq!(old[0], "apps: partly (AppWorkload.log: not in the package)");
+        // damaged and cut sources count for every area that uses them, once
+        let bad = levels(
+            &all,
+            &[
+                (GapKind::Damaged, "evtx:system"),
+                (GapKind::Damaged, "evtx:system"),
+                (GapKind::Cut, "appworkload"),
+                (GapKind::Time, "dsregcmd"),
+                (GapKind::Damaged, "another.log"),
+            ],
+        );
+        assert_eq!(bad[2], "updates: partly (System event log: damaged)");
+        assert_eq!(bad[4], "restarts: partly (System event log: damaged)");
+        assert!(
+            bad[0].starts_with("apps: partly (") && bad[0].contains("AppWorkload.log: cut off")
+        );
+        assert_eq!(bad[3], complete[3]);
     }
 
     #[test]

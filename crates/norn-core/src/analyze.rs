@@ -145,6 +145,8 @@ pub struct Analysis {
     pub hits: Vec<Hit>,
     pub clusters: Vec<Cluster>,
     pub gaps: Vec<Gap>,
+    /// What the package has for each area of the analysis.
+    pub areas: Vec<crate::areas::AreaLevel>,
     pub sources: Vec<SourceInfo>,
     /// Outputs of `dsregcmd /status`: file and content.
     pub dsreg: Vec<(String, dsreg::DsregState)>,
@@ -699,6 +701,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         .filter(|s| *s != "dsregcmd")
         .chain((!dsreg_out.is_empty()).then_some("dsregcmd"))
         .collect();
+    let areas = crate::areas::db().levels(&names, &gaps);
     gaps.extend(crate::areas::db().missing(&names));
 
     // product names of the MSI apps from the MsiInstaller events
@@ -742,6 +745,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             gaps.sort_by_key(|g| g.kind);
             gaps
         },
+        areas,
         sources,
         dsreg: dsreg_out,
         coords,
