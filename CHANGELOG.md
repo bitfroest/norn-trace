@@ -16,6 +16,9 @@
 - Files of a kind that is not read are a gap with their number and extensions (#9).
 
 ### Fixed
+- Text appended to a file in another encoding (UTF-16 behind ANSI or UTF-8, and
+  the other way round) is read; its entries were lost without a note. Bytes that
+  are no text in the encoding of their part are listed under "Gaps" (#7).
 - Text logs without a time zone in a package of norn-collect take the offset the
   collector noted (`generated` in `collector-log.json`); they were sorted as UTC.
   The time note of the report names the source (#10).

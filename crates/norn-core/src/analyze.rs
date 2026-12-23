@@ -362,6 +362,15 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 impact: "content is missing from the analysis".into(),
             });
         }
+        if p.undecoded > 0 {
+            gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: vec![parse::source_name(&f.path, f.kind)],
+                what: f.path.clone(),
+                why: format!("{} bytes not decodable", p.undecoded),
+                impact: "this part of the file is missing from the analysis".into(),
+            });
+        }
         if let Some(ds) = p.dsreg.clone() {
             for (k, kind) in dsreg::SENSITIVE {
                 if let Some(v) = ds.get(k) {

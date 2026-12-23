@@ -1876,6 +1876,68 @@ fn names_in_versions_ids_and_packages_are_masked() {
     assert!(os("25H2") && os("26200") && os("Windows 11 image of <user-1>"));
 }
 
+/// Bytes of a log that are no text are a gap of the package that names the
+/// file and their number; the entries around them are read (#7).
+#[test]
+fn bytes_that_are_no_text_become_a_gap() {
+    let mut log = vec![0xEF, 0xBB, 0xBF];
+    log.extend(cm_record("first entry", 0, 1).into_bytes());
+    log.extend(
+        cm_record("second \u{FFFF} entry", 1, 1)
+            .replace('\u{FFFF}', "\0")
+            .into_bytes(),
+    );
+    let at = log.iter().position(|b| *b == 0).unwrap();
+    log.splice(at..=at, [0xFF, 0xFE, 0xFF]);
+    log.extend(cm_record("third entry", 2, 1).into_bytes());
+    let dir = tmp("undecoded");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/IntuneManagementExtension.log", log)]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let gap: Vec<_> = a
+        .gaps
+        .iter()
+        .filter(|g| g.why.contains("not decodable"))
+        .collect();
+    assert_eq!(gap.len(), 1, "{:?}", a.gaps);
+    assert!(
+        gap[0]
+            .what
+            .ends_with("Logs/IME/IntuneManagementExtension.log"),
+        "{}",
+        gap[0].what
+    );
+    assert_eq!(gap[0].why, "3 bytes not decodable");
+    assert_eq!(gap[0].kind, crate::model::GapKind::Damaged);
+    assert_eq!(gap[0].sources, ["intunemanagementextension"]);
+    let found: Vec<&str> = a.events.iter().map(|e| e.first_line()).collect();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found[1].starts_with("second ") && found[1].ends_with(" entry"));
+    // a file that is text throughout has no such gap
+    let dir = tmp("decoded");
+    let input = dir.join("d.zip");
+    let clean = cm_record("Gr\u{F6}\u{DF}e \u{2013} gepr\u{FC}ft", 0, 1);
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/IntuneManagementExtension.log", clean.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(a.gaps.iter().all(|g| !g.why.contains("not decodable")));
+}
+
 /// Rotated logs are read, what is not read is counted, and the facts of the
 /// collector fill the coordinates (#9).
 #[test]
