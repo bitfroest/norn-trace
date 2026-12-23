@@ -1035,6 +1035,95 @@ fn offset_of_the_collector_sorts_text_logs() {
     );
 }
 
+/// What the collector knows about the device (serial number, host, user,
+/// tenant) is masked in every view of the masked report: coordinates, findings,
+/// the rendered pages and the files as the Explorer shows them (#9).
+#[test]
+fn facts_of_the_collector_are_masked_everywhere() {
+    let (host, serial, upn, tenant) = (
+        "PC-4711",
+        "ZX81K4711",
+        "kim@contoso.example",
+        "Contoso Test",
+    );
+    let (tenant_id, device_id) = (
+        "11111111-2222-4333-8444-555555555555",
+        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    let system = serde_json::json!({
+        "device": {"hostname": host, "manufacturer": "Contoso", "model": "Book 5", "serial": serial},
+        "windows": {"product_name": "Microsoft Windows 11 Enterprise", "build": "26100"},
+        "user": {"upn": upn},
+        "entra": {"AzureAdJoined": "YES", "DomainJoined": "NO", "TenantName": tenant,
+                  "TenantId": tenant_id, "DeviceId": device_id}
+    });
+    let log = serde_json::json!({"engine": "norn-collect", "steps": [], "files": []});
+    let device = format!("hostname: {host}\nserial: {serial}\nuser: {upn}\ntenant: {tenant} ({tenant_id})\ndevice id: {device_id}\n");
+    let ime: String = (0..3)
+        .map(|i| {
+            format!("<![LOG[Sync {i} failed for {upn} on {host} (serial {serial}), tenant {tenant} {tenant_id}, device {device_id}]LOG]!><time=\"10:00:0{i}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"3\" thread=\"5\" file=\"\">\r\n")
+        })
+        .collect();
+    let input = tmp("collector-facts-masked").join("T1.zip");
+    let files = [
+        ("collector-log.json", log.to_string().into_bytes()),
+        ("system.json", system.to_string().into_bytes()),
+        ("Diagnostics/Device.txt", device.into_bytes()),
+        ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let values = [host, serial, upn, tenant, tenant_id, device_id];
+
+    let plain = crate::report::to_json(&crate::report::build(&a, false));
+    let masked = crate::report::build(&a, true);
+    let mut views = vec![
+        ("report", crate::report::to_json(&masked)),
+        ("html", crate::render::html(&masked)),
+        ("markdown", crate::render::markdown(&masked)),
+        ("llm", crate::render::llm(&masked)),
+    ];
+    for t in explore::tree(&a, true) {
+        let v = explore::open(&a, t.id, true).unwrap();
+        let rows: Vec<&str> = v.rows.iter().map(|r| r.text.as_str()).collect();
+        views.push((
+            "file",
+            format!("{} {}\n{}", t.path, v.note, rows.join("\n")),
+        ));
+    }
+    assert!(views.len() >= 8, "{}", views.len());
+    for v in values {
+        // the test would say nothing if the value were not there in plain
+        assert!(plain.contains(v), "{v} missing in the plain report");
+        for (name, text) in &views {
+            assert!(
+                !text.contains(v),
+                "{v} readable in the masked {name}:\n{text:.600}"
+            );
+        }
+    }
+    // each is a coordinate with a placeholder of its own
+    for k in [
+        "host",
+        "serial",
+        "upn",
+        "tenant",
+        "tenant_id",
+        "entra_device_id",
+    ] {
+        let c = masked.coords.iter().find(|c| c.key == k);
+        let v = c.map(|c| c.value.as_str()).unwrap_or_default();
+        assert!(
+            v.starts_with('<') && v.ends_with('>'),
+            "{k} not masked: {v:?}"
+        );
+    }
+}
+
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]
