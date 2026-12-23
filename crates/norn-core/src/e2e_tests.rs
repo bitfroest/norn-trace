@@ -2390,6 +2390,149 @@ fn a_rule_can_ask_for_the_account() {
     assert!(of_rules.count() > 0);
 }
 
+/// A PSADT log names the account of every session; an app flow takes it where
+/// the agent does not say who ran the installer (#45).
+#[test]
+fn psadt_sessions_name_their_account() {
+    use crate::model::{Account, Elevated};
+    let id = |n: u32| format!("77777777-aaaa-4bbb-8ccc-{n:012}");
+    let system = "NT AUTHORITY\\SYSTEM";
+    // one session of a package log
+    let session = |n: u32, account: Option<&str>, more: &str| -> Vec<String> {
+        let mut v = vec!["*".repeat(79), "*".repeat(79)];
+        v.push(format!(
+            "[Initialization] :: The folder is C:\\Windows\\IMECache\\{}_1",
+            id(n)
+        ));
+        v.extend(account.map(|a| format!("[Initialization] :: Current User is [{a}]")));
+        v.push("[Initialization] :: The active logged on user is [CONTOSO\\kim].".into());
+        v.push(format!("[Installation] :: {more}"));
+        v.push(
+            "[Installation] :: Contoso_App_1.0 Installation completed with exit code [1603]."
+                .into(),
+        );
+        v.push("*".repeat(79));
+        v
+    };
+    let launch = |n: u32, session: &str| -> Vec<String> {
+        vec![
+            format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n)),
+            format!("[Win32App] Launch Win32AppInstaller{session}"),
+        ]
+    };
+    let no_admin = "[PSAppDeployToolkit] has an XML config file option [Toolkit_RequireAdmin] set to [True] so as to require Administrator rights for the toolkit to function.";
+    // (app, lines of the agent, sessions of the package log)
+    let apps = [
+        (1, vec![], vec![session(1, Some(system), "-")]),
+        (2, vec![], vec![session(2, Some("CONTOSO\\kim"), "-")]),
+        // the last session counts, also when it names no account
+        (
+            3,
+            vec![],
+            vec![
+                session(3, Some("CONTOSO\\kim"), "-"),
+                session(3, Some("NT-AUTORITÄT\\SYSTEM"), "-"),
+            ],
+        ),
+        (
+            4,
+            vec![],
+            vec![session(4, Some(system), "-"), session(4, None, "-")],
+        ),
+        (5, vec![], vec![session(5, Some("CONTOSO\\kim"), no_admin)]),
+        // the agent says that it ran, not who
+        (6, launch(6, ""), vec![session(6, Some(system), "-")]),
+        // the agent says it itself
+        (
+            7,
+            launch(7, " in user session"),
+            vec![session(7, Some("CONTOSO\\kim"), no_admin)],
+        ),
+        // neither SYSTEM nor a user
+        (
+            8,
+            vec![],
+            vec![session(8, Some("NT AUTHORITY\\LOCAL SERVICE"), "-")],
+        ),
+        // 4.x starts with one divider; the session before broke off
+        (
+            9,
+            vec![],
+            vec![
+                session(9, Some(system), "-")[..5].to_vec(),
+                session(9, Some("CONTOSO\\kim"), "-")[1..].to_vec(),
+            ],
+        ),
+    ];
+    let mut i = 0;
+    let mut text = |lines: &[String]| -> String {
+        lines
+            .iter()
+            .map(|m| {
+                i += 1;
+                cm_record(m, i, 1)
+            })
+            .collect()
+    };
+    let mut agent = String::new();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for (n, ime, sessions) in &apps {
+        agent += &text(ime);
+        files.push((
+            format!("Logs/App{n}_PSAppDeployToolkit_Install.log"),
+            text(&sessions.concat()).into_bytes(),
+        ));
+    }
+    files.push(("Logs/IME/AppWorkload.log".into(), agent.into_bytes()));
+    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|f| (f.0.as_str(), f.1.clone())).collect();
+
+    let dir = tmp("psadt-session");
+    let rules = dir.join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(
+        rules.join("x.yaml"),
+        "- id: ASK-USER\n  severity: warning\n  title: T\n  cause: C\n  fix: F\n  match:\n    source: '^psadt$'\n    regex: 'The folder is'\n    context: user\n",
+    )
+    .unwrap();
+    let input = dir.join("d.zip");
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        rules_dir: Some(rules),
+        ..Default::default()
+    })
+    .unwrap();
+    for (n, account, elevated) in [
+        (1, Account::System, Elevated::Yes),
+        (2, Account::User, Elevated::Unknown),
+        (3, Account::System, Elevated::Yes),
+        (4, Account::Unknown, Elevated::Unknown),
+        (5, Account::User, Elevated::No),
+        (6, Account::System, Elevated::Yes),
+        (7, Account::User, Elevated::No),
+        (8, Account::Unknown, Elevated::Unknown),
+        (9, Account::User, Elevated::Unknown),
+    ] {
+        let f = a.flows.iter().find(|f| f.id == id(n));
+        let x = f.and_then(|f| f.execution.clone()).expect("ran");
+        assert_eq!((x.account, x.elevated), (account, elevated), "app {n}");
+        let line = x.evidence.map(|e| a.events[e].message.as_str());
+        match (n, account) {
+            (_, Account::Unknown) => assert_eq!(line, None, "app {n}"),
+            (7, _) => assert!(line.unwrap().contains("in user session"), "{line:?}"),
+            _ => assert!(line.unwrap().contains("Current User is"), "{line:?}"),
+        }
+    }
+    // a rule can ask for it, also in the lines before the account is named
+    let hits: usize = a
+        .hits
+        .iter()
+        .filter(|h| a.rules[h.rule].def.id == "ASK-USER")
+        .map(|h| h.count)
+        .sum();
+    assert_eq!(hits, 5);
+}
+
 /// An event log whose only record cannot be read. There is no writer for
 /// event logs: a file header, and one chunk with a record of bytes that are no
 /// binary XML.

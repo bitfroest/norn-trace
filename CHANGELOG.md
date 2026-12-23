@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- The log of a PSAppDeployToolkit package says who ran the installation, session
+  by session, and whether administrator rights were missing. An app flow takes
+  it where the agent does not name the account, and rules with `context:` see
+  the lines of these logs (#45).
 - **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
   not decoded, not read, time, collector. The reports and the window list the
   gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`

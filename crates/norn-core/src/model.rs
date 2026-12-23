@@ -348,6 +348,23 @@ impl ExecContext {
             evidence,
         }
     }
+
+    /// From the name of an account, "NT AUTHORITY\SYSTEM" or "CONTOSO\kim".
+    /// Service accounts are neither system nor user: unknown.
+    pub fn of_account(name: &str, evidence: usize) -> Self {
+        let Some((owner, account)) = name.trim().split_once('\\') else {
+            return Self::default();
+        };
+        // "NT AUTHORITY", "NT-AUTORITÄT", "AUTORITE NT": a domain has no blank
+        let authority = owner.contains(' ') || owner.starts_with("NT-");
+        let system = ["system", "système", "sistema"].contains(&account.to_lowercase().as_str());
+        match (authority, system) {
+            (true, true) => Self::named("system", Some(evidence)),
+            (true, false) => Self::default(),
+            (false, _) if account.is_empty() || account.ends_with('$') => Self::default(),
+            (false, _) => Self::named("user", Some(evidence)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
