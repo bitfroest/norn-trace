@@ -22,6 +22,10 @@ pub struct TzReport {
     pub inferred_events: usize,
     pub unknown_events: usize,
     pub offsets_seen: Vec<i32>,
+    /// The logs state no offset, a collector of the package does.
+    pub from_collector: bool,
+    /// The entries with an inferred offset cover more than a day.
+    pub inferred_days: bool,
     /// No source of the package states a zone: every time is the local time
     /// of the device.
     pub local_only: bool,
@@ -78,7 +82,13 @@ fn detect_jumps_raw(events: &[Event]) -> Vec<TimeJump> {
 }
 
 /// Resolve UTC for all events. `user_offset`: minutes east of UTC from --tz.
-pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
+/// `stated`: local times and offsets a collector noted for the device; unlike
+/// one in a log an offset of 0 counts here.
+pub fn resolve_utc(
+    events: &mut [Event],
+    user_offset: Option<i32>,
+    stated: &[(NaiveDateTime, i32)],
+) -> TzReport {
     let mut rep = TzReport {
         user_offset,
         ..Default::default()
@@ -94,6 +104,8 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
         })
         .filter_map(|e| Some((e.local?, e.offset_min?)))
         .collect();
+    rep.from_collector = samples.is_empty() && !stated.is_empty();
+    samples.extend(stated);
     samples.sort();
     rep.samples = samples.len();
     let mut seen: Vec<i32> = samples.iter().map(|s| s.1).collect();
@@ -101,6 +113,7 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
     seen.dedup();
     rep.offsets_seen = seen;
     let mut known = false;
+    let mut inferred: Option<(NaiveDateTime, NaiveDateTime)> = None;
     for e in events.iter_mut() {
         if e.utc.is_some() {
             known = true;
@@ -119,6 +132,8 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
             e.offset_min = Some(off);
             e.tz = TzBasis::Inferred;
             rep.inferred_events += 1;
+            let (from, to) = inferred.unwrap_or((local, local));
+            inferred = Some((from.min(local), to.max(local)));
         } else {
             e.utc = Some(to_utc(local, 0));
             e.tz = TzBasis::Unknown;
@@ -126,6 +141,7 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>) -> TzReport {
         }
         known |= e.tz != TzBasis::Unknown;
     }
+    rep.inferred_days = inferred.is_some_and(|(from, to)| to - from > Duration::days(1));
     rep.local_only = rep.unknown_events > 0 && !known;
     rep
 }
@@ -236,17 +252,51 @@ mod tests {
             ev("psadt.log", "2026-08-01 12:00:00", Some(120)),
             ev("ime.log", "2026-08-01 12:30:00", None),
         ];
-        let rep = resolve_utc(&mut v, None);
+        let rep = resolve_utc(&mut v, None, &[]);
         assert_eq!(rep.inferred_events, 1);
         assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-08-01T10:30:00+00:00");
         let mut v = vec![ev("ime.log", "2026-12-01 12:30:00", None)];
-        let rep = resolve_utc(&mut v, Some(60));
+        let rep = resolve_utc(&mut v, Some(60), &[]);
         assert_eq!(rep.inferred_events, 0);
         assert_eq!(v[0].tz, TzBasis::User);
         assert_eq!(v[0].utc.unwrap().to_rfc3339(), "2026-12-01T11:30:00+00:00");
         let mut v = vec![ev("ime.log", "2026-12-01 12:30:00", None)];
-        let rep = resolve_utc(&mut v, None);
+        let rep = resolve_utc(&mut v, None, &[]);
         assert_eq!(rep.unknown_events, 1);
+    }
+
+    /// The offset a collector noted (#10): for logs without one, also when it is 0.
+    #[test]
+    fn offset_of_a_collector() {
+        let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+        for (off, want) in [
+            (60, "2026-12-19T09:30:00+00:00"),
+            (0, "2026-12-19T10:30:00+00:00"),
+        ] {
+            let stated = [(at("2026-12-20 11:00:00"), off)];
+            let mut v = vec![ev("ime.log", "2026-12-19 10:30:00", None)];
+            let rep = resolve_utc(&mut v, None, &stated);
+            assert_eq!(v[0].utc.unwrap().to_rfc3339(), want);
+            assert_eq!(v[0].tz, TzBasis::Inferred);
+            assert_eq!((rep.inferred_events, rep.unknown_events), (1, 0));
+            assert!(rep.from_collector && !rep.local_only && !rep.inferred_days);
+            assert_eq!(rep.offsets_seen, [off]);
+            // --tz wins
+            let mut v = vec![ev("ime.log", "2026-12-19 10:30:00", None)];
+            resolve_utc(&mut v, Some(120), &stated);
+            assert_eq!(v[0].tz, TzBasis::User);
+            assert_eq!(v[0].utc.unwrap().to_rfc3339(), "2026-12-19T08:30:00+00:00");
+        }
+        // a log that states its offset decides near its own time
+        let mut v = vec![
+            ev("psadt.log", "2026-10-20 12:00:00", Some(120)),
+            ev("ime.log", "2026-10-20 12:30:00", None),
+            ev("ime.log", "2026-12-19 10:30:00", None),
+        ];
+        let rep = resolve_utc(&mut v, None, &[(at("2026-12-20 11:00:00"), 60)]);
+        assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-10-20T10:30:00+00:00");
+        assert_eq!(v[2].utc.unwrap().to_rfc3339(), "2026-12-19T09:30:00+00:00");
+        assert!(!rep.from_collector && rep.inferred_days);
     }
 
     #[test]
@@ -270,7 +320,7 @@ mod tests {
             ev("a-1.log", "2026-01-01 10:00:00", Some(0)),
             ev("a.log", "2026-01-01 10:00:00", Some(0)),
         ];
-        resolve_utc(&mut d, None);
+        resolve_utc(&mut d, None, &[]);
         let (m, dropped) = merge(d);
         assert_eq!(dropped, 1);
         assert_eq!(m.len(), 1);
@@ -285,7 +335,7 @@ mod tests {
             .iter()
             .map(|f| ev(f, t, Some(0)))
             .collect();
-        resolve_utc(&mut d, None);
+        resolve_utc(&mut d, None, &[]);
         let (m, dropped) = merge(d);
         assert_eq!((m.len(), dropped), (3, 2));
     }

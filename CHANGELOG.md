@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- Text logs without a time zone in a package of norn-collect take the offset the
+  collector noted (`generated` in `collector-log.json`); they were sorted as UTC.
+  The time note of the report names the source (#10).
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

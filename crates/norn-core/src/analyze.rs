@@ -394,11 +394,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         all.extend(p.events);
     }
 
-    // what a collector left out while building the package
+    // what a collector left out while building the package, and the offset of the
+    // device it noted
+    let mut stated = Vec::new();
     for f in &bundle.files {
         if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
             let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
             gaps.extend(crate::collector::gaps(&text));
+            stated.extend(crate::collector::offset(&text));
         }
     }
 
@@ -437,7 +440,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             impact: "these entries may be in the wrong place in the timeline".into(),
         });
     }
-    let tz = timeline::resolve_utc(&mut all, opts.tz);
+    let tz = timeline::resolve_utc(&mut all, opts.tz, &stated);
     if tz.local_only {
         gaps.push(Gap {
             what: "Time zone of the logs".into(),
@@ -1281,7 +1284,7 @@ pub(crate) fn judged(
     mut events: Vec<Event>,
     ds: Option<&dsreg::DsregState>,
 ) -> (Vec<Rule>, Vec<Event>, Vec<Hit>) {
-    timeline::resolve_utc(&mut events, Some(0));
+    timeline::resolve_utc(&mut events, Some(0), &[]);
     events.sort_by_key(|e| e.utc);
     for (i, e) in events.iter_mut().enumerate() {
         e.idx = i;
@@ -1508,7 +1511,7 @@ mod tests {
         ds: Option<&dsreg::DsregState>,
     ) -> Vec<String> {
         let mut events = events;
-        timeline::resolve_utc(&mut events, Some(0));
+        timeline::resolve_utc(&mut events, Some(0), &[]);
         for (i, e) in events.iter_mut().enumerate() {
             e.idx = i;
         }
@@ -1606,7 +1609,7 @@ mod tests {
         for _ in 0..5 {
             events.push(at("[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut", "evtx:microsoft-windows-shell-core/operational", 11));
         }
-        timeline::resolve_utc(&mut events, Some(0));
+        timeline::resolve_utc(&mut events, Some(0), &[]);
         for (i, e) in events.iter_mut().enumerate() {
             e.idx = i;
         }
