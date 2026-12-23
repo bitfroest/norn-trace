@@ -983,6 +983,58 @@ fn notes_of_the_collector_become_gaps() {
     );
 }
 
+/// Text logs without a time zone take the offset the collector noted (#10).
+#[test]
+fn offset_of_the_collector_sorts_text_logs() {
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let ime = |day: u8| {
+        format!("<![LOG[start]LOG]!><time=\"10:30:00.0000000\" date=\"12-{day}-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+    };
+    let run = |name: &str, text: String, tz: Option<i32>| {
+        let input = tmp(name).join("T1.zip");
+        let files = [
+            ("collector-log.json", log.to_string().into_bytes()),
+            ("Logs/IME/AppWorkload.log", text.into_bytes()),
+        ];
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        analyze::run(&Options {
+            inputs: vec![input],
+            tz,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let a = run("collector-offset", ime(20), None);
+    assert_eq!(
+        a.events[0].utc.unwrap().to_rfc3339(),
+        "2026-12-20T09:30:00+00:00"
+    );
+    assert_eq!(a.events[0].tz, crate::model::TzBasis::Inferred);
+    assert!(
+        !a.gaps.iter().any(|g| g.what.starts_with("Time zone")),
+        "{:?}",
+        a.gaps
+    );
+    let note = crate::report::build(&a, true).summary.time_note;
+    assert!(
+        note.contains("the log of the collector") && note.contains("UTC+01:00"),
+        "{note}"
+    );
+    assert!(!note.contains("DST"), "{note}");
+    // more than a day: a change of daylight saving time may lie in between
+    let a = run("collector-offset-days", ime(10) + &ime(20), None);
+    let note = crate::report::build(&a, true).summary.time_note;
+    assert!(note.contains("before a DST change"), "{note}");
+    // --tz wins
+    let a = run("collector-offset-tz", ime(20), Some(0));
+    assert_eq!(
+        a.events[0].utc.unwrap().to_rfc3339(),
+        "2026-12-20T10:30:00+00:00"
+    );
+}
+
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]

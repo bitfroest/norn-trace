@@ -40,6 +40,8 @@ struct Pats {
     jwt: Regex,
     bearer: Regex,
     kv: Regex,
+    kv_here: Regex,
+    name_here: Regex,
     switch: Regex,
     pair: Regex,
     field_name: Regex,
@@ -56,6 +58,14 @@ struct Pats {
     work_dir: Regex,
 }
 
+/// A name with its separator and the opening quote of the value. The second
+/// separator is a URL-encoded one: `password%3Dx`, `%22password%22%3A%22x`.
+fn kv_form() -> String {
+    format!(
+        r#"(?i)({KEYS}|{SHORT})\d{{0,2}}((?:\\*["'])?\s*(?:=>|[:=])\s*|(?:%(?:25)*22)?%(?:25)*3[AD](?:%(?:25)*2[02])*)(\\*["'])?"#
+    )
+}
+
 fn pats() -> &'static Pats {
     static P: OnceLock<Pats> = OnceLock::new();
     P.get_or_init(|| Pats {
@@ -69,11 +79,9 @@ fn pats() -> &'static Pats {
         jwt: Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
             .unwrap(),
         bearer: Regex::new(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{16,})").unwrap(),
-        // the second separator is a URL-encoded one: `password%3Dx`, `%22password%22%3A%22x`
-        kv: Regex::new(&format!(
-            r#"(?i)({KEYS}|{SHORT})\d{{0,2}}((?:\\*["'])?\s*(?:=>|[:=])\s*|(?:%(?:25)*22)?%(?:25)*3[AD](?:%(?:25)*2[02])*)(\\*["'])?"#
-        ))
-        .unwrap(),
+        kv: Regex::new(&kv_form()).unwrap(),
+        kv_here: Regex::new(&format!(r"^(?:{})", kv_form())).unwrap(),
+        name_here: Regex::new(&format!(r"(?i)^(?:{KEYS}|{SHORT})")).unwrap(),
         // "--password x", "/password x", "-AdminPassword x", ConvertTo-SecureString "x"
         switch: Regex::new(&format!(
             r#"(?i)(?:(?:^|[\s"'`(,;])(?:--?|/)[\w-]*?({KEYS}|{SHORT})|\bConvertTo-(Secure)String(?:\s+-String)?)([ \t]+)(\\*["'])?"#
@@ -379,10 +387,12 @@ fn value_len(s: &str, start: usize, quote: Option<&str>) -> usize {
     }
     // a placeholder of an earlier step is part of the value, with what is
     // glued to it
-    match masked_len(rest).filter(|_| quote.is_none()) {
-        Some(skip) => glued_len(&rest[..bare_len(rest, skip)], skip),
-        None => bare_len(rest, 0),
+    let skip = masked_len(rest).filter(|_| quote.is_none()).unwrap_or(0);
+    let len = bare_len(rest, skip);
+    if quote.is_some() {
+        return len;
     }
+    before_glued(s, start, skip, start + len) - start
 }
 
 /// Length of the first word at the start of `rest`, with a placeholder it
@@ -391,21 +401,192 @@ fn word_len(rest: &str) -> usize {
     bare_len(rest, masked_len(rest).unwrap_or(0))
 }
 
-/// Length of a value that begins with a placeholder of `skip` bytes: up to the
-/// name of the next secret in what is glued to it. Without that name its value
-/// would stay (`token=<redacted:jwt>|password="two words"`).
-fn glued_len(v: &str, skip: usize) -> usize {
-    let secret = |name: regex::Match| {
-        let at = skip + name.start();
-        is_secret_name(v, at, name.as_str()).then_some(at)
+/// End of the value without quotes at `start..end`: before the name of the next
+/// secret that is glued to it (`token=abc|password="two words"`), when the value
+/// of that name is masked by itself. Else the name would go and its value would
+/// stay, or a part of the first value would stay with the name.
+///
+/// Behind a placeholder of `skip` bytes every such name counts. Any other value
+/// may be a key in base64, a path or a query string with such a word in it: it
+/// ends there only when the value of the name goes on behind `end` or stands in
+/// quotes up to there. Otherwise all of it goes as one.
+fn before_glued(s: &str, start: usize, skip: usize, end: usize) -> usize {
+    let from = start + skip;
+    let glued = &s[from..end];
+    let mut names: Vec<usize> = pats()
+        .kv
+        .captures_iter(glued)
+        .chain(pats().name_end.captures(glued))
+        .filter_map(|c| c.get(1))
+        .map(|n| from + n.start())
+        .collect();
+    names.dedup();
+    let mut cut = end;
+    // from the last one to the first: a value ends before the name behind it
+    for at in names.into_iter().rev().filter(|at| *at > start) {
+        let Some(next) = next_value(s, at, cut, skip > 0) else {
+            continue;
+        };
+        let own = skip > 0
+            || (next.quoted && next.glued)
+            || ((next.quoted || next.end > end) && behind_mark(&s[start..at]));
+        // text between its value and the cut would belong to neither
+        if own && next.end >= cut {
+            cut = at;
+        }
+    }
+    cut
+}
+
+/// Is the name behind `before` set off from it by a mark? `my_password` and
+/// `MyPassword` are one word.
+fn behind_mark(before: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    !before.trim_end_matches(word).is_empty()
+}
+
+/// Does the value without quotes at `start..end` end before a glued name? Then
+/// it is a value however short it is.
+fn cut_at_name(s: &str, start: usize, end: usize) -> bool {
+    end > start && pats().name_here.is_match(&s[end..])
+}
+
+/// The value of a name inside another value.
+struct Next {
+    end: usize,
+    quoted: bool,
+    /// Without a blank between the name and the value.
+    glued: bool,
+}
+
+/// The value of the name at `at` when it is masked by its own name (or was
+/// before), judged as [`mask_values`] and [`forms::mask_prose`] do. `cut`: where
+/// a value without quotes ends that begins before it; None for such a one unless
+/// `inline`.
+fn next_value(s: &str, at: usize, cut: usize, inline: bool) -> Option<Next> {
+    let Some(c) = pats().kv_here.captures(&s[at..]) else {
+        let switch = || switch_value(s, at).filter(|_| inline);
+        return forms::told_here(s, at)
+            .or_else(switch)
+            .map(|(end, quoted)| Next {
+                end,
+                quoted,
+                glued: false,
+            });
     };
-    let glued = &v[skip..];
-    let mut names = pats().kv.captures_iter(glued).filter_map(|c| c.get(1));
-    let last = || pats().name_end.captures(glued).and_then(|c| c.get(1));
-    names
-        .find_map(secret)
-        .or_else(|| last().and_then(secret))
-        .unwrap_or(v.len())
+    let (name, sep, quote) = (c.get(1)?.as_str(), c.get(2)?.as_str(), c.get(3));
+    if !is_secret_name(s, at, name) {
+        return None;
+    }
+    let start = at + c.get(0)?.end();
+    let quote = quote.map(|q| q.as_str());
+    let next = |len: usize| {
+        Some(Next {
+            end: start + len,
+            quoted: quote.is_some(),
+            glued: !sep.contains(char::is_whitespace),
+        })
+    };
+    let rest = &s[start..];
+    if let Some(n) = masked_len(rest) {
+        return next(n);
+    }
+    if quote.is_none() {
+        if placeholder(rest).is_some() {
+            return None;
+        }
+        if let Some(n) = here_string(rest) {
+            return next(2 + n);
+        }
+    }
+    let len = if quote.is_some() {
+        value_len(s, start, quote)
+    } else if start < cut {
+        if !inline {
+            return None;
+        }
+        cut - start
+    } else {
+        // not up to the name glued to it in turn: a row of them is read once
+        word_len(rest)
+    };
+    // the start of a long one tells enough: a row of names is read once
+    let near = rest[..len].char_indices().nth(JUDGED);
+    let v = &rest[..near.map_or(len, |(i, _)| i)];
+    let short_name = matches!(name.len(), 2 | 4);
+    if too_short(s, start, len, quote.is_some())
+        || is_next_line(s, start, sep)
+        || (near.is_none() && harmless(v))
+        || (quote.is_none() && near.is_none() && names_the_next(v, &rest[len..]))
+        || (short_name && !is_short_secret(&s[..at], sep, quote.is_some(), v))
+    {
+        return None;
+    }
+    next(len)
+}
+
+/// The value behind a switch (`,--password x`) whose name ends with the one at
+/// `at`: its end, and whether it stands in quotes.
+fn switch_value(s: &str, at: usize) -> Option<(usize, bool)> {
+    let name = pats().name_here.find(&s[at..])?;
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '/';
+    let before = s[..at].trim_end_matches(word);
+    let dash = s[before.len()..].starts_with(['-', '/']);
+    if !dash || !before.ends_with([',', ';', '(', '"', '\'', '`']) {
+        return None;
+    }
+    let rest = &s[at + name.end()..];
+    let value = rest.trim_start_matches([' ', '\t']);
+    let quoted = value.starts_with(['"', '\'']);
+    let start = s.len() - value.len() + usize::from(quoted);
+    if let Some(n) = masked_len(&s[start..]) {
+        return Some((start + n, quoted));
+    }
+    let len = if quoted {
+        value_len(s, start, Some(&value[..1]))
+    } else {
+        word_len(value)
+    };
+    let v = &s[start..start + len];
+    let none = value.len() == rest.len()
+        || too_short(s, start, len, quoted)
+        || harmless(v)
+        || (!quoted && v.starts_with(['-', '/']));
+    (!none).then_some((start + len, quoted))
+}
+
+/// Is a value without quotes rather the name of the value behind it (`password:
+/// token=`, `password: secret "x"`)? `rest`: what follows it.
+fn names_the_next(v: &str, rest: &str) -> bool {
+    let marks = [':', '=', '"', '\'', '\\'];
+    let name = v.trim_end_matches(marks);
+    let named = name.len() < v.len() || rest.trim_start_matches([' ', '\t']).starts_with(marks);
+    let more = (named && forms::value_follows(rest.trim_start())) || forms::is_told(rest);
+    more && !forms::secret_like(name) && pats().name_end.is_match(name)
+}
+
+/// Does the name at `at` stand before a value that was masked already?
+fn is_masked_name(s: &str, at: usize) -> bool {
+    let c = pats().kv_here.captures(&s[at..]);
+    c.and_then(|c| c.get(0))
+        .is_some_and(|m| masked_len(&s[at + m.end()..]).is_some())
+}
+
+/// Is the value at `start` too short to be one?
+fn too_short(s: &str, start: usize, len: usize, quoted: bool) -> bool {
+    let v = &s[start..start + len];
+    // cut off by the next name it is no value as it was written
+    let cut = if quoted {
+        !v.is_empty() && ends_at_name(s, start + len)
+    } else {
+        cut_at_name(s, start, start + len)
+    };
+    v.chars().nth(3).is_none() && !cut
+}
+
+/// "token:" at the end of a line: the next log line is not the value.
+fn is_next_line(s: &str, start: usize, sep: &str) -> bool {
+    sep.contains('\n') && pats().log_line.is_match(&s[start..])
 }
 
 /// Length of a value without quotes; the first `skip` bytes belong to it.
@@ -876,20 +1057,23 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
         let v = &s[start..start + len];
         // "--password --quiet": the next switch is not the value
         let next_switch = quote_group == 4 && quote.is_none() && v.starts_with(['-', '/']);
-        // "token:" at the end of a line: the next log line is not the value
-        let next_line = sep.contains('\n') && pats().log_line.is_match(&s[start..]);
+        let next_line = is_next_line(s, start, sep);
         // "pw = /token: password: x": the value is the next name
         let inner = c.get(1).is_some_and(|n| n.start() < outer);
-        if forms::is_name(v, &s[start + len..], inner) {
+        // as it stands there, not up to a name glued to it
+        let word = if quote.is_none() && cut_at_name(s, start, start + len) {
+            word_len(&s[start..])
+        } else {
+            len
+        };
+        if forms::is_name(&s[start..start + word], &s[start + word..], inner) {
             continue;
         }
         let (judged, whole) = match v.char_indices().find(|(i, _)| nested && *i >= JUDGED) {
             Some((i, _)) => (&v[..i], false),
             None => (v, true),
         };
-        // cut off by the next name it is no value as it was written
-        let cut = quote.is_some() && here.is_none() && ends_at_name(s, start + len);
-        let short = v.chars().nth(3).is_none() && !(cut && !v.is_empty());
+        let short = too_short(s, start, len, quote.is_some() && here.is_none());
         if short || (whole && harmless(v)) || next_switch || next_line {
             continue;
         }
