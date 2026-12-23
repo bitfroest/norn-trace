@@ -3897,3 +3897,102 @@ fn reports_show_every_attempt() {
     let md = crate::render::markdown(&crate::report::build(&a, true));
     assert!(md.contains("dependency: Fabrikam Runtime (installed first)"));
 }
+
+/// A remediation without a name shows the query for its id and what tells it
+/// apart (#74): in the reports the ones that failed, in the data every one.
+#[test]
+fn a_remediation_without_a_name_tells_how_to_find_it() {
+    let id = |n: u32| format!("33333333-aaaa-4bbb-8ccc-{n:012}");
+    let run = |n: u32, exits: [i64; 3], out: &str| {
+        let ok = |c: i64| if c == 0 { "True" } else { "False" };
+        let result = |c: i64, out: &str| {
+            vec![
+                format!("[HS] std output = {out}"),
+                format!("[HS] Returned exitcode from child process is {c}"),
+            ]
+        };
+        let mut l = vec![
+            format!("[HS] Processing policy with id = {}", id(n)),
+            "[HS] The policy needs be run as System".into(),
+        ];
+        l.extend(result(exits[0], out));
+        l.push(format!("[HS] exit code of the script is {}", exits[0]));
+        l.push(format!(
+            "[HS] the pre-remdiation detection script compliance result for {} is {}",
+            id(n),
+            ok(exits[0])
+        ));
+        if exits[0] != 0 {
+            l.push("[HS] remediation is not optional, kick off remediation script".into());
+            l.push(format!("[HS] Processing policy with id = {}", id(n)));
+            l.extend(result(exits[1], ""));
+            l.push(format!("[HS] remediation script exit code is {}", exits[1]));
+            l.push(format!("[HS] Processing policy with id = {}", id(n)));
+            l.extend(result(exits[2], ""));
+            l.push(format!(
+                "[HS] the post detection script result for {} is {}",
+                id(n),
+                ok(exits[2])
+            ));
+        }
+        l
+    };
+    let mut lines = run(
+        1,
+        [1, 1, 1],
+        "\n old cache in C:\\Users\\kim.example\\AppData, password=Zk7vQ2pLm9",
+    );
+    lines.extend(run(2, [0, 0, 0], "all fine"));
+    lines.extend(run(3, [1, 1, 1], "still there"));
+    lines.extend(run(4, [1, 1, 1], ""));
+    let log: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| cm_record(l, i, 1))
+        .collect();
+    let input = tmp("find-policy").join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/HealthScripts.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    a.apply_names(&[(id(3), "Contoso Clean Cache".to_string())].into());
+    let r = crate::report::build(&a, true);
+    let of = |n: u32| r.remediations.iter().find(|x| x.id == id(n)).unwrap();
+    let l = of(1).lookup.as_ref().unwrap();
+    assert_eq!(
+        l.query,
+        format!("GET https://graph.microsoft.com/beta/deviceManagement/deviceHealthScripts/{}?$select=id,displayName", id(1))
+    );
+    for fact in [
+        "context system",
+        "1 run ",
+        "last state: remediation failed",
+        "detection exit 1",
+    ] {
+        assert!(l.facts.contains(fact), "{fact}: {}", l.facts);
+    }
+    let out = l.output.as_deref().unwrap();
+    assert!(out.starts_with("old cache in "), "{out}");
+    assert!(
+        !out.contains("kim.example") && !out.contains("Zk7vQ2pLm9"),
+        "{out}"
+    );
+    assert!(of(2).lookup.is_some());
+    // the name is known: nothing to look up
+    assert_eq!(of(3).lookup, None);
+    assert_eq!(of(4).lookup.as_ref().unwrap().output, None);
+    for text in [crate::render::markdown(&r), crate::render::html(&r)] {
+        let shown = |n: u32| text.contains(&format!("deviceHealthScripts/{}?", id(n)));
+        assert_eq!([1, 2, 3, 4].map(shown), [true, false, false, true]);
+        assert_eq!(text.matches("detection output, not its name").count(), 1);
+        assert!(!text.contains("kim.example") && !text.contains("Zk7vQ2pLm9"));
+    }
+    let json = crate::report::to_json(&r);
+    assert!(json.contains("\"lookup\"") && json.contains("DeviceManagementScripts.Read.All"));
+}
