@@ -3074,6 +3074,61 @@ fn local_times_are_never_called_utc() {
     }
 }
 
+/// The success that resolves a finding is named with the same zone, and with a
+/// source that states UTC next to logs without a zone those are "?" (#83).
+#[test]
+fn notes_name_the_zone_of_their_entry() {
+    let app = |n: u8| format!("11111111-aaaa-4bbb-8ccc-00000000000{n}");
+    let ran = |n: u8, min: u8, code: u32, state: &str| {
+        let id = app(n);
+        [
+            (0, format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {id} and version: 1.")),
+            (10, format!("[Win32App] lpExitCode {code}")),
+            (15, format!("[Win32App] lpExitCode is defined as {}", if code == 0 { "Success" } else { "Failed" })),
+            (20, format!("[Win32App][DetectionActionHandler] Detection for policy with id: {id} resulted in action status: Success and detection state: {state}.")),
+        ]
+        .iter()
+        .map(|(s, m)| ime_at(&format!("10:{min:02}:{s:02}"), "AppWorkload", m))
+        .collect::<String>()
+    };
+    let ime = ran(1, 0, 1603, "NotDetected")
+        + &ran(2, 10, 1603, "NotDetected")
+        + &ran(2, 20, 0, "Detected")
+        + &ime_at("10:30:00", "AppWorkload", "Update KB5099999 was requested");
+    let run = |name: &str, utc_log: bool| {
+        let mut files = vec![("Logs/IME/AppWorkload.log", ime.clone().into_bytes())];
+        if utc_log {
+            let l = "2026-12-20T12:00:00.000Z ERROR the service failed\r\n";
+            files.push(("Logs/Other/service.log", l.as_bytes().to_vec()));
+        }
+        let input = tmp(name).join("T1.zip");
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, false)
+    };
+    let re = regex::Regex::new(r"2026-12-20 10:\d\d:\d\d UTC").unwrap();
+    for (name, utc_log, zone) in [("zone-local", false, "local"), ("zone-mixed", true, "?")] {
+        let r = run(name, utc_log);
+        assert_eq!(r.summary.local_time, !utc_log);
+        let json = crate::report::to_json(&r);
+        let day = |t: &str| format!("2026-12-20 {t} {zone}");
+        for want in [
+            format!("last seen {}", day("10:00:10")),
+            format!("at {}.", day("10:20:20")),
+        ] {
+            assert!(json.contains(&want), "{want}: {json}");
+        }
+        assert_eq!(r.kbs[0].3, day("10:30:00"));
+        assert!(!r.windows.is_empty());
+        assert!(r.windows.iter().all(|w| w.from.ends_with(zone)));
+        assert_eq!(re.find(&json).map(|m| m.as_str()), None);
+    }
+}
+
 /// Text of a Markdown file outside of code: what a viewer reads as Markdown and
 /// HTML. A blank line ends a code span, a lone CR is a line end.
 fn outside_code(md: &str) -> String {

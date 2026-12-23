@@ -182,9 +182,9 @@ impl Boots {
     }
 }
 
-/// For times next to the System event log, which states UTC.
+/// For times of the System event log, which states UTC.
 fn at(t: DateTime<Utc>) -> String {
-    instant_text(t, false)
+    instant_text(t, "UTC")
 }
 
 fn s(n: usize) -> &'static str {
@@ -242,6 +242,7 @@ fn resolution(
     events: &[Event],
     flow: Option<&Flow>,
     ok: &Successes,
+    local_only: bool,
     i: usize,
 ) -> Option<(usize, String)> {
     let d = r.def.resolved_by.as_ref()?;
@@ -254,7 +255,7 @@ fn resolution(
                     format!(
                         "the app log shows \"{}\" at {}",
                         flows::step_text(st),
-                        st.utc.map(at).unwrap_or_default()
+                        events[st.event].utc_text(local_only).unwrap_or_default()
                     ),
                 ));
             }
@@ -277,7 +278,7 @@ fn resolution(
             *x,
             format!(
                 "success for the same item at {}",
-                events[*x].utc.map(at).unwrap_or_default()
+                events[*x].utc_text(local_only).unwrap_or_default()
             ),
         ));
     }
@@ -289,7 +290,7 @@ fn resolution(
 }
 
 /// Judge every hit; may split one into an open and a resolved part.
-/// `local_only`: no source states a time zone (see [`instant_text`]).
+/// `local_only`: no source states a time zone (see [`Event::zone`]).
 pub fn assess(
     rules: &[Rule],
     events: &[Event],
@@ -309,7 +310,7 @@ pub fn assess(
             }
         }
         if r.def.restart {
-            restart_note(events, &boots, h);
+            restart_note(events, &boots, local_only, h);
         }
         if h.standing == Standing::Active
             && !h.events.is_empty()
@@ -444,7 +445,7 @@ fn split_resolved(
     let mut done = Vec::new();
     let mut proof: Option<(usize, String)> = None;
     for i in judge {
-        match resolution(r, events, flow, &ok, i) {
+        match resolution(r, events, flow, &ok, local_only, i) {
             Some(p) => {
                 done.push(i);
                 if proof
@@ -458,17 +459,18 @@ fn split_resolved(
         }
     }
     let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
+    let seen = |v: &[usize]| {
+        let e = v.iter().map(|&i| &events[i]).max_by_key(|e| e.utc)?;
+        e.utc_text(local_only)
+    };
     let Some((ev, words)) = proof else {
-        if let Some(t) = last(&h.events) {
+        if let Some(t) = seen(&h.events) {
             push_note(
                 h,
                 &if none_at_all {
-                    format!("Last seen {}. The package records no success of this kind at all, so whether it was solved later cannot be told.", instant_text(t, local_only))
+                    format!("Last seen {t}. The package records no success of this kind at all, so whether it was solved later cannot be told.")
                 } else {
-                    format!(
-                        "Open: no later success in this package (last seen {}).",
-                        instant_text(t, local_only)
-                    )
+                    format!("Open: no later success in this package (last seen {t}).")
                 },
             );
         }
@@ -501,9 +503,7 @@ fn split_resolved(
     let n = old.count;
     h.events = open;
     h.count = h.events.len();
-    let t = last(&h.events)
-        .map(|t| instant_text(t, local_only))
-        .unwrap_or_else(|| "?".into());
+    let t = seen(&h.events).unwrap_or_else(|| "?".into());
     let back = match (last(&h.events), last(&old.events)) {
         (Some(a), Some(b)) => a > b,
         _ => false,
@@ -520,8 +520,9 @@ fn split_resolved(
 }
 
 /// Did the restart that was asked for happen?
-fn restart_note(events: &[Event], boots: &Boots, h: &mut Hit) {
-    let Some(t) = h.events.iter().filter_map(|&i| events[i].utc).max() else {
+fn restart_note(events: &[Event], boots: &Boots, local_only: bool, h: &mut Hit) {
+    let asked = h.events.iter().map(|&i| &events[i]).max_by_key(|e| e.utc);
+    let Some((e, t)) = asked.and_then(|e| Some((e, e.utc?))) else {
         return;
     };
     let text = match boots.next(t) {
@@ -532,7 +533,7 @@ fn restart_note(events: &[Event], boots: &Boots, h: &mut Hit) {
         ),
         None if boots.covers(t) => format!(
             "No restart after {} in the System event log: it is still pending.",
-            at(t)
+            e.utc_text(local_only).unwrap_or_default()
         ),
         None => "Whether the restart took place cannot be told: the System event log of that time is not in the package.".into(),
     };

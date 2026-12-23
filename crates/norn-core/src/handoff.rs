@@ -54,7 +54,7 @@ pub struct Unmatched {
 
 /// For entries of event logs, which state UTC.
 fn fmt(t: Option<DateTime<Utc>>) -> String {
-    t.map(|t| instant_text(t, false)).unwrap_or_default()
+    t.map(|t| instant_text(t, "UTC")).unwrap_or_default()
 }
 
 fn re_id() -> &'static Regex {
@@ -327,14 +327,16 @@ pub fn blocker_windows(
         .take(10)
     {
         let r = &a.rules[h.rule];
-        let Some(anchor) = h
+        let Some(first) = h
             .events
             .iter()
-            .filter_map(|&i| a.events.get(i).and_then(|e| e.utc))
-            .min()
+            .filter_map(|&i| a.events.get(i).filter(|e| e.utc.is_some()))
+            .min_by_key(|e| e.utc)
         else {
             continue;
         };
+        let zone = first.zone(a.tz.local_only);
+        let Some(anchor) = first.utc else { continue };
         let from = anchor - chrono::Duration::minutes(minutes);
         let to = anchor + chrono::Duration::minutes(minutes);
         let mut inside: Vec<&Event> = a
@@ -380,8 +382,8 @@ pub fn blocker_windows(
                 Some(s) => format!("{} – {}", r.def.title, mask(s)),
                 None => r.def.title.clone(),
             },
-            from: instant_text(from, a.tz.local_only),
-            to: instant_text(to, a.tz.local_only),
+            from: instant_text(from, zone),
+            to: instant_text(to, zone),
             rows,
             omitted,
         });

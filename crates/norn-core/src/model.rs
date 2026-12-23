@@ -92,10 +92,8 @@ pub struct Event {
 }
 
 /// A point in time with its zone, for texts that stand for no single entry.
-/// `local_only`: no source of the package states a zone, so `t` is the local
-/// time of the device (the wording of [`Event::time_text`]).
-pub fn instant_text(t: DateTime<Utc>, local_only: bool) -> String {
-    let zone = if local_only { "local" } else { "UTC" };
+/// `zone`: "UTC", or [`Event::zone`] of the entry the time comes from.
+pub fn instant_text(t: DateTime<Utc>, zone: &str) -> String {
     format!("{} {zone}", t.format("%Y-%m-%d %H:%M:%S"))
 }
 
@@ -119,6 +117,20 @@ impl Event {
             raw_message: None,
         }
     }
+    /// What to call `utc`: "local" or "?" where its zone is not known (then it is
+    /// the local time as it stands in the source), with the words of
+    /// [`Event::time_text`].
+    pub fn zone(&self, local_only: bool) -> &'static str {
+        match self.tz {
+            TzBasis::Unknown if local_only => "local",
+            TzBasis::Unknown => "?",
+            _ => "UTC",
+        }
+    }
+    /// `utc` with its zone, see [`Event::zone`].
+    pub fn utc_text(&self, local_only: bool) -> Option<String> {
+        Some(instant_text(self.utc?, self.zone(local_only)))
+    }
     /// Local time with its zone, as every view shows it: "… UTC+01:00", "… local"
     /// where no source of the package states a zone (`local_only`), "… ?" where
     /// only this one does not.
@@ -126,8 +138,7 @@ impl Event {
         self.utc?;
         let off = self.offset_min.unwrap_or(0);
         let tz = match self.tz {
-            TzBasis::Unknown if local_only => "local".to_string(),
-            TzBasis::Unknown => "?".to_string(),
+            TzBasis::Unknown => self.zone(local_only).to_string(),
             _ => format!("UTC{:+03}:{:02}", off / 60, (off % 60).abs()),
         };
         Some(format!("{} {tz}", self.local?.format("%Y-%m-%d %H:%M:%S")))

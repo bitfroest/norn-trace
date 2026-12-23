@@ -311,7 +311,7 @@ pub fn os_from_text(text: &str, file: &str) -> Vec<OsFact> {
 }
 
 /// KB numbers mentioned in the events: (KB, count, first, last, example).
-/// `local_only`: no source states a time zone (see [`crate::model::instant_text`]).
+/// `local_only`: no source states a time zone (see [`Event::zone`]).
 pub fn kb_mentions(
     events: &[Event],
     local_only: bool,
@@ -334,8 +334,7 @@ pub fn kb_mentions(
     }
     let fmt = |i: Option<usize>| {
         i.and_then(|i| events.get(i))
-            .and_then(|e| e.utc)
-            .map(|t| crate::model::instant_text(t, local_only))
+            .and_then(|e| e.utc_text(local_only))
             .unwrap_or_default()
     };
     let mut v: Vec<_> = m
