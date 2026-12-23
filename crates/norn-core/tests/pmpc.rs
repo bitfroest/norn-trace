@@ -370,14 +370,18 @@ fn failed_installation_is_reported() {
         assert_eq!(f["severity"], sev);
         let s = f["subject"].as_str().unwrap();
         assert!(
-            s.starts_with("Fabrikam Graphics 11.7.54: exit 1 on 2025-07-02 08:32:03"),
+            s.starts_with("Fabrikam Graphics 11.7.54: exit 1 on 2025-07-02 08:32:03 local"),
             "{s}"
         );
         assert!(
             s.contains("previous version no longer detected afterwards"),
             "{s}"
         );
-        assert_eq!(s.contains("(until 2026-02-11 09:47:47)"), later, "{s}");
+        assert_eq!(
+            s.contains("(until 2026-02-11 09:47:47 local)"),
+            later,
+            "{s}"
+        );
         assert_eq!(
             o.check("Fabrikam Graphics", "11.7.54")["state"],
             "install failed"

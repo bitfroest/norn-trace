@@ -99,17 +99,7 @@ pub struct Report {
 }
 
 pub fn fmt_time(a: &Analysis, idx: usize) -> Option<String> {
-    let e = a.events.get(idx)?;
-    let utc = e.utc?;
-    let local = e.local?;
-    let off = e.offset_min.unwrap_or(0);
-    let tz = match e.tz {
-        crate::model::TzBasis::Unknown if a.tz.local_only => "local".to_string(),
-        crate::model::TzBasis::Unknown => "?".to_string(),
-        _ => format!("UTC{:+03}:{:02}", off / 60, (off % 60).abs()),
-    };
-    let _ = utc;
-    Some(format!("{} {}", local.format("%Y-%m-%d %H:%M:%S"), tz))
+    a.events.get(idx)?.time_text(a.tz.local_only)
 }
 
 /// File name of a bundle path (last component, '/' or '\\').
@@ -744,7 +734,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .iter()
             .map(|c| crate::coords::Coord {
                 value: match c.key.as_str() {
-                    "first" | "last" | "model" | "join" => c.value.clone(),
+                    "first" | "last" | "collected" | "model" | "join" => c.value.clone(),
                     "os" | "build" => mv(&c.value),
                     _ => m(&c.value),
                 },

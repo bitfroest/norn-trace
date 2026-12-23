@@ -140,7 +140,8 @@ fn is_app_source(src: &str) -> bool {
     )
 }
 
-pub fn build(events: &[Event]) -> FlowResult {
+/// `local_only`: no source states a time zone (see [`Event::time_text`]).
+pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     let r = re();
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     for e in events {
@@ -183,7 +184,7 @@ pub fn build(events: &[Event]) -> FlowResult {
                 Stage {
                     name: "Assignment".into(),
                     state: format!("{} (revision {})", intent_text(&c[3]), &c[2]),
-                    time: local_time(e),
+                    time: e.time_text(local_only),
                 },
             );
         }
@@ -439,6 +440,9 @@ pub fn build(events: &[Event]) -> FlowResult {
     for f in out.iter_mut() {
         f.name = names.get(&f.id).cloned();
         dedupe_steps(f);
+        for s in f.steps.iter_mut() {
+            s.time = events.get(s.event).and_then(|e| e.time_text(local_only));
+        }
         f.outcome = outcome(f);
         if is_app(f) {
             history(f, assigned.get(&f.id));
@@ -485,10 +489,6 @@ fn intent_text(v: &str) -> String {
         "4" => "Uninstall".into(),
         _ => format!("intent {v}"),
     }
-}
-
-fn local_time(e: &Event) -> Option<String> {
-    e.local.map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
 fn exit_ok(code: &str) -> bool {
@@ -662,7 +662,7 @@ fn step(
         f.kind = kind.to_string();
     }
     f.steps.push(FlowStep {
-        time: e.local.map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()),
+        time: None, // set by `build`
         utc: e.utc,
         kind: what.to_string(),
         status: status.to_string(),
@@ -930,7 +930,7 @@ mod tests {
         for (i, e) in ev.iter_mut().enumerate() {
             e.idx = i;
         }
-        let r = build(&ev);
+        let r = build(&ev, false);
         assert_eq!(r.flows.len(), 1);
         let f = &r.flows[0];
         assert_eq!(f.name.as_deref(), Some("Contoso Widget"));
@@ -955,7 +955,7 @@ mod tests {
         for (i, e) in ev.iter_mut().enumerate() {
             e.idx = i;
         }
-        let r = build(&ev);
+        let r = build(&ev, false);
         assert_eq!(r.flows[0].outcome, "Not detected after install");
     }
 
@@ -984,7 +984,7 @@ mod tests {
         for (i, e) in ev.iter_mut().enumerate() {
             e.idx = i;
         }
-        let r = build(&ev);
+        let r = build(&ev, false);
         assert_eq!(r.flows.len(), 1);
         assert_eq!(r.flows[0].kind, "remediation");
         assert_eq!(r.flows[0].outcome, "Not remediated");

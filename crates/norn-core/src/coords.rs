@@ -6,7 +6,10 @@
 //! (lowest) priority wins. Values that no source provides are left out.
 
 use crate::parse::{dsreg::DsregState, reg::RegValue};
+use chrono::{Duration, NaiveDateTime};
+use regex::Regex;
 use serde::Serialize;
+use std::sync::OnceLock;
 
 /// One coordinate as shown in the window and the reports.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +39,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("intune_device_id", "Intune device ID"),
     ("first", "First event (UTC)"),
     ("last", "Last event (UTC)"),
+    ("collected", "Collected (UTC)"),
     ("package", "Package"),
 ];
 
@@ -492,6 +496,33 @@ pub fn package_name(inputs: &[String]) -> Option<Fact> {
         .filter(|n| !n.is_empty())
         .collect();
     Fact::new("package", 0, &names.join(", "), "input")
+}
+
+/// When the package was built: from the log of its collector (local time and
+/// offset), else from the name Intune gives a download
+/// (`DiagLogs-HOST-20260102T030405Z.zip`). The newest one of several packages.
+pub fn collected(stated: &[(NaiveDateTime, i32)], inputs: &[String]) -> Vec<Fact> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let name = R.get_or_init(|| Regex::new(r"(?i)^DiagLogs-.*-(\d{8}T\d{6})Z\b").unwrap());
+    let log = stated
+        .iter()
+        .map(|(t, off)| *t - Duration::minutes(i64::from(*off)))
+        .max();
+    let named = inputs
+        .iter()
+        .filter_map(|p| name.captures(p.rsplit(['/', '\\']).next()?))
+        .filter_map(|c| NaiveDateTime::parse_from_str(&c[1], "%Y%m%dT%H%M%S").ok())
+        .max();
+    [
+        (0, log, "log of the collector"),
+        (1, named, "name of the package"),
+    ]
+    .into_iter()
+    .filter_map(|(prio, t, source)| {
+        let t = t?.format("%Y-%m-%d %H:%M:%S").to_string();
+        Fact::new("collected", prio, &t, source)
+    })
+    .collect()
 }
 
 #[cfg(test)]

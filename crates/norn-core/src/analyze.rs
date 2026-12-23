@@ -603,6 +603,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S").to_string();
     facts.push(first.and_then(|t| crate::coords::Fact::new("first", 0, &fmt(t), "events")));
     facts.push(last.and_then(|t| crate::coords::Fact::new("last", 0, &fmt(t), "events")));
+    facts.extend(crate::coords::collected(&stated, &input_names));
     for (k, v) in facts.sensitive() {
         if !literals.iter().any(|(a, b)| *a == k && *b == v) {
             literals.push((k, v));
@@ -610,7 +611,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     let mut coords = facts.resolve();
     if tz.local_only {
-        for c in coords.iter_mut() {
+        for c in coords.iter_mut().filter(|c| c.key != "collected") {
             c.label = c.label.replace("(UTC)", "(local time)");
         }
     }
@@ -632,7 +633,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     phase("mask", &mut t);
 
     // flows
-    let mut fr = flows::build(&events);
+    let mut fr = flows::build(&events, tz.local_only);
     phase("flows", &mut t);
 
     // rules
@@ -653,7 +654,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &mut hits,
     );
     let pmpc = crate::pmpc::build(&events, &unclear_dates);
-    pmpc_failures(&rules, &events, &pmpc, &mut hits);
+    pmpc_failures(&rules, &events, &pmpc, tz.local_only, &mut hits);
     phase("detectors", &mut t);
     remediation_hits(&rules, &events, &remediations, &mut hits);
     link_windows(&rules, &events, &mut hits);
@@ -1155,10 +1156,17 @@ fn rule_index(rules: &[Rule], detector: &str) -> Option<usize> {
 
 /// Failed Patch My PC installations: a warning, or context when a later
 /// installation succeeded or the app was found again.
-fn pmpc_failures(rules: &[Rule], events: &[Event], p: &crate::pmpc::Pmpc, hits: &mut Vec<Hit>) {
+fn pmpc_failures(
+    rules: &[Rule],
+    events: &[Event],
+    p: &crate::pmpc::Pmpc,
+    local_only: bool,
+    hits: &mut Vec<Hit>,
+) {
     let time = |i: usize| {
-        let t = events.get(i).and_then(|e| e.local);
-        t.map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+        events
+            .get(i)
+            .and_then(|e| e.time_text(local_only))
             .unwrap_or_else(|| "?".into())
     };
     for r in p.runs.iter().filter(|r| r.failed) {
@@ -1398,7 +1406,7 @@ pub(crate) fn judged(
         e.idx = i;
     }
     let rules = crate::rules::load(None).unwrap();
-    let fr = flows::build(&events);
+    let fr = flows::build(&events, false);
     let (mut hits, _) = apply_rules(&rules, &events, &fr);
     detectors(&rules, &events, &fr, &[], ds, &mut hits);
     link_windows(&rules, &events, &mut hits);
@@ -1624,7 +1632,7 @@ mod tests {
             e.idx = i;
         }
         let rules = rules::load(None).unwrap();
-        let fr = flows::build(&events);
+        let fr = flows::build(&events, false);
         let mut hits = Vec::new();
         detectors(&rules, &events, &fr, jumps, ds, &mut hits);
         let mut ids: Vec<String> = hits.iter().map(|h| rules[h.rule].def.id.clone()).collect();
@@ -1722,7 +1730,7 @@ mod tests {
             e.idx = i;
         }
         let rules = rules::load(None).unwrap();
-        let fr = flows::build(&events);
+        let fr = flows::build(&events, false);
         let (mut hits, _) = apply_rules(&rules, &events, &fr);
         detectors(&rules, &events, &fr, &[], None, &mut hits);
         link_windows(&rules, &events, &mut hits);
@@ -1782,7 +1790,14 @@ mod tests {
             }
             let rules = rules::load(None).unwrap();
             let mut hits = Vec::new();
-            detectors(&rules, &ev, &flows::build(&ev), &jump, None, &mut hits);
+            detectors(
+                &rules,
+                &ev,
+                &flows::build(&ev, false),
+                &jump,
+                None,
+                &mut hits,
+            );
             assert_eq!(hits.len(), 1);
             hits[0].severity(&rules)
         };

@@ -20,6 +20,9 @@
   join type and tenant from the `system.json` of norn-collect where `dsregcmd`,
   the registry and msinfo32 say nothing (#9).
 - Files of a kind that is not read are a gap with their number and extensions (#9).
+- The head of the report names when the package was collected ("Collected
+  (UTC)", JSON: `coords`), from the log of norn-collect or the name of an Intune
+  download (`DiagLogs-…Z.zip`) (#65).
 - **Account of app installations** (#45, first part). Every flow says whether
   its last attempt ran as system or as user, read from the session line of the
   installer; "unknown" if the log names none. Shown as "Context" in the flows
@@ -42,6 +45,10 @@
   to it "reveal" or "redact", without the eye and monkey icons (#76).
 
 ### Fixed
+- Every time in the reports names its zone. Missing were the column "App log" of
+  the app tables, the steps, stages and earlier attempts of the flows (JSON:
+  `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the
+  failed Patch My PC installations (#65).
 - A missing source is told by the name of the source, no longer by a word
   anywhere in the path of another file (#44). The System event log counted as
   there with any other event log in a folder like `System32`, the IME logs with

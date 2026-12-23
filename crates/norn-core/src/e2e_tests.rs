@@ -2653,3 +2653,110 @@ fn the_transcript_of_a_remediation_is_shown_and_masked() {
         }
     }
 }
+
+/// Line of an IME log at a local time without a zone.
+fn ime_at(time: &str, component: &str, msg: &str) -> String {
+    format!("<![LOG[{msg}]LOG]!><time=\"{time}.0000000\" date=\"12-20-2026\" component=\"{component}\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+}
+
+/// Every date with a time in `text` that does not name its zone.
+fn times_without_zone(text: &str) -> Vec<String> {
+    let re = regex::Regex::new(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(.{0,8})").unwrap();
+    re.captures_iter(text)
+        .filter(|c| ![" UTC", " local", " ?"].iter().any(|z| c[1].starts_with(z)))
+        .map(|c| c[0].to_string())
+        .collect()
+}
+
+/// Every time of the report names its zone, and the head tells when the
+/// package was collected, where the package tells it (#65).
+#[test]
+fn times_of_the_report_name_their_zone() {
+    const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let ime = [
+        ("10:00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1.")),
+        ("10:01:00", "[Win32App] lpExitCode 1603".to_string()),
+        ("10:01:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected.")),
+        ("10:05:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1.")),
+        ("10:06:00", "[Win32App] lpExitCode 0".to_string()),
+        ("10:06:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: Detected.")),
+    ]
+    .iter()
+    .map(|(t, m)| ime_at(t, "AppWorkload", m))
+    .collect::<String>();
+    let reg = format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\{APP}_1\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{{\\\"EnforcementState\\\":5000,\\\"ErrorCode\\\":-2147023293}}\"\r\n");
+    let run = |name: &str, zip: &str, with_log: bool| {
+        let input = tmp(name).join(zip);
+        let mut files = vec![
+            ("Logs/IME/AppWorkload.log", ime.clone().into_bytes()),
+            ("export.reg", reg.clone().into_bytes()),
+        ];
+        if with_log {
+            files.push(("collector-log.json", log.to_string().into_bytes()));
+        }
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, false)
+    };
+    let collected = |r: &crate::report::Report| {
+        r.coords
+            .iter()
+            .find(|c| c.key == "collected")
+            .map(|c| format!("{}: {}", c.label, c.value))
+    };
+
+    let r = run("zones", "T1.zip", true);
+    let md = crate::render::markdown(&r);
+    assert!(
+        md.contains("(2026-12-20 10:06:20 UTC+01:00)"),
+        "app log without zone:\n{md}"
+    );
+    let html = crate::render::html(&r);
+    assert!(html.contains("Earlier, resolved since"), "{html}");
+    for (name, text) in [
+        ("markdown", &md),
+        ("html", &html),
+        ("llm", &crate::render::llm(&r)),
+    ] {
+        // the coordinates have the zone in their label
+        let text: String = text
+            .replace("</div>", "</div>\n")
+            .lines()
+            .filter(|l| !l.contains("First event (UTC)") && !l.contains("Last event (UTC)"))
+            .filter(|l| !l.contains("Collected (UTC)"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(times_without_zone(&text), Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(
+        collected(&r).as_deref(),
+        Some("Collected (UTC): 2026-12-20 10:00:00")
+    );
+    assert!(
+        md.contains("Collected (UTC): `2026-12-20 10:00:00`"),
+        "{md}"
+    );
+
+    // Intune writes the time into the name of the package; it is UTC, also
+    // where every other time is a local one
+    let r = run(
+        "zones-name",
+        "DiagLogs-PC-CONTOSO-20261220T100102Z.zip",
+        false,
+    );
+    assert!(r.summary.local_time);
+    assert_eq!(
+        collected(&r).as_deref(),
+        Some("Collected (UTC): 2026-12-20 10:01:02")
+    );
+    assert!(crate::render::markdown(&r).contains("(2026-12-20 10:06:20 local)"));
+    // nothing tells it
+    assert_eq!(collected(&run("zones-none", "T1.zip", false)), None);
+}

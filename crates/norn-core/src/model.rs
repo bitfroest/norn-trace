@@ -111,6 +111,19 @@ impl Event {
             raw_message: None,
         }
     }
+    /// Local time with its zone, as every view shows it: "… UTC+01:00", "… local"
+    /// where no source of the package states a zone (`local_only`), "… ?" where
+    /// only this one does not.
+    pub fn time_text(&self, local_only: bool) -> Option<String> {
+        self.utc?;
+        let off = self.offset_min.unwrap_or(0);
+        let tz = match self.tz {
+            TzBasis::Unknown if local_only => "local".to_string(),
+            TzBasis::Unknown => "?".to_string(),
+            _ => format!("UTC{:+03}:{:02}", off / 60, (off % 60).abs()),
+        };
+        Some(format!("{} {tz}", self.local?.format("%Y-%m-%d %H:%M:%S")))
+    }
     /// Text to show: without secrets with Mask on, as in the package with Mask off.
     pub fn text(&self, masked: bool) -> &str {
         match &self.original {
