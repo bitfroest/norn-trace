@@ -549,7 +549,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     phase("flows", &mut t);
 
     // rules
-    let mut hits = apply_rules(&rules, &events, &fr.subject);
+    // before the rules: they can ask who ran a script
+    let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
+    flows::add_remediation_accounts(&mut fr.flows, &remediations);
+    fr.accounts.add_remediations(&remediations);
+    let (mut hits, unasked) = apply_rules(&rules, &events, &fr);
+    gaps.extend(account_gaps(&rules, &unasked));
     phase("rules", &mut t);
     crate::progress::report(&opts.progress, "rules", 2, 3);
     detectors(
@@ -563,8 +568,6 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let pmpc = crate::pmpc::build(&events, &unclear_dates);
     pmpc_failures(&rules, &events, &pmpc, &mut hits);
     phase("detectors", &mut t);
-    let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
-    flows::add_remediation_accounts(&mut fr.flows, &remediations);
     remediation_hits(&rules, &events, &remediations, &mut hits);
     link_windows(&rules, &events, &mut hits);
     assess::assess(
@@ -945,7 +948,37 @@ fn parse_all(
         .collect()
 }
 
-fn apply_rules(rules: &[Rule], events: &[Event], subject: &[Option<String>]) -> Vec<Hit> {
+/// Lines a rule would have hit if the package said who ran them.
+fn account_gaps(rules: &[Rule], unasked: &BTreeMap<usize, usize>) -> Vec<Gap> {
+    unasked
+        .iter()
+        .map(|(ri, n)| {
+            let r = &rules[*ri];
+            Gap {
+                what: format!(
+                    "{n} line{} of rule {}",
+                    if *n == 1 { "" } else { "s" },
+                    r.def.id
+                ),
+                why: format!(
+                    "the rule asks for the context \"{}\", which the package does not state for them",
+                    r.asks().map_or("", |a| a.as_str())
+                ),
+                impact: "not counted as hits of this rule".into(),
+            }
+        })
+        .collect()
+}
+
+/// The hits, and per rule the number of lines left out because the package
+/// does not say who ran them.
+fn apply_rules(
+    rules: &[Rule],
+    events: &[Event],
+    fr: &flows::FlowResult,
+) -> (Vec<Hit>, BTreeMap<usize, usize>) {
+    let subject = &fr.subject;
+    let mut unasked = BTreeMap::new();
     let line_rules: Vec<usize> = (0..rules.len())
         .filter(|i| !rules[*i].is_detector())
         .collect();
@@ -965,6 +998,16 @@ fn apply_rules(rules: &[Rule], events: &[Event], subject: &[Option<String>]) -> 
         for &ri in applicable.iter() {
             if !rules[ri].matches(e) {
                 continue;
+            }
+            if let Some(ask) = rules[ri].asks() {
+                match fr.accounts.get(e.idx).and_then(|x| ask.holds(x)) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        *unasked.entry(ri).or_insert(0) += 1;
+                        continue;
+                    }
+                }
             }
             let own = rules[ri]
                 .subject_re
@@ -988,7 +1031,7 @@ fn apply_rules(rules: &[Rule], events: &[Event], subject: &[Option<String>]) -> 
     let mut hits: Vec<Hit> = map.into_values().collect();
     // the order of the log, not of the map
     hits.sort_by_key(|h| (h.events.first().copied(), h.rule));
-    hits
+    (hits, unasked)
 }
 
 fn registry_subject(e: &Event) -> Option<String> {
@@ -1292,7 +1335,7 @@ pub(crate) fn judged(
     }
     let rules = crate::rules::load(None).unwrap();
     let fr = flows::build(&events);
-    let mut hits = apply_rules(&rules, &events, &fr.subject);
+    let (mut hits, _) = apply_rules(&rules, &events, &fr);
     detectors(&rules, &events, &fr, &[], ds, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let end = package_period(&events).1;
@@ -1616,7 +1659,7 @@ mod tests {
         }
         let rules = rules::load(None).unwrap();
         let fr = flows::build(&events);
-        let mut hits = apply_rules(&rules, &events, &fr.subject);
+        let (mut hits, _) = apply_rules(&rules, &events, &fr);
         detectors(&rules, &events, &fr, &[], None, &mut hits);
         link_windows(&rules, &events, &mut hits);
         hits.sort_by_key(|h| {
