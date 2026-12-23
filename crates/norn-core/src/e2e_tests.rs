@@ -2760,3 +2760,215 @@ fn times_of_the_report_name_their_zone() {
     // nothing tells it
     assert_eq!(collected(&run("zones-none", "T1.zip", false)), None);
 }
+
+/// Text of a Markdown file outside of code: what a viewer reads as Markdown and
+/// HTML. A blank line ends a code span, a lone CR is a line end.
+fn outside_code(md: &str) -> String {
+    let md = md.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::new();
+    let mut fenced = false;
+    let mut block = String::new();
+    let span = regex::Regex::new(r"`[^`]*`").unwrap();
+    for l in md.lines().chain([""]) {
+        if l.starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced {
+            block.push_str(l);
+            block.push('\n');
+        }
+        if fenced || l.trim().is_empty() {
+            out.push_str(&span.replace_all(&block, "`"));
+            block.clear();
+        }
+    }
+    out
+}
+
+/// A viewer takes `<domain-1>` outside of code for an HTML tag and drops it:
+/// every text of a report that can hold a token keeps it readable (#66).
+#[test]
+fn tokens_stay_visible_in_rendered_markdown() {
+    const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+    // line ends within a value must not end the code span around it
+    const T: &str =
+        "https://<domain-6>/pac/<domain-2>.pac | C:\\<user-2>\\x\r\n\r\n`a` <redacted:password> [b]";
+    let t = || T.to_string();
+    let some = || Some(t());
+    let ime = [
+        ("10:00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1.")),
+        ("10:01:00", "[Win32App] lpExitCode 1603".to_string()),
+        ("10:01:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected.")),
+        ("10:01:30", "[Win32App] lpExitCode 3010".to_string()),
+    ]
+    .iter()
+    .map(|(at, m)| ime_at(at, "AppWorkload", m))
+    .collect::<String>();
+    let input = tmp("tokens").join("T1.zip");
+    let files = [("Logs/IME/AppWorkload.log", ime.into_bytes())];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let mut r = crate::report::build(&a, true);
+
+    // a token in every text that comes from the package
+    r.summary.verdict = t();
+    for c in r.coords.iter_mut() {
+        c.value = t();
+    }
+    let mut f = r.findings[0].clone();
+    for v in [
+        &mut f.title,
+        &mut f.cause,
+        &mut f.fix,
+        &mut f.assessment,
+        &mut f.confidence_reason,
+    ] {
+        *v = t();
+    }
+    f.subject = some();
+    f.codes = vec![crate::model::CodeInfo {
+        hex: "0x1".into(),
+        dec: 1,
+        name: t(),
+        text: t(),
+        source_url: "https://example.invalid".into(),
+    }];
+    for s in f.sources.iter_mut() {
+        (s.label, s.path) = (t(), t());
+    }
+    r.findings = [
+        crate::model::Severity::Blocker,
+        crate::model::Severity::Warning,
+        crate::model::Severity::Context,
+    ]
+    .map(|severity| crate::model::Finding {
+        severity,
+        ..f.clone()
+    })
+    .to_vec();
+    r.flows[0].outcome = "Install failed".into();
+    r.flows[0].name = some();
+    assert!(!r.flows[0].history.is_empty());
+    for h in r.flows[0].history.iter_mut() {
+        h.state = t();
+    }
+    r.clusters = vec![crate::report::ClusterOut {
+        pattern: t(),
+        source: t(),
+        count: 2,
+        first: None,
+        last: None,
+        codes: vec![],
+        example: f.evidence[0].clone(),
+    }];
+    r.clusters[0].example.source.label = t();
+    r.gaps = vec![crate::model::Gap {
+        kind: crate::model::GapKind::Other,
+        sources: vec![],
+        what: t(),
+        why: t(),
+        impact: t(),
+    }];
+    r.device = vec![("dsregcmd: MdmUrl".into(), t())];
+    r.remediations = vec![crate::remediations::Remediation {
+        id: APP.into(),
+        name: some(),
+        state: "script error".into(),
+        reason: t(),
+        remediation_note: some(),
+        detect_output: some(),
+        errors: vec![t()],
+        scripts: vec![crate::remediations::ScriptFile {
+            head: vec![t()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    // (these two have private fields)
+    let mut check = crate::pmpc::Check::default();
+    (check.app, check.version, check.install_exit) = (t(), t(), Some(1));
+    let mut install = crate::pmpc::Install::default();
+    (install.product, install.version, install.file) = (some(), some(), t());
+    r.pmpc = crate::pmpc::Pmpc {
+        apps: vec![crate::pmpc::App {
+            app: t(),
+            version: t(),
+            note: t(),
+            ..Default::default()
+        }],
+        checks: vec![check],
+        runs: vec![crate::pmpc::Run {
+            product: some(),
+            file: some(),
+            errors: vec![t()],
+            ..Default::default()
+        }],
+        installs: vec![install],
+        other_logs: vec![(t(), 1)],
+        ..Default::default()
+    };
+    r.unmatched_errors.groups = vec![crate::handoff::ErrGroup {
+        provider: t(),
+        event_id: "1".into(),
+        detail: t(),
+        count: 1,
+        first: String::new(),
+        last: String::new(),
+        minutes_to_blocker: None,
+        historical: false,
+        failed: some(),
+        in_finding: false,
+        source: t(),
+        example: t(),
+    }];
+    r.apps = vec![crate::state::AppState {
+        kind: "MSI",
+        id: t(),
+        name: t(),
+        version: t(),
+        status: None,
+        status_text: String::new(),
+        last_error: Some(1),
+        last_error_text: t(),
+        created: String::new(),
+        package: t(),
+        key: t(),
+        file: t(),
+        context: t(),
+        log_state: t(),
+    }];
+    r.os = vec![crate::state::OsFact {
+        label: t(),
+        value: t(),
+        source: t(),
+    }];
+    r.kbs = vec![("KB1".into(), 1, String::new(), String::new(), t())];
+    assert!(!r.windows.is_empty());
+    for w in r.windows.iter_mut() {
+        w.title = t();
+    }
+
+    let bare = regex::Regex::new(r"<[a-z]+[-:][^>]*>").unwrap();
+    let single = regex::Regex::new(r"(?:^|[^\\])\\&lt;").unwrap();
+    for (name, md) in [
+        ("markdown", crate::render::markdown(&r)),
+        ("llm", crate::render::llm(&r)),
+    ] {
+        let text = outside_code(&md);
+        let lost: Vec<&str> = text.lines().filter(|l| bare.is_match(l)).collect();
+        assert!(lost.is_empty(), "{name}: {}\n{lost:#?}", lost.len());
+        // "\&lt;" would show the entity itself
+        assert!(!single.is_match(&text), "{name}:\n{text}");
+        assert!(
+            text.contains(
+                r"https://&lt;domain-6&gt;/pac/&lt;domain-2&gt;.pac \| C:\\&lt;user-2&gt;\x"
+            ),
+            "{name}:\n{text}"
+        );
+        // and the reader learns what a token is
+        assert!(md.contains("`<domain-1>`"), "{name}");
+    }
+}

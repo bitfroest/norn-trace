@@ -49,6 +49,11 @@
   the app tables, the steps, stages and earlier attempts of the flows (JSON:
   `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the
   failed Patch My PC installations (#65).
+- Markdown and LLM text: a token of the masking (`<domain-1>`) outside of code
+  is escaped everywhere; in findings, gaps, names and headings a viewer took it
+  for an HTML tag and dropped it, so a masked address read like a broken one.
+  The head explains the tokens. A lone carriage return in an output no longer
+  ends the code span around it (#66).
 - A missing source is told by the name of the source, no longer by a word
   anywhere in the path of another file (#44). The System event log counted as
   there with any other event log in a folder like `System32`, the IME logs with

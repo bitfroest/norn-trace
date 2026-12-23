@@ -19,19 +19,35 @@ pub fn esc(s: &str) -> String {
     o
 }
 
-fn md_inline(s: &str) -> String {
-    s.replace('|', "\\|").replace('\n', " ")
+/// Text within a code span. A line end in it (also a lone CR) could end the
+/// paragraph and with it the span.
+fn md_code(s: &str) -> String {
+    s.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+        .replace('`', "'")
 }
 
-/// Inline text from file names: no raw HTML or link syntax in a Markdown renderer.
+/// Text outside of a code span, no raw HTML or link syntax: a viewer would drop
+/// a token such as `<domain-1>` as an unknown tag. A backslash before
+/// punctuation is doubled, else it would escape the character behind it.
 fn md_text(s: &str) -> String {
-    md_inline(s)
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-        .replace('`', "'")
+    let s = s.replace("\r\n", " ");
+    let mut o = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\r' | '\n' => o.push(' '),
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '[' | ']' | '|' => o.extend(['\\', c]),
+            '`' => o.push('\''),
+            '\\' if it.peek().is_some_and(char::is_ascii_punctuation) => o.push_str("\\\\"),
+            _ => o.push(c),
+        }
+    }
+    o
 }
 
 /// Markdown: suitable as ticket text.
@@ -39,12 +55,12 @@ pub fn markdown(r: &Report) -> String {
     let mut o = String::new();
     let s = &r.summary;
     let _ = writeln!(o, "# norn-trace report\n");
-    let _ = writeln!(o, "**Result:** {}\n", s.verdict);
+    let _ = writeln!(o, "**Result:** {}\n", md_text(&s.verdict));
     if !r.coords.is_empty() {
         let line: Vec<String> = r
             .coords
             .iter()
-            .map(|c| format!("{}: `{}`", c.label, md_inline(&c.value)))
+            .map(|c| format!("{}: `{}`", c.label, md_code(&c.value)))
             .collect();
         let _ = writeln!(o, "{}\n", line.join(" · "));
     }
@@ -69,7 +85,7 @@ pub fn markdown(r: &Report) -> String {
         r.generated_utc,
         r.version,
         if r.masked {
-            ", personal data masked"
+            ", personal data masked: a token such as `<domain-1>` stands for a value that was replaced, `<redacted:…>` for a removed secret"
         } else {
             ", UNMASKED"
         }
@@ -106,13 +122,13 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(
                 o,
                 "- **{}**{} ({}×): {}",
-                f.title,
+                md_text(&f.title),
                 f.subject
                     .as_ref()
-                    .map(|x| format!(" – {x}"))
+                    .map(|x| format!(" – {}", md_text(x)))
                     .unwrap_or_default(),
                 f.count,
-                f.assessment
+                md_text(&f.assessment)
             );
         }
         let _ = writeln!(o);
@@ -129,13 +145,13 @@ pub fn markdown(r: &Report) -> String {
                 o,
                 "| {} | {} | {} | {} | {} | {} |",
                 f.kind,
-                md_inline(&f.name.clone().unwrap_or_else(|| f.id.clone())),
+                md_text(&f.name.clone().unwrap_or_else(|| f.id.clone())),
                 flow_context(f),
-                f.outcome,
+                md_text(&f.outcome),
                 f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
                 f.history
                     .iter()
-                    .map(|g| format!("{}: {}", g.name, g.state))
+                    .map(|g| format!("{}: {}", g.name, md_text(&g.state)))
                     .collect::<Vec<_>>()
                     .join(" → ")
             );
@@ -150,7 +166,7 @@ pub fn markdown(r: &Report) -> String {
                 o,
                 "- {}× `{}` ({})",
                 c.count,
-                md_inline(&c.pattern).replace('`', "'"),
+                md_code(&c.pattern),
                 md_text(&c.example.source.label)
             );
         }
@@ -164,9 +180,9 @@ pub fn markdown(r: &Report) -> String {
                 let _ = writeln!(
                     o,
                     "- **{}**: {} → {}",
-                    md_inline(&g.what),
-                    md_inline(&g.why),
-                    g.impact
+                    md_text(&g.what),
+                    md_text(&g.why),
+                    md_text(&g.impact)
                 );
             }
             let _ = writeln!(o);
@@ -175,7 +191,7 @@ pub fn markdown(r: &Report) -> String {
     if !r.device.is_empty() {
         let _ = writeln!(o, "## Device state\n");
         for (k, v) in &r.device {
-            let _ = writeln!(o, "- {}: {}", k, md_inline(v));
+            let _ = writeln!(o, "- {}: {}", k, md_text(v));
         }
     }
     o
@@ -361,11 +377,11 @@ fn md_pmpc(o: &mut String, r: &Report) {
             let _ = writeln!(
                 o,
                 "| {} | {} | {} | {} | {} |",
-                md_inline(&a.app),
-                md_inline(&a.version),
+                md_text(&a.app),
+                md_text(&a.version),
                 a.state,
                 a.last.as_deref().unwrap_or(""),
-                md_inline(&a.note)
+                md_text(&a.note)
             );
         }
         let _ = writeln!(o, "\n{PMPC_LEGEND}\n");
@@ -385,8 +401,7 @@ fn md_pmpc(o: &mut String, r: &Report) {
                 x.time.as_deref().unwrap_or("?"),
                 md_text(&pmpc_run_name(x)),
                 opt(x.install_exit.or(x.runner_exit)),
-                md_inline(x.file.as_deref().unwrap_or("no setup file in the log"))
-                    .replace('`', "'"),
+                md_code(x.file.as_deref().unwrap_or("no setup file in the log")),
                 if note.is_empty() {
                     String::new()
                 } else {
@@ -408,10 +423,10 @@ fn md_pmpc(o: &mut String, r: &Report) {
                 } else {
                     ""
                 },
-                md_inline(i.product.as_deref().unwrap_or("")),
-                md_inline(i.version.as_deref().unwrap_or("")),
+                md_text(i.product.as_deref().unwrap_or("")),
+                md_text(i.version.as_deref().unwrap_or("")),
                 opt(i.status),
-                md_inline(crate::report::file_name(&i.file))
+                md_text(crate::report::file_name(&i.file))
             );
         }
         let _ = writeln!(o);
@@ -435,8 +450,8 @@ fn md_pmpc(o: &mut String, r: &Report) {
             let _ = writeln!(
                 o,
                 "| {} | {} | {} | {} | {} | {} |",
-                md_inline(&c.app),
-                md_inline(&c.version),
+                md_text(&c.app),
+                md_text(&c.version),
                 pmpc_state(c),
                 opt(c.install_exit),
                 c.last_found.as_deref().unwrap_or("–"),
@@ -623,14 +638,14 @@ fn md_remediations(o: &mut String, r: &Report) {
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             x.state,
             problem_text(x),
-            md_inline(&format!("{} ({})", x.label(), x.id)),
+            md_text(&format!("{} ({})", x.label(), x.id)),
             x.versions.join(", "),
             x.context.as_deref().unwrap_or(""),
             x.runs,
             x.result_run.as_deref().unwrap_or(""),
-            d,
-            m,
-            p
+            md_text(&d),
+            md_text(&m),
+            md_text(&p)
         );
     }
     let _ = writeln!(o);
@@ -643,20 +658,20 @@ fn md_remediations(o: &mut String, r: &Report) {
             o,
             "### {} – {}
 ",
-            md_inline(&x.label()),
+            md_text(&x.label()),
             x.state
         );
-        let _ = writeln!(o, "- Policy: `{}` · {}", x.id, md_inline(&x.reason));
+        let _ = writeln!(o, "- Policy: `{}` · {}", x.id, md_text(&x.reason));
         let _ = writeln!(
             o,
             "- History: {}",
-            md_inline(&crate::remediations::history_text(x))
+            md_text(&crate::remediations::history_text(x))
         );
         for (k, v) in remediation_texts(x) {
-            let _ = writeln!(o, "- {k}: `{}`", md_inline(v).replace('`', "'"));
+            let _ = writeln!(o, "- {k}: `{}`", md_code(v));
         }
         for e in &x.errors {
-            let _ = writeln!(o, "- Error: `{}`", md_inline(e).replace('`', "'"));
+            let _ = writeln!(o, "- Error: `{}`", md_code(e));
         }
         for sf in &x.scripts {
             let _ = writeln!(
@@ -665,7 +680,7 @@ fn md_remediations(o: &mut String, r: &Report) {
                 sf.role,
                 sf.size,
                 sf.sha256,
-                md_inline(sf.head.first().map(|s| s.as_str()).unwrap_or("")).replace('`', "'")
+                md_code(sf.head.first().map(|s| s.as_str()).unwrap_or(""))
             );
         }
         let _ = writeln!(o);
@@ -718,8 +733,8 @@ fn md_state(o: &mut String, r: &Report) {
                     ""
                 },
                 if g.historical { " · historical" } else { "" },
-                md_inline(&g.source).replace('`', "'"),
-                md_inline(&g.example).replace('`', "'")
+                md_code(&g.source),
+                md_code(&g.example)
             );
         }
         if u.omitted_groups > 0 {
@@ -748,7 +763,7 @@ fn md_state(o: &mut String, r: &Report) {
                 o,
                 "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |",
                 a.kind,
-                md_inline(&a.id),
+                md_code(&a.id),
                 md_text(&a.name),
                 md_text(&a.context),
                 md_text(&a.version),
@@ -768,7 +783,7 @@ fn md_state(o: &mut String, r: &Report) {
                 o,
                 "- {}: `{}` ({})",
                 md_text(&f.label),
-                md_inline(&f.value).replace('`', "'"),
+                md_code(&f.value),
                 md_text(crate::report::file_name(&f.source))
             );
         }
@@ -776,7 +791,7 @@ fn md_state(o: &mut String, r: &Report) {
             let _ = writeln!(
                 o,
                 "- {kb}: mentioned {n}× ({first} to {last}), e.g. `{}`",
-                md_inline(ex).replace('`', "'")
+                md_code(ex)
             );
         }
         let _ = writeln!(o);
@@ -798,13 +813,13 @@ pub fn llm(r: &Report) -> String {
          name the evidence (file, event ID, time) for every claim, separate facts from assumptions, \
          and propose concrete next steps. Personal data is {}.\n",
         r.version,
-        if r.masked { "masked (placeholders like <user-1>), secrets are replaced by <redacted:KIND>" } else { "NOT masked" }
+        if r.masked { "masked (`<user-1>`, `<domain-1>` and the like stand for a replaced value), secrets are replaced by `<redacted:KIND>`" } else { "NOT masked" }
     );
     let s = &r.summary;
     let _ = writeln!(
         o,
         "- Result: {}\n- Period: {} to {}\n- Active now: {} blockers, {} warnings\n- All: {} blockers, {} warnings, {} context\n",
-        s.verdict,
+        md_text(&s.verdict),
         s.first.as_deref().unwrap_or("?"),
         s.last.as_deref().unwrap_or("?"),
         s.active_blockers,
@@ -818,7 +833,7 @@ pub fn llm(r: &Report) -> String {
     }
     if !r.coords.is_empty() {
         for c in &r.coords {
-            let _ = writeln!(o, "- {}: {}", c.label, md_inline(&c.value));
+            let _ = writeln!(o, "- {}: {}", c.label, md_text(&c.value));
         }
         let _ = writeln!(o);
     }
@@ -838,7 +853,13 @@ pub fn llm(r: &Report) -> String {
             if s.local_time { "local time" } else { "UTC" }
         );
         for w in &r.windows {
-            let _ = writeln!(o, "### {}\n\n{} to {}\n\n```text", w.title, w.from, w.to);
+            let _ = writeln!(
+                o,
+                "### {}\n\n{} to {}\n\n```text",
+                md_text(&w.title),
+                w.from,
+                w.to
+            );
             for row in &w.rows {
                 let _ = writeln!(o, "{row}");
             }
@@ -857,7 +878,7 @@ pub fn llm(r: &Report) -> String {
         for (kind, list) in gaps_by_kind(&r.gaps) {
             let _ = writeln!(o, "{}:", kind.label());
             for g in list {
-                let _ = writeln!(o, "- {}: {}", md_inline(&g.what), md_inline(&g.why));
+                let _ = writeln!(o, "- {}: {}", md_text(&g.what), md_text(&g.why));
             }
         }
     }
@@ -919,14 +940,14 @@ fn md_finding(o: &mut String, f: &Finding) {
     let _ = writeln!(
         o,
         "### {}{}\n",
-        f.title,
+        md_text(&f.title),
         f.subject
             .as_ref()
-            .map(|x| format!(" – {x}"))
+            .map(|x| format!(" – {}", md_text(x)))
             .unwrap_or_default()
     );
     if !f.assessment.is_empty() {
-        let _ = writeln!(o, "{}\n", f.assessment);
+        let _ = writeln!(o, "{}\n", md_text(&f.assessment));
     }
     let _ = writeln!(
         o,
@@ -943,7 +964,7 @@ fn md_finding(o: &mut String, f: &Finding) {
     );
     if !f.sources.is_empty() {
         let path = match f.sources.as_slice() {
-            [only] => format!(" (`{}`)", md_inline(&only.path).replace('`', "'")),
+            [only] => format!(" (`{}`)", md_code(&only.path)),
             _ => String::new(),
         };
         let _ = writeln!(
@@ -963,19 +984,19 @@ fn md_finding(o: &mut String, f: &Finding) {
             "- Code {} ({}) {}: {} – Source: {}",
             c.hex,
             c.dec,
-            c.name,
-            md_inline(&c.text),
+            md_text(&c.name),
+            md_text(&c.text),
             c.source_url
         );
     }
-    let _ = writeln!(o, "- **{}:** {}", f.cause_label, f.cause);
+    let _ = writeln!(o, "- **{}:** {}", f.cause_label, md_text(&f.cause));
     let _ = writeln!(
         o,
         "- **Evidence:** {}. {}",
         f.confidence.as_str(),
-        f.confidence_reason
+        md_text(&f.confidence_reason)
     );
-    let _ = writeln!(o, "- **Fix:** {}", f.fix);
+    let _ = writeln!(o, "- **Fix:** {}", md_text(&f.fix));
     if !f.evidence.is_empty() {
         let _ = writeln!(o, "\nEvidence:\n```");
         for e in &f.evidence {
