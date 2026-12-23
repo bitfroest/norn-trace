@@ -5,7 +5,7 @@ use crate::codes;
 use crate::flows;
 use crate::input::{self, FileKind};
 use crate::mask::Masker;
-use crate::model::{Event, Flow, Gap, GapKind, Level, Severity, SourceInfo};
+use crate::model::{Account, Event, Flow, Gap, GapKind, Level, Severity, SourceInfo};
 use crate::parse::{self, dsreg};
 use crate::rules::{self, Rule};
 use crate::timeline::{self, TimeJump, TzReport};
@@ -377,6 +377,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                     literals.push((kind.to_string(), v.to_string()));
                 }
             }
+            let ran = ds.execution().text();
+            device.extend(ran.map(|v| ("dsregcmd: ran as".to_string(), v)));
             for k in dsreg::SHOWN {
                 if let Some(v) = ds.get(k) {
                     device.push((format!("dsregcmd: {k}"), v.to_string()));
@@ -1391,13 +1393,8 @@ fn detectors(
     };
     if let Some(d) = ds {
         // The user part describes the account that ran the command.
-        let account = d.get("Executing Account Name").unwrap_or("");
-        let first = account.split(',').next().unwrap_or("").trim();
-        let (owner, _) = first.split_once('\\').unwrap_or(("", first));
-        let machine = first.ends_with('$') || first.to_ascii_uppercase().ends_with("\\SYSTEM");
-        let local = !owner.is_empty()
-            && d.get("Device Name")
-                .is_some_and(|n| n.eq_ignore_ascii_case(owner));
+        let machine = d.execution().account == Account::System;
+        let local = d.local_account();
         if machine || local {
             soften(
                 "dsreg_no_prt",

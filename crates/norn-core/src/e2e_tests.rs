@@ -2108,6 +2108,48 @@ fn rotated_logs_and_facts_of_the_collector() {
     );
 }
 
+/// The device state says who ran dsregcmd, and its name stays masked (#45).
+#[test]
+fn the_device_state_says_who_ran_dsregcmd() {
+    for (n, account, context, want) in [
+        (1, "CONTOSO\\PC-7$", "", Some("system")),
+        (2, "CONTOSO\\kkmeier", "", Some("user")),
+        (
+            3,
+            "CONTOSO\\kkmeier",
+            " User Context : UN-ELEVATED User\r\n",
+            Some("user, not elevated"),
+        ),
+        (
+            4,
+            "",
+            " User Context : SYSTEM\r\n",
+            Some("unknown account, elevated"),
+        ),
+        (5, "", "", None),
+    ] {
+        let text = format!(
+            "| Device State |\r\n AzureAdJoined : YES\r\n Executing Account Name : {account}\r\n{context}"
+        );
+        let dir = tmp(&format!("dsreg-ran-{n}"));
+        let input = dir.join("d.zip");
+        std::fs::write(&input, zip_with(&[("dsregcmd.txt", text.into_bytes())])).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        let r = crate::report::build(&a, true);
+        let ran = r.device.iter().find(|(k, _)| k == "dsregcmd: ran as");
+        assert_eq!(ran.map(|x| x.1.as_str()), want, "{n}");
+        let md = crate::render::markdown(&r);
+        if let Some(w) = want {
+            assert!(md.contains(&format!("- dsregcmd: ran as: {w}\n")), "{md}");
+        }
+        assert!(!md.contains("kkmeier"), "{md}");
+    }
+}
+
 /// Which account ran the installer is read from the session line of each
 /// attempt; an attempt that names none is "unknown", never a guess.
 #[test]
