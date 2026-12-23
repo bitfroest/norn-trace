@@ -80,6 +80,8 @@
   the app tables, the steps, stages and earlier attempts of the flows (JSON:
   `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the
   failed Patch My PC installations (#65).
+- The time note names both sources when some entries took their offset from
+  PSADT/ConfigMgr timestamps and others from the log of the collector (#61).
 - Markdown and LLM text: a token of the masking (`<domain-1>`) outside of code
   is escaped everywhere; in findings, gaps, names and headings a viewer took it
   for an HTML tag and dropped it, so a masked address read like a broken one.

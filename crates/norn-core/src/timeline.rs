@@ -22,7 +22,9 @@ pub struct TzReport {
     pub inferred_events: usize,
     pub unknown_events: usize,
     pub offsets_seen: Vec<i32>,
-    /// The logs state no offset, a collector of the package does.
+    /// An entry took the offset of a log that states one.
+    pub from_logs: bool,
+    /// An entry took the offset a collector of the package noted.
     pub from_collector: bool,
     /// The entries with an inferred offset cover more than a day.
     pub inferred_days: bool,
@@ -96,16 +98,15 @@ pub fn resolve_utc(
     // samples of explicit offsets (local time, offset)
     // Only local-time logs that state their offset are evidence for the device
     // zone (PSADT/ConfigMgr bias, "+0100" suffixes); UTC logs ("Z") are not.
-    let mut samples: Vec<(NaiveDateTime, i32)> = events
+    let mut samples: Vec<Sample> = events
         .iter()
         .filter(|e| e.utc.is_none())
         .filter(|e| {
             e.offset_min.is_some_and(|o| o != 0) || e.source == "psadt" && e.offset_min.is_some()
         })
-        .filter_map(|e| Some((e.local?, e.offset_min?)))
+        .filter_map(|e| Some((e.local?, e.offset_min?, false)))
         .collect();
-    rep.from_collector = samples.is_empty() && !stated.is_empty();
-    samples.extend(stated);
+    samples.extend(stated.iter().map(|&(local, off)| (local, off, true)));
     samples.sort();
     rep.samples = samples.len();
     let mut seen: Vec<i32> = samples.iter().map(|s| s.1).collect();
@@ -127,7 +128,9 @@ pub fn resolve_utc(
             e.utc = Some(to_utc(local, off));
             e.offset_min = Some(off);
             e.tz = TzBasis::User;
-        } else if let Some(off) = nearest(&samples, local) {
+        } else if let Some((_, off, collector)) = nearest(&samples, local) {
+            rep.from_collector |= collector;
+            rep.from_logs |= !collector;
             e.utc = Some(to_utc(local, off));
             e.offset_min = Some(off);
             e.tz = TzBasis::Inferred;
@@ -150,17 +153,20 @@ fn to_utc(local: NaiveDateTime, off_min: i32) -> DateTime<Utc> {
     DateTime::<Utc>::from_naive_utc_and_offset(local - Duration::minutes(off_min as i64), Utc)
 }
 
-fn nearest(samples: &[(NaiveDateTime, i32)], t: NaiveDateTime) -> Option<i32> {
+/// A local time, its offset, and whether a collector noted it (else a log).
+type Sample = (NaiveDateTime, i32, bool);
+
+fn nearest(samples: &[Sample], t: NaiveDateTime) -> Option<Sample> {
     if samples.is_empty() {
         return None;
     }
     let i = samples.partition_point(|s| s.0 < t);
-    let mut best: Option<(i64, i32)> = None;
+    let mut best: Option<(i64, Sample)> = None;
     for j in [i.wrapping_sub(1), i] {
         if let Some(s) = samples.get(j) {
             let d = (s.0 - t).num_seconds().abs();
             if best.is_none_or(|b| d < b.0) {
-                best = Some((d, s.1));
+                best = Some((d, *s));
             }
         }
     }
@@ -279,7 +285,8 @@ mod tests {
             assert_eq!(v[0].utc.unwrap().to_rfc3339(), want);
             assert_eq!(v[0].tz, TzBasis::Inferred);
             assert_eq!((rep.inferred_events, rep.unknown_events), (1, 0));
-            assert!(rep.from_collector && !rep.local_only && !rep.inferred_days);
+            assert!(rep.from_collector && !rep.from_logs);
+            assert!(!rep.local_only && !rep.inferred_days);
             assert_eq!(rep.offsets_seen, [off]);
             // --tz wins
             let mut v = vec![ev("ime.log", "2026-12-19 10:30:00", None)];
@@ -296,7 +303,15 @@ mod tests {
         let rep = resolve_utc(&mut v, None, &[(at("2026-12-20 11:00:00"), 60)]);
         assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-10-20T10:30:00+00:00");
         assert_eq!(v[2].utc.unwrap().to_rfc3339(), "2026-12-19T09:30:00+00:00");
-        assert!(!rep.from_collector && rep.inferred_days);
+        // each source gave an entry its offset
+        assert!(rep.from_logs && rep.from_collector && rep.inferred_days);
+        // a collector whose offset no entry took is not named
+        let mut v = vec![
+            ev("psadt.log", "2026-12-20 10:00:00", Some(60)),
+            ev("ime.log", "2026-12-20 10:01:00", None),
+        ];
+        let rep = resolve_utc(&mut v, None, &[(at("2026-12-20 11:00:00"), 60)]);
+        assert!(rep.from_logs && !rep.from_collector);
     }
 
     #[test]
