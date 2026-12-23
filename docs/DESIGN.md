@@ -149,8 +149,13 @@ What the client keeps, and what `remediations.rs` reads:
   clear text (`detect.ps1`/`remediate.ps1`, other names accepted). They are
   rarely part of a diagnostics package; when they are, the report shows the
   first lines and the SHA-256.
-- The display name is not on the device. It comes from a names file
-  (`--names`, Graph export of `deviceHealthScripts`).
+- The display name is not on the device: the policy response in
+  `HealthScripts.log` has a field `DisplayName`, but it is `null`. It comes from
+  a names file (`--names`, Graph export of `deviceHealthScripts`).
+- Without a name `script_log` tells what a remediation is about: the file name
+  of the transcript its script writes (`Start-Transcript` prints the path into
+  the output). It depends on how the scripts are written, so it is shown next
+  to the id and never as the name.
 
 Sources: Microsoft Learn, "Use Remediations to detect and fix support issues"
 (<https://learn.microsoft.com/en-us/intune/device-management/tools/deploy-remediations>);

@@ -582,7 +582,7 @@ function remRuns(x) {
   return `<div><b>Runs</b> <span class="muted">last ${runs.length} of ${x.run_list.length}</span></div><table class="grid"><thead><tr><th>Start</th><th>Duration</th><th>Context</th><th>Detection</th><th>Remediation</th><th>Detection afterwards</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 function remHtml(x, i) {
-  const label = x.name || `Remediation ${x.id.slice(0, 8)}`;
+  const label = x.name || `Remediation ${x.id.slice(0, 8)}${x.script_log ? " · " + x.script_log : ""}`;
   const [d, r, p] = remCells(x);
   const texts = [["Detection output", x.detect_output], ["Detection error", x.detect_error], ["Remediation output", x.remediate_output], ["Remediation error", x.remediate_error], ["Detection after remediation output", x.post_output], ["Detection after remediation error", x.post_error]]
     .filter(([, v]) => v).map(([k, v]) => `<div><b>${k}</b><pre class="mono">${esc(v)}</pre></div>`).join("");
@@ -591,7 +591,7 @@ function remHtml(x, i) {
   const errs = (x.errors || []).map((e) => `<div class="mono bad">${withCodes(e)}</div>`).join("");
   const body = `<div class="steps">
     <div>${esc(x.reason)}</div>
-    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${x.context ? " · " + esc(x.context) + " context" : ""} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
+    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.script_log ? " · transcript of its script: " + esc(x.script_log) : ""}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${x.context ? " · " + esc(x.context) + " context" : ""} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
     <table class="grid"><tbody><tr><td>Last run with a result</td><td>${esc(x.result_run || "–")}${x.duration_s == null ? "" : ` · ${Math.round(x.duration_s)} s`}</td></tr><tr><td>Detection</td><td>${esc(d)}</td></tr><tr><td>Remediation</td><td>${esc(r)}</td></tr><tr><td>Detection afterwards</td><td>${esc(p)}</td></tr><tr><td>Problem still present</td><td>${remProblem(x)}</td></tr></tbody></table>
     <div class="muted">History: ${esc(remHistory(x))}</div>
     ${remRuns(x)}

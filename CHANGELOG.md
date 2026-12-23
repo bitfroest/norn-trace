@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- **Remediations without a name say what they are about** (#74). The client does
+  not know the display name, but many scripts write a transcript named after
+  them. The name of that file stands next to the short id in the reports and in
+  the window ("Remediation 1a2b3c4d · Contoso_CleanCacheV1"). It is a hint, not
+  the name: a name from the logs, the registry or a names file replaces it.
+  JSON: `script_log` per remediation.
 - The coordinates take host name, OS, build, model, serial number (new), user,
   join type and tenant from the `system.json` of norn-collect where `dsregcmd`,
   the registry and msinfo32 say nothing (#9).

@@ -232,6 +232,8 @@ Sources: `HealthScripts.log`, `AgentExecutor.log`, the registry key
 `IMECache\HealthScripts\<policy>_<ver>\*.ps1` (first lines and SHA-256).
 
 The device does not store the display name of a remediation, only its GUID.
+When its script writes a transcript, the name of that file is shown next to the
+GUID as a hint (`Remediation 1a2b3c4d · Contoso_CleanCacheV1`).
 To see names, export them once and pass the file with `--names FILE` (window:
 "⋯ → Load names (CSV/JSON)…"):
 

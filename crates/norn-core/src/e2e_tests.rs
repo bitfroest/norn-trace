@@ -2382,3 +2382,45 @@ fn a_rule_can_ask_for_the_account() {
     );
     assert!(gap("ASK-NOT-ELEVATED").starts_with("8 lines"));
 }
+
+/// The transcript of a script stands next to the id of a remediation without a
+/// name in every view, and a user in its file name is masked (#74).
+#[test]
+fn the_transcript_of_a_remediation_is_shown_and_masked() {
+    let policy = "66666666-aaaa-4bbb-8ccc-000000000001";
+    let log: String = [
+        format!("[HS] ProcessScript PolicyId: {policy} PolicyType: 6"),
+        format!("[HS] Processing policy with id = {policy}"),
+        r"[HS] std output = Transcript stopped, output file is C:\Users\kkmeier\Logs\Contoso_Fonts_kkmeier.log".into(),
+        "[HS] exit code of the script is 1".into(),
+        format!("[HS] the pre-remdiation detection script compliance result for {policy} is False"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, m)| cm_record(m, i, 1))
+    .collect();
+    let dir = tmp("hs-transcript");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/HealthScripts.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [false, true] {
+        let r = crate::report::build(&a, masked);
+        let hint = r.remediations[0].script_log.clone().expect("a hint");
+        assert!(hint.starts_with("Contoso_Fonts_"), "{hint}");
+        assert_eq!(hint.contains("kkmeier"), !masked, "{hint}");
+        let md = crate::render::markdown(&r);
+        assert!(md.contains("Remediation 66666666 · Contoso"), "{md}");
+        assert!(crate::render::html(&r).contains("Remediation 66666666 · Contoso"));
+        if masked {
+            assert!(!md.contains("kkmeier"), "{md}");
+        }
+    }
+}

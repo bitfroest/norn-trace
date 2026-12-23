@@ -30,7 +30,8 @@
 //!
 //! The display name of a remediation is not part of these sources (the client
 //! only knows the policy GUID); it is taken from a JSON fragment in a log line
-//! when one carries it, otherwise from a names file (`--names`).
+//! when one carries it, otherwise from a names file (`--names`). Without a name
+//! the file of the transcript a script writes tells what it is about.
 
 use crate::model::{Account, Event, ExecContext, Level};
 use crate::parse::reg::RegValue;
@@ -69,6 +70,9 @@ pub struct Remediation {
     pub name: Option<String>,
     /// log | names file | registry
     pub name_source: Option<String>,
+    /// Name of the transcript its scripts write, without folder and extension:
+    /// a hint at what it does, not its name.
+    pub script_log: Option<String>,
     pub versions: Vec<String>,
     /// system | user
     pub context: Option<String>,
@@ -213,11 +217,13 @@ impl Remediation {
             ..Default::default()
         }
     }
-    /// Short label for timeline rows: name or "Remediation 1a2b3c4d".
+    /// Short label for timeline rows: name or "Remediation 1a2b3c4d", with
+    /// the transcript of its scripts when that is known.
     pub fn label(&self) -> String {
-        match &self.name {
-            Some(n) => n.clone(),
-            None => format!("Remediation {}", short(&self.id)),
+        match (&self.name, &self.script_log) {
+            (Some(n), _) => n.clone(),
+            (None, Some(l)) => format!("Remediation {} · {l}", short(&self.id)),
+            (None, None) => format!("Remediation {}", short(&self.id)),
         }
     }
 }
@@ -1243,6 +1249,27 @@ fn syntax_message(t: &str) -> String {
 
 /// State of the policy from its last run with a result; the other runs are
 /// history.
+/// Name of the transcript a script writes (`Start-Transcript` prints its path),
+/// without folder, extension and a time at the end. None for the name
+/// PowerShell gives by itself: it holds only the host and random letters.
+fn transcript_name(output: &str) -> Option<String> {
+    static R: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (path, time) = R.get_or_init(|| {
+        // constant patterns, covered by the tests
+        (
+            Regex::new(r#"(?im)^[^\r\n]*(?:transcript|aufzeichnung)[^\r\n]*?[\\/]([^\\/\r\n"<>|:*?]+)\.(?:log|txt)\b"#).unwrap(),
+            Regex::new(r"[-_. ]*\d{4}[-_.]?\d{2}[-_.]?\d{2}(?:[-_T. ]?\d+)*$").unwrap(),
+        )
+    });
+    path.captures_iter(output).find_map(|c| {
+        let name = time.replace(c[1].trim(), "").into_owned();
+        let own = name
+            .to_ascii_lowercase()
+            .starts_with("powershell_transcript");
+        (!own && !name.is_empty()).then_some(name)
+    })
+}
+
 fn conclude(rem: &mut Remediation) {
     for x in rem.run_list.iter_mut() {
         x.finish();
@@ -1254,6 +1281,14 @@ fn conclude(rem: &mut Remediation) {
             }
         }
     }
+    // the detection script first: it runs every time
+    rem.script_log = (0..3).find_map(|phase| {
+        rem.run_list
+            .iter()
+            .rev()
+            .filter_map(|x| x.w.out[phase].as_deref())
+            .find_map(transcript_name)
+    });
     for x in &rem.run_list {
         match rem.history.iter_mut().find(|h| h.state == x.state) {
             Some(h) => {
@@ -1984,6 +2019,58 @@ mod tests {
 
     fn result(id: &str, status: i64, first: i64, rem: &str, last: &str, account: u8) -> String {
         format!("[HS] new result = {{\"PolicyId\":\"{id}\",\"UserId\":\"{U1}\",\"Result\":4,\"ErrorCode\":0,\"PreRemediationDetectScriptOutput\":\"json\",\"PreRemediationDetectScriptError\":\"\",\"RemediationScriptErrorDetails\":null,\"RemediationStatus\":{status},\"Info\":{{\"RemediationExitCode\":{rem},\"FirstDetectExitCode\":{first},\"LastDetectExitCode\":{last}}},\"RunAsAccount\":{account}}}")
+    }
+
+    /// The client has no name for a remediation, but many scripts write a
+    /// transcript whose file is named after them (#74).
+    #[test]
+    fn the_transcript_of_a_script_tells_what_a_remediation_is() {
+        let hint = |id: &str, n: u32, lines: &[&str]| {
+            let mut g = Log::new("healthscripts");
+            for (i, line) in lines.iter().enumerate() {
+                g.run(id).pre(id, n + i as u32, 0, "");
+                g.s = g.s.replace(
+                    &format!("std output = output {}]", n + i as u32),
+                    &format!("std output = {line}]"),
+                );
+            }
+            one(&g.build(), id).clone()
+        };
+        let r = hint(
+            P1,
+            1,
+            &[
+                r"Transcript stopped, output file is C:\Users\bob\AppData\Local\Logs\Contoso_CleanCacheV1.log",
+            ],
+        );
+        assert_eq!(r.script_log.as_deref(), Some("Contoso_CleanCacheV1"));
+        assert_eq!(r.label(), "Remediation 11111111 · Contoso_CleanCacheV1");
+        // it is a hint, never the name
+        assert_eq!((r.name.as_deref(), r.name_source.as_deref()), (None, None));
+        // an older run tells it when the last one was silent
+        let r = hint(
+            P1,
+            1,
+            &[
+                r"Transcript started, output file is C:\\Windows\\Logs\\Fix.Fonts.txt",
+                "all fine",
+            ],
+        );
+        assert_eq!(r.script_log.as_deref(), Some("Fix.Fonts"));
+        // German Windows; the time in the file name differs with every run
+        let r = hint(P1, 1, &["Die Aufzeichnung wurde beendet. Die Ausgabedatei ist \"C:\\Logs\\Contoso Fonts_20261218-101500.log\"."]);
+        assert_eq!(r.script_log.as_deref(), Some("Contoso Fonts"));
+        for silent in [
+            // the name PowerShell gives by itself: host and random letters
+            r"Transcript stopped, output file is C:\Temp\PowerShell_transcript.HOST1.a1B2c3D4.20261218101500.txt",
+            r"Transcript stopped, output file is C:\Temp\20261218101500.txt",
+            r"copied C:\Temp\other.log",
+            "Transcript stopped",
+        ] {
+            let r = hint(P1, 1, &[silent]);
+            assert_eq!(r.script_log, None, "{silent}");
+            assert_eq!(r.label(), "Remediation 11111111");
+        }
     }
 
     fn one<'a>(l: &'a [Remediation], id: &str) -> &'a Remediation {

@@ -833,6 +833,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
                 crate::remediations::Remediation {
                     name: mo(&x.name),
+                    script_log: x.script_log.as_ref().map(|v| ms(v)),
                     execution: ExecContext {
                         user_id: mo(&x.execution.user_id),
                         ..x.execution.clone()
