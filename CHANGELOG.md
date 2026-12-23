@@ -80,6 +80,8 @@
   call the times of a package without any time zone "local", like the rest of
   the report; they said "UTC". Where only some logs have no zone, the times of
   those are marked "?" there, too (#83).
+- `dsregcmd` run as SYSTEM on a French or Spanish Windows is told as "system",
+  like in the log of a PSADT package, and no longer as unknown (#45).
 - Every time in the reports names its zone. Missing were the column "App log" of
   the app tables, the steps, stages and earlier attempts of the flows (JSON:
   `flows[].steps[].time`, `flows[].history[].time`, `apps[].log_state`) and the
