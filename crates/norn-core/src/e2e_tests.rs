@@ -1136,6 +1136,59 @@ fn facts_of_the_collector_are_masked_everywhere() {
     }
 }
 
+/// Every finding has its hits per day, in the data and as a bar in the HTML
+/// report (#50).
+#[test]
+fn a_finding_shows_its_hits_per_day() {
+    let on = |day: &str, n: usize| -> String {
+        let of = |i| cm_record("[Win32App] lpExitCode 1603", i, 3).replace("12-20-2026", day);
+        (0..n).map(of).collect()
+    };
+    let run = |name: &str, files: &[(&str, String)]| {
+        let input = tmp(name).join("d.zip");
+        let files: Vec<_> = files
+            .iter()
+            .map(|(n, s)| (*n, s.clone().into_bytes()))
+            .collect();
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, true)
+    };
+    let rotated = "Logs/IME/AppWorkload-20261217-100000.log";
+    let r = run(
+        "per-day",
+        &[
+            (rotated, on("12-15-2026", 1) + &on("12-17-2026", 3)),
+            ("Logs/IME/AppWorkload.log", on("12-19-2026", 2)),
+        ],
+    );
+    let days = |f: &crate::model::Finding| -> Vec<(String, usize, bool)> {
+        let of = |d: &crate::model::DayCount| (d.date[8..].to_string(), d.count, d.covered);
+        f.per_day.iter().map(of).collect()
+    };
+    let f = r.findings.iter().find(|f| f.count == 6).unwrap();
+    let want = [
+        ("15", 1, true),
+        ("16", 0, true),
+        ("17", 3, true),
+        ("18", 0, false),
+        ("19", 2, true),
+    ];
+    assert_eq!(days(f), want.map(|(d, n, c)| (d.to_string(), n, c)));
+    let html = crate::render::html(&r);
+    assert!(html.contains("<svg class=\"days\"") && html.contains("2026-12-17: 3 hits"));
+    assert!(html.contains("most on 2026-12-17 (3); hatched"));
+    assert!(crate::report::to_json(&r).contains("\"per_day\""));
+    // one day is no history
+    let r = run("per-day-one", &[(rotated, on("12-17-2026", 3))]);
+    assert!(r.findings.iter().all(|f| f.per_day.is_empty()));
+    assert!(!crate::render::html(&r).contains("<svg class=\"days\""));
+}
+
 /// The time note names every source an offset was taken from (#61).
 #[test]
 fn time_note_names_both_sources() {

@@ -1258,6 +1258,7 @@ h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding
 .kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
 .say{margin:4px 0 8px;font-weight:600}td.mono,.src{overflow-wrap:anywhere}.say.ok{color:var(--ok)}.srcl summary{overflow-wrap:anywhere;color:var(--mut);font-size:12.5px}.srcl .srcs{margin-top:6px}
+.perday{margin:6px 0;overflow-x:auto}.perday svg{display:block}.days .hit{fill:var(--blk)}.days .none{fill:var(--mut)}.days .nolog{stroke:var(--mut);stroke-width:1;opacity:.6}
 .fgrp{margin:12px 0}.fgrp>summary{cursor:pointer;font-weight:600}
 .stages{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:4px}.stages i{color:var(--mut);font-style:normal}
 .card.blocker{border-left:5px solid var(--blk)}.card.warning{border-left:5px solid var(--wrn)}.card.context{border-left:5px solid var(--ctx)}.card.noise{border-left:5px solid var(--noi);opacity:.85}
@@ -1843,6 +1844,14 @@ fn html_finding(o: &mut String, f: &Finding) {
             .map(|t| format!(" · last success {}", esc(t)))
             .unwrap_or_default()
     );
+    if !f.per_day.is_empty() {
+        let _ = write!(
+            o,
+            "<div class=\"perday\">{}<span class=\"muted\">Hits per day, {}</span></div>",
+            crate::days::svg(&f.per_day),
+            esc(&crate::days::legend(&f.per_day, f.earlier_hits))
+        );
+    }
     if let [only] = f.sources.as_slice() {
         let _ = write!(o, "<div class=\"srcs\">{}</div>", html_badge(only, false));
     } else if !f.sources.is_empty() {

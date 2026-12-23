@@ -479,6 +479,21 @@ const GROUPS = [
 function linkRules(html) {
   return html.replace(/\(see ([A-Z0-9-]+)\)/g, '(see <a class="ref" data-rule="$1">$1</a>)');
 }
+// hits per day, hatched where no log covers the day (as in days.rs)
+function perDayHtml(f) {
+  const days = f.per_day || [];
+  if (!days.length) return "";
+  const H = 24, W = 6, max = Math.max(1, ...days.map((d) => d.count));
+  const cols = days.map((d, i) => {
+    const x = i * W;
+    const h = d.count ? Math.max(3, Math.ceil(d.count * H / max)) : 1;
+    const bar = d.covered ? `<rect class="${d.count ? "hit" : "none"}" x="${x}" y="${H - h}" width="${W - 1}" height="${h}"/>` : `<path class="nolog" d="M${x} ${H}l${W} -12M${x} 12l${W} -12"/>`;
+    return `<g><title>${esc(d.date)}: ${d.covered ? `${d.count} hit${d.count === 1 ? "" : "s"}` : "no log of this day"}</title>${bar}</g>`;
+  }).join("");
+  const top = days.reduce((a, d) => d.count > a.count ? d : a, days[0]);
+  const text = `${days[0].date} to ${days[days.length - 1].date}${top.count ? `, most on ${top.date} (${top.count})` : ""}${f.earlier_hits ? `, ${f.earlier_hits} before that` : ""}${days.some((d) => !d.covered) ? "; hatched: its logs do not cover the day" : ""}`;
+  return `<dt>Per day</dt><dd class="perday"><svg class="days" width="${days.length * W}" height="${H}" viewBox="0 0 ${days.length * W} ${H}" role="img" aria-label="Hits per day">${cols}</svg><span class="muted">${esc(text)}</span></dd>`;
+}
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}`;
   const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${headSources(f)}${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
@@ -490,7 +505,7 @@ function findingCard(f, i) {
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
+  const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
   return fold("f:" + id, f.severity === "blocker", head, body, `card ${f.severity}" data-fi="${i}`);

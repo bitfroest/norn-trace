@@ -247,3 +247,8 @@ span.ph > i { font-size: 0; font-style: normal; }
 .hsplit:hover, .hsplit:focus-visible, .hsplit.drag { background: var(--accent); opacity: .6; outline: none; }
 body:has(.hsplit.drag) { cursor: row-resize; user-select: none; }
 .log-detail { flex: none; border-top: 1px solid var(--line); }
+.perday { overflow-x: auto; }
+.perday svg { display: block; }
+.days .hit { fill: var(--blocker); }
+.days .none { fill: var(--muted); }
+.days .nolog { stroke: var(--muted); stroke-width: 1; opacity: .6; }
