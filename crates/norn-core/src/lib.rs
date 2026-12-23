@@ -3,6 +3,7 @@
 //! exports, dsregcmd), with rules, an error-code database and masking.
 
 pub mod analyze;
+pub mod areas;
 pub mod assess;
 pub mod cabx;
 pub mod codes;

@@ -1,0 +1,74 @@
+# Which sources a diagnostic package is expected to hold, and which area of the
+# analysis needs them.
+#
+# sources: one entry per expected source.
+#   id       name used under `areas`
+#   source   regex on the logical source name (parse::source_name), not on the path
+#   names    logical names the gap carries when the source is missing
+#   gap      what the report says when no source matches; without it nothing is
+#            said. `unless_missing` drops the gap when that other source is
+#            missing, too (its own gap says more).
+# areas: what can be judged only with these sources.
+#   required without it the area cannot be judged (or only in part)
+#   helpful  adds detail; the area can be judged without it
+
+sources:
+  - id: ime
+    source: '^(intunemanagementextension|appworkload)'
+    names: [intunemanagementextension, appworkload]
+    gap:
+      what: IME-Logs (IntuneManagementExtension.log, AppWorkload.log)
+      why: not found in the package
+      impact: Win32/WinGet app flows and scripts cannot be reconstructed
+  - id: appworkload
+    source: '^appworkload'
+    names: [appworkload]
+    gap:
+      unless_missing: ime
+      what: AppWorkload.log
+      why: not found in the package (older IME versions write app flows to IntuneManagementExtension.log)
+      impact: app flows only from IntuneManagementExtension.log
+  - id: mdm-log
+    source: '^evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider'
+    names: ['evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider']
+    gap:
+      what: Event log DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)
+      why: not found in the package (in Intune diagnostics usually inside mdmlogs-*.cab)
+      impact: MDM/enrollment and policy errors are missing
+  - id: system-log
+    source: '^evtx:system'
+    names: ['evtx:system']
+    gap:
+      what: System event log
+      why: not found in the package
+      impact: restarts cannot be detected (rules REBOOT-PENDING-3010 and REBOOT-DURING-INSTALL only partially)
+  - id: dsregcmd
+    source: '^dsregcmd$'
+    names: [dsregcmd]
+    gap:
+      what: dsregcmd /status
+      why: not found in the package
+      impact: Entra join and PRT state unknown
+  - id: windows-update
+    source: '^(etl:windowsupdate|reportingevents$)'
+    names: ['etl:windowsupdate', reportingevents]
+
+areas:
+  - id: apps
+    title: Apps and scripts
+    required: [ime]
+    helpful: [appworkload]
+  - id: enrollment
+    title: Enrollment and policies
+    required: [mdm-log]
+    helpful: [dsregcmd]
+  - id: updates
+    title: Windows Update
+    required: [system-log]
+    helpful: [windows-update]
+  - id: sign-in
+    title: Sign-in (Entra ID)
+    required: [dsregcmd]
+  - id: restarts
+    title: Restarts
+    required: [system-log]
