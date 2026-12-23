@@ -140,6 +140,10 @@ pub struct RuleDef {
     pub confidence: Option<crate::assess::Confidence>,
     /// The severity holds only near a hit of these rules, otherwise Context.
     pub needs: Option<Needs>,
+    /// Sources the conclusion needs, by their id in `data/areas.yaml` (e.g.
+    /// `system-log`): without one the finding is rated a level lower.
+    #[serde(default)]
+    pub needs_sources: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -380,6 +384,13 @@ fn truncate(s: &str, max: usize) -> &str {
 
 pub fn parse_rules(yaml: &str) -> Result<Vec<Rule>, String> {
     let defs: Vec<RuleDef> = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
+    for d in &defs {
+        for id in &d.needs_sources {
+            if !crate::areas::db().is_reported(id) {
+                return Err(format!("{}: needs_sources: unknown source `{id}`", d.id));
+            }
+        }
+    }
     defs.into_iter().map(Rule::compile).collect()
 }
 

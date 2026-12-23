@@ -1003,6 +1003,9 @@ fn md_finding(o: &mut String, f: &Finding) {
         f.confidence.as_str(),
         md_text(&f.confidence_reason)
     );
+    if !f.gaps.is_empty() {
+        let _ = writeln!(o, "- **Gaps:** {}", md_text(&f.gaps.join("; ")));
+    }
     let _ = writeln!(o, "- **Fix:** {}", md_text(&f.fix));
     if !f.evidence.is_empty() {
         let _ = writeln!(o, "\nEvidence:\n```");
@@ -1868,6 +1871,13 @@ fn html_finding(o: &mut String, f: &Finding) {
         f.confidence.as_str(),
         esc(&f.confidence_reason)
     );
+    if !f.gaps.is_empty() {
+        let _ = write!(
+            o,
+            "<div class=\"muted\">Gaps: {}</div>",
+            esc(&f.gaps.join("; "))
+        );
+    }
     if !f.evidence.is_empty() {
         let _ = write!(
             o,

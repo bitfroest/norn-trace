@@ -438,6 +438,7 @@ function findingFacts(f) {
   const l = [`${sevLabel(f.severity)}: ${f.title}${f.subject ? " – " + f.subject : ""}`,
     ...(f.assessment ? [f.assessment] : []),
     `State: ${f.standing} · evidence: ${f.confidence} (${f.confidence_reason})`,
+    ...(f.gaps.length ? [`Gaps: ${f.gaps.join("; ")}`] : []),
     `Rule: ${f.rule_id} · ${f.count}× · ${f.first || "?"} – ${f.last || "?"}`];
   if (f.source_line) l.push(`Source: ${f.source_line}${f.sources.length === 1 ? " · " + f.sources[0].path : ""}`);
   for (const c of f.codes) l.push(`Code: ${c.hex} ${c.name} – ${c.text}`);
@@ -477,7 +478,7 @@ function findingCard(f, i) {
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
+  const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
   return fold("f:" + id, f.severity === "blocker", head, body, `card ${f.severity}" data-fi="${i}`);

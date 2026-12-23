@@ -2779,6 +2779,70 @@ fn reports_tell_the_level_of_every_area() {
     assert!(html.contains(cells) && html.contains("Not covered completely: "));
 }
 
+/// A finding names the gaps of the sources it needs and is rated lower; one
+/// that its own lines confirm is not (#44).
+#[test]
+fn findings_name_the_gaps_that_concern_them() {
+    const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let app = [
+        ("10:00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1.")),
+        ("10:00:10", "[Win32App] Launch Win32AppInstaller in machine session".to_string()),
+        ("10:05:00", "[Win32App] lpExitCode 3010".to_string()),
+    ]
+    .iter()
+    .map(|(at, m)| ime_at(at, "AppWorkload", m))
+    .collect::<String>();
+    let agent = ime_at("10:02:00", "IME", "Agent Started in OnStart");
+    let run = |name: &str, system: Option<Vec<u8>>| {
+        let input = tmp(name).join("d.zip");
+        let mut files = vec![
+            ("AppWorkload.log", app.clone().into_bytes()),
+            ("IntuneManagementExtension.log", agent.clone().into_bytes()),
+        ];
+        files.extend(system.map(|s| ("System.evtx", s)));
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, true)
+    };
+    let none = run("finding-gaps-none", None);
+    let damaged = run("finding-gaps-damaged", Some(evtx_with_a_corrupt_record()));
+    for (r, want) in [
+        (&none, "System event log: not found"),
+        (&damaged, "cannot be read"),
+    ] {
+        let of = |id: &str| r.findings.iter().find(|f| f.rule_id == id).expect(id);
+        let f = of("REBOOT-DURING-INSTALL");
+        assert_eq!(f.confidence, crate::assess::Confidence::Possible);
+        assert_eq!(f.cause_label, "Possible cause");
+        assert!(
+            f.gaps.len() == 1 && f.gaps[0].contains(want),
+            "{:?}",
+            f.gaps
+        );
+        assert!(
+            f.confidence_reason.contains(want),
+            "{}",
+            f.confidence_reason
+        );
+        let own = of("WIN32-EXIT-3010");
+        assert_eq!(own.confidence, crate::assess::Confidence::Confirmed);
+        assert!(own.gaps.is_empty());
+        assert!(crate::render::markdown(r).contains("- **Gaps:** "));
+        assert!(crate::render::html(r).contains("Gaps: "));
+    }
+}
+
+#[test]
+fn a_rule_that_needs_an_unknown_source_is_an_error() {
+    let rule = "- id: X\n  severity: warning\n  title: T\n  needs_sources: [no-such-log]\n  match: { regex: x }\n";
+    let e = crate::rules::parse_rules(rule).err().unwrap();
+    assert!(e.contains("no-such-log"), "{e}");
+}
+
 /// A folder or another file with the name of an expected source in its path is
 /// not that source (#44).
 #[test]
@@ -3151,6 +3215,7 @@ fn tokens_stay_visible_in_rendered_markdown() {
     ] {
         *v = t();
     }
+    f.gaps = vec![t()];
     f.subject = some();
     f.codes = vec![crate::model::CodeInfo {
         hex: "0x1".into(),

@@ -1059,6 +1059,7 @@
 - id: REBOOT-PENDING-3010
   severity: warning
   detector: soft_reboot_without_reboot
+  needs_sources: [system-log]
   title: "Restart pending after 3010"
   cause: "An installation ended with 3010 (restart required), but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts."
   fix: "Restart the device or check the restart grace period in Intune; also collect the System event log (6005/6006/1074) if it is missing."
@@ -1089,6 +1090,7 @@
 - id: REBOOT-DURING-INSTALL
   severity: blocker
   detector: reboot_during_install
+  needs_sources: [system-log]
   title: "Restart or service restart in the middle of an installation"
   resolved_by: { app: true }
   cause: "A system boot or IME restart occurred between the start of an installer and its result. The installation result was lost; the IME will retry later."

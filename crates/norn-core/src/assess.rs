@@ -119,6 +119,27 @@ pub fn confidence(r: &Rule, h: &Hit) -> (Confidence, String) {
     (base, why.into())
 }
 
+/// The same with the gaps that concern the finding: one level lower, never
+/// below possible. What the entries themselves prove stays confirmed.
+pub fn with_gaps(rated: (Confidence, String), gaps: &[String]) -> (Confidence, String) {
+    let (base, why) = rated;
+    if gaps.is_empty() {
+        return (base, why);
+    }
+    let gaps = gaps.join("; ");
+    match base {
+        Confidence::Confirmed | Confidence::Insufficient => (base, why),
+        Confidence::Probable => (
+            Confidence::Possible,
+            format!("{why} Rated one level lower, a source is not complete: {gaps}."),
+        ),
+        Confidence::Possible => (
+            base,
+            format!("{why} Also, a source is not complete: {gaps}."),
+        ),
+    }
+}
+
 /// Last seen longer than this before the end of the package: historical.
 pub const HISTORICAL_DAYS: i64 = 7;
 
@@ -851,6 +872,23 @@ mod tests {
         assert!(hits[0].note.contains("local account"), "{}", hits[0].note);
         let (rules, _, hits) = judged(vec![], Some(&out("CONTOSO\\user, user@contoso.example")));
         assert_eq!(hits[0].severity(&rules), Severity::Warning);
+    }
+
+    #[test]
+    fn a_gap_lowers_the_confidence_by_one_level() {
+        use Confidence::*;
+        let gap = ["System event log: not found".to_string()];
+        for (base, want, named) in [
+            (Confirmed, Confirmed, false),
+            (Probable, Possible, true),
+            (Possible, Possible, true),
+            (Insufficient, Insufficient, false),
+        ] {
+            let (c, why) = with_gaps((base, "Why.".into()), &gap);
+            assert_eq!((c, why.contains(&gap[0])), (want, named), "{base:?}");
+            assert!(why.starts_with("Why."));
+            assert_eq!(with_gaps((base, "Why.".into()), &[]), (base, "Why.".into()));
+        }
     }
 
     #[test]
