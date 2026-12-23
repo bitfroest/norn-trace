@@ -76,6 +76,11 @@ needs a reason in its pull request.
      line whose value stands below. When a blank or a mark follows the quote,
      it may as well close a value that ends like a name: the value goes on to
      the next quote then. Where both readings are possible, more is masked.
+   - A value without quotes ends before the name of a secret that is glued to it
+     only when the value of that name stands in quotes or goes on behind the
+     blank: `token=abc|password="two words"`. Otherwise it goes as a whole, as a
+     key in base64, a path or a query string may hold such a word. Behind a
+     replaced token every glued name ends it whose own value is masked.
    - A private key without its end takes the lines behind it that hold only
      base64; of a line with text behind it (it was cut, a note follows) the
      base64 goes when it is a run of 32 or more with a digit or a sign in it.
