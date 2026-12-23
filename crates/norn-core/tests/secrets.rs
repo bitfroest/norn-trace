@@ -2314,3 +2314,31 @@ fn an_open_value_told_in_words_before_a_name() {
         "the password is \"<redacted:password> token:\n  <redacted:token>\nnext",
     );
 }
+
+/// A value behind an open quote is judged by what follows on its line. When
+/// that is a value which a later step replaces, the first one is judged again:
+/// a second pass finds nothing more.
+#[test]
+fn an_open_value_is_judged_again_after_a_later_one() {
+    let r = "<redacted:password>";
+    for command in ["net user bob ", "net use z: \\\\host\\share "] {
+        becomes(
+            &format!("{command}'{S} and more /pass:\"{S}\nnext"),
+            &format!("{command}'{r}\nnext"),
+        );
+    }
+    // told in words, and a value by position behind it
+    becomes(
+        &format!("net use z: \\\\host\\share '{S}, x /pass:\"{S}\", y"),
+        &format!("net use z: \\\\host\\share '{r}"),
+    );
+    // ordinary text behind such a quote stays
+    same("net user alice \"failed: no such user\" was logged");
+}
+
+#[test]
+fn values_that_are_judged_again_take_linear_time() {
+    takes_linear_time("", &format!("net user b '{S} /pass:\"{S} "), "");
+    takes_linear_time("", &format!("net user b '{S} /pass:\"{S}\n"), "");
+    takes_linear_time("", &format!("the {P} is \"{S} net user b '{S} "), "");
+}
