@@ -542,7 +542,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     phase("mask", &mut t);
 
     // flows
-    let fr = flows::build(&events);
+    let mut fr = flows::build(&events);
     phase("flows", &mut t);
 
     // rules
@@ -561,6 +561,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     pmpc_failures(&rules, &events, &pmpc, &mut hits);
     phase("detectors", &mut t);
     let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
+    flows::add_remediation_accounts(&mut fr.flows, &remediations);
     remediation_hits(&rules, &events, &remediations, &mut hits);
     link_windows(&rules, &events, &mut hits);
     assess::assess(

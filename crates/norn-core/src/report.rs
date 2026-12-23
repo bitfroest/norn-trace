@@ -3,8 +3,8 @@
 use crate::analyze::Analysis;
 use crate::codes;
 use crate::model::{
-    first_line, CodeInfo, Event, Evidence, Finding, Flow, Gap, Level, Severity, SourceGroup,
-    SourceInfo, SourceRef,
+    first_line, CodeInfo, Event, Evidence, ExecContext, Finding, Flow, Gap, Level, Severity,
+    SourceGroup, SourceInfo, SourceRef,
 };
 use serde::Serialize;
 
@@ -498,6 +498,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         .map(|f| {
             let mut f = f.clone();
             f.name = f.name.map(|n| m(&n));
+            if let Some(x) = f.execution.as_mut() {
+                x.user_id = x.user_id.as_ref().map(|v| m(v));
+            }
             for s in f.steps.iter_mut() {
                 s.detail = m(&s.detail);
             }
@@ -818,6 +821,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
                 crate::remediations::Remediation {
                     name: mo(&x.name),
+                    execution: ExecContext {
+                        user_id: mo(&x.execution.user_id),
+                        ..x.execution.clone()
+                    },
                     first_run: x.first_event.and_then(|i| fmt_time(a, i)),
                     last_run: x.last_event.and_then(|i| fmt_time(a, i)),
                     result_run: x.result_event.and_then(|i| fmt_time(a, i)),
@@ -837,6 +844,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                             r.start = r.event.and_then(|i| fmt_time(a, i));
                             r.reason = m(&r.reason);
                             r.user_id = mo(&r.user_id);
+                            r.execution.user_id = mo(&r.execution.user_id);
                             r
                         })
                         .collect(),

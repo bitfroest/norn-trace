@@ -2,7 +2,7 @@
 //! and per PowerShell script / remediation. Attribution of lines without an id uses the
 //! last id seen on the same thread of the same file.
 
-use crate::model::{Event, Flow, FlowStep, Stage};
+use crate::model::{Event, ExecContext, Flow, FlowStep, Stage};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
@@ -21,6 +21,7 @@ struct Re {
     name_appjson: Regex,
     exec_start: Regex,
     installer_start: Regex,
+    installer_session: Regex,
     installer_done: Regex,
     exit_code: Regex,
     exit_mapping: Regex,
@@ -60,6 +61,7 @@ fn re() -> &'static Re {
             name_appjson: r(r#""ApplicationId":"GUID"[^}]{0,200}?"ApplicationName":"([^"]+)""#),
             exec_start: r(r"Handler invoked with execution type: (\w+) for policy with id: GUID"),
             installer_start: r(r"(?i)^\[Win32App\] (Launch Win32AppInstaller|Create installer process successfully)"),
+            installer_session: r(r"(?i)^\[Win32App\] Launch Win32AppInstaller(?: in (machine|system|user) session)?"),
             installer_done: r(r"(?i)^\[Win32App\] Installation is done, collecting result"),
             exit_code: r(r"^\[Win32App\] lpExitCode (-?\d+)\s*$"),
             exit_mapping: r(r"^\[Win32App\] lpExitCode is defined as (\w+)"),
@@ -182,6 +184,7 @@ pub fn build(events: &[Event]) -> FlowResult {
                 subject[e.idx] = Some(id.clone());
                 if let Some(c) = r.psadt_exit.captures(m) {
                     step(&mut flows, &id, "win32", e, "psadt-exit", &c[1], "");
+                    ran(&mut flows, &id, None);
                 }
             }
             continue;
@@ -248,6 +251,7 @@ pub fn build(events: &[Event]) -> FlowResult {
                 subject[e.idx] = Some(id.clone());
                 if !flows.contains_key(&id) || flows[&id].kind == "script" {
                     step(&mut flows, &id, "script", e, "start", "", "");
+                    ran(&mut flows, &id, Some(ExecContext::default()));
                 }
                 continue;
             }
@@ -289,8 +293,29 @@ pub fn build(events: &[Event]) -> FlowResult {
         }
         if let Some(c) = r.exec_start.captures(m) {
             step(&mut flows, &id, "win32", e, "execute-start", &c[1], "");
+            ran(&mut flows, &id, Some(ExecContext::default()));
         } else if r.installer_start.is_match(m) {
-            step(&mut flows, &id, "win32", e, "installer-start", "", "");
+            // "Create installer process" follows the launch and names nothing
+            let launch = r.installer_session.captures(m);
+            let session = launch.as_ref().and_then(|c| c.get(1)).map(|c| c.as_str());
+            let detail = session.map(|s| format!("{} session", s.to_lowercase()));
+            step(
+                &mut flows,
+                &id,
+                "win32",
+                e,
+                "installer-start",
+                "",
+                detail.as_deref().unwrap_or(""),
+            );
+            ran(
+                &mut flows,
+                &id,
+                launch.map(|_| match session {
+                    Some(s) => ExecContext::named(s, Some(e.idx)),
+                    None => ExecContext::default(),
+                }),
+            );
         } else if r.installer_done.is_match(m) {
             step(&mut flows, &id, "win32", e, "installer-done", "", "");
         } else if let Some(c) = r.exit_code.captures(m) {
@@ -369,6 +394,7 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         kind: kind.to_string(),
         outcome: String::new(),
         last_exit_code: None,
+        execution: None,
         history: Vec::new(),
         earlier: String::new(),
         steps: Vec::new(),
@@ -573,6 +599,30 @@ fn step(
     });
 }
 
+/// Something ran: `new` replaces what an earlier attempt said, without it the
+/// attempt goes on.
+fn ran(flows: &mut BTreeMap<String, Flow>, id: &str, new: Option<ExecContext>) {
+    if let Some(f) = flows.get_mut(id) {
+        match new {
+            Some(x) => f.execution = Some(x),
+            None => {
+                f.execution.get_or_insert_with(ExecContext::default);
+            }
+        }
+    }
+}
+
+/// Remediation flows take the account from the remediation of the same id,
+/// which reads more of the log.
+pub fn add_remediation_accounts(flows: &mut [Flow], list: &[crate::remediations::Remediation]) {
+    for f in flows.iter_mut().filter(|f| f.kind == "remediation") {
+        f.execution = list
+            .iter()
+            .find(|x| x.id == f.id)
+            .map(|x| x.execution.clone());
+    }
+}
+
 /// Collapse consecutive identical detection/applicability steps (they repeat every sync).
 fn dedupe_steps(f: &mut Flow) {
     let mut out: Vec<FlowStep> = Vec::with_capacity(f.steps.len());
@@ -741,6 +791,7 @@ mod tests {
             kind: "win32".into(),
             outcome: String::new(),
             last_exit_code: None,
+            execution: None,
             history: Vec::new(),
             earlier: String::new(),
             steps: vec![st("1603")],

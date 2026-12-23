@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- **Account of app installations** (#45, first part). Every flow says whether
+  its last attempt ran as system or as user, read from the session line of the
+  installer; "unknown" if the log names none. Shown as "Context" in the flows
+  of the Markdown and HTML report and in the window; each attempt keeps its
+  session in its steps. JSON: `execution` per flow, remediation and run with
+  `account`, `elevated`, `user_id` and `evidence` (the event that says so).
+  `context` of remediations stays as it was.
+
 ### Fixed
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).

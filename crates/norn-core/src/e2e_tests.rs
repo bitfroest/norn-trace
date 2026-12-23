@@ -1734,3 +1734,152 @@ fn names_in_versions_ids_and_packages_are_masked() {
     let os = |v: &str| r.os.iter().any(|o| o.value == v);
     assert!(os("25H2") && os("26200") && os("Windows 11 image of <user-1>"));
 }
+
+/// Which account ran the installer is read from the session line of each
+/// attempt; an attempt that names none is "unknown", never a guess.
+#[test]
+fn app_flows_name_the_account_of_the_last_attempt() {
+    let id = |n: u32| format!("22222222-aaaa-4bbb-8ccc-{n:012}");
+    let mut log = String::new();
+    let mut i = 0;
+    let mut attempt = |n: u32, launch: &str, exit: i32| {
+        for m in [
+            format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n)),
+            format!("[Win32App] {launch}"),
+            "[Win32App] Create installer process successfully.".into(),
+            "[Win32App] Installation is done, collecting result".into(),
+            format!("[Win32App] lpExitCode {exit}"),
+            format!("[Win32App] Setting enforcementState as: Error with lpExitCode: {exit} without mapping"),
+            "[Win32App][ExecutionActionHandler] Handler completed with action status: Failed.".into(),
+        ] {
+            log += &cm_record(&m, i, 1);
+            i += 1;
+        }
+    };
+    let (machine, user) = (
+        "Launch Win32AppInstaller in machine session",
+        "Launch Win32AppInstaller in user session",
+    );
+    attempt(1, machine, 1603);
+    attempt(2, user, 1603);
+    attempt(3, "Launch Win32AppInstaller", 1603);
+    // the last attempt counts, also when it names no session
+    attempt(4, user, 1603);
+    attempt(4, machine, 1603);
+    attempt(5, user, 1603);
+    attempt(5, "Launch Win32AppInstaller", 1603);
+    // only looked at, nothing ran
+    log += &cm_record(&format!("[Win32App] Detection for policy with id: {} resulted in action status: Success and detection state: Detected.", id(6)), i, 1);
+
+    let dir = tmp("account");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/AppWorkload.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+    let flow = |n: u32| {
+        json["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id(n).as_str())
+            .unwrap_or_else(|| panic!("no flow {n}"))
+    };
+    let md = crate::render::markdown(&r);
+    let html = crate::render::html(&r);
+    let html = &html[html.find("<h2>Flows").unwrap()..];
+    for (n, want, elevated) in [
+        (1, "system", "yes"),
+        (2, "user", "unknown"),
+        (3, "unknown", "unknown"),
+        (4, "system", "yes"),
+        (5, "unknown", "unknown"),
+    ] {
+        let x = &flow(n)["execution"];
+        assert_eq!(x["account"], want, "app {n}");
+        assert_eq!(x["elevated"], elevated, "app {n}");
+        assert_eq!(x["evidence"].is_u64(), want != "unknown", "app {n}");
+        let row = md
+            .lines()
+            .find(|l| l.starts_with("| win32 |") && l.contains(&id(n)))
+            .unwrap();
+        assert!(row.contains(&format!("| {want} |")), "{row}");
+        let at = html.find(&id(n)).unwrap();
+        assert!(
+            html[at..]
+                .split("</tr>")
+                .next()
+                .unwrap()
+                .contains(&format!("<td>{want}</td>")),
+            "app {n}"
+        );
+    }
+    assert!(flow(6)["execution"].is_null());
+    // each attempt keeps its own session
+    let sessions: Vec<&str> = flow(4)["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["detail"].as_str())
+        .filter(|d| d.ends_with("session"))
+        .collect();
+    assert_eq!(sessions, ["user session", "machine session"]);
+}
+
+/// The user a remediation ran as is masked in the new field like everywhere
+/// else, and its flow shows the same account.
+#[test]
+fn the_user_of_a_remediation_is_masked_in_its_context() {
+    let (user, policy) = (
+        "33333333-aaaa-4bbb-8ccc-000000000001",
+        "44444444-aaaa-4bbb-8ccc-000000000001",
+    );
+    let log: String = [
+        format!("[HS] Runner..................... Processing user session 1, userId: {user}, userSID:  ..................... "),
+        format!("[HS] ProcessScript PolicyId: {policy} PolicyType: 6"),
+        format!("[HS] Processing policy with id = {policy}"),
+        "[HS] The policy needs be run as User".into(),
+        "[HS] exit code of the script is 0".into(),
+        format!("[HS] the pre-remdiation detection script compliance result for {policy} is True"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, m)| cm_record(m, i, 1))
+    .collect();
+    let dir = tmp("hs-user");
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/IME/HealthScripts.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let json = |masked: bool| -> serde_json::Value {
+        let r = crate::report::build(&a, masked);
+        serde_json::from_str(&crate::report::to_json(&r)).unwrap()
+    };
+    for (masked, r) in [(false, json(false)), (true, json(true))] {
+        let run = &r["remediations"][0]["run_list"][0];
+        for x in [
+            &run["execution"],
+            &r["remediations"][0]["execution"],
+            &r["flows"][0]["execution"],
+        ] {
+            assert_eq!(x["account"], "user");
+            assert_eq!(x["user_id"], run["user_id"]);
+            assert_eq!(x["user_id"] == user, !masked, "{x}");
+        }
+    }
+}

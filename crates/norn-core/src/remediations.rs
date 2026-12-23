@@ -32,7 +32,7 @@
 //! only knows the policy GUID); it is taken from a JSON fragment in a log line
 //! when one carries it, otherwise from a names file (`--names`).
 
-use crate::model::{Event, Level};
+use crate::model::{Account, Event, ExecContext, Level};
 use crate::parse::reg::RegValue;
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -72,6 +72,8 @@ pub struct Remediation {
     pub versions: Vec<String>,
     /// system | user
     pub context: Option<String>,
+    /// The same with the line it rests on; unknown if nothing says so.
+    pub execution: ExecContext,
     pub schedule: Option<String>,
     /// Runs seen in the logs.
     pub runs: usize,
@@ -148,6 +150,8 @@ pub struct Run {
     pub version: Option<String>,
     /// system | user: the account the scripts ran with.
     pub context: Option<String>,
+    /// The same with the line it rests on; unknown if nothing says so.
+    pub execution: ExecContext,
     /// User id of the session the runner worked on.
     pub user_id: Option<String>,
     pub detect_exit: Option<i64>,
@@ -179,6 +183,8 @@ struct Work {
     remediation_started: bool,
     no_script: bool,
     first: Option<DateTime<Utc>>,
+    /// event that names the account
+    account: Option<usize>,
     /// output and error text per phase
     out: [Option<String>; 3],
     err: [Option<String>; 3],
@@ -859,10 +865,12 @@ pub fn build(
         if let Some(c) = r.for_user.captures(first) {
             let system = c[1].eq_ignore_ascii_case(SYSTEM_USER);
             x.context = Some(if system { "system" } else { "user" }.into());
+            x.w.account = Some(e.idx);
         }
         if let Some(c) = r.context.captures(first) {
             let v = c.get(1).or(c.get(2)).map_or("", |x| x.as_str());
             x.context = Some(v.to_ascii_lowercase());
+            x.w.account = Some(e.idx);
         }
         if let Some(c) = r.version_path.captures(first) {
             x.version.get_or_insert_with(|| c[2].to_string());
@@ -1232,6 +1240,13 @@ fn syntax_message(t: &str) -> String {
 fn conclude(rem: &mut Remediation) {
     for x in rem.run_list.iter_mut() {
         x.finish();
+        if let Some(c) = &x.context {
+            x.execution = ExecContext::named(c, x.w.account);
+            // the session is the account only where the user ran the script
+            if x.execution.account == Account::User {
+                x.execution.user_id = x.user_id.clone();
+            }
+        }
     }
     for x in &rem.run_list {
         match rem.history.iter_mut().find(|h| h.state == x.state) {
@@ -1253,8 +1268,11 @@ fn conclude(rem: &mut Remediation) {
         .iter()
         .filter(|x| x.complete && x.source == "log")
         .count();
-    if let Some(c) = rem.run_list.iter().rev().find_map(|x| x.context.clone()) {
-        rem.context = Some(c);
+    if let Some(x) = rem.run_list.iter().rev().find(|x| x.context.is_some()) {
+        rem.context = x.context.clone();
+        rem.execution = x.execution.clone();
+    } else if let Some(c) = &rem.context {
+        rem.execution = ExecContext::named(c, None);
     }
     let pick = rem
         .run_list
@@ -2074,6 +2092,36 @@ mod tests {
         assert_eq!(l[0].remediate_exit, None);
         assert_eq!(l[0].context.as_deref(), Some("user"));
         assert_eq!(l[0].runs, 0);
+        // the result names the account, but no line of a run does
+        assert_eq!(l[0].execution, ExecContext::named("user", None));
+    }
+
+    #[test]
+    fn the_account_of_a_run_keeps_its_line_and_its_user() {
+        let mut g = Log::new("healthscripts");
+        g.add(&format!("[HS] Runner..................... Processing user session 1, userId: {U1}, userSID:  ..................... "));
+        // SYSTEM within the session of a user is still SYSTEM
+        g.run(P1).pre(P1, 1, 0, "");
+        g.run(P2);
+        g.add(&format!("[HS] Processing policy with id = {P2}"));
+        g.add("[HS] The policy needs be run as User");
+        g.add("[HS] exit code of the script is 0");
+        let (ev, l) = (g.events(), g.build());
+        let a = &one(&l, P1).run_list[0];
+        assert_eq!(a.user_id.as_deref(), Some(U1));
+        assert_eq!(a.execution.account, Account::System);
+        assert_eq!(a.execution.user_id, None);
+        let b = one(&l, P2);
+        assert_eq!(b.execution, b.run_list[0].execution);
+        assert_eq!(b.execution.account, Account::User);
+        assert_eq!(b.execution.elevated, crate::model::Elevated::Unknown);
+        assert_eq!(b.execution.user_id.as_deref(), Some(U1));
+        let line = b.execution.evidence.expect("a line names the account");
+        assert!(ev[line].message.contains("run as User"));
+        // a run without such a line
+        let mut g = Log::new("healthscripts");
+        g.run(P3).add("[HS] exit code of the script is 0");
+        assert_eq!(one(&g.build(), P3).execution, ExecContext::default());
     }
 
     #[test]

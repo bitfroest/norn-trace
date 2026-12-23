@@ -242,6 +242,73 @@ pub struct Gap {
     pub impact: String,
 }
 
+/// The account something ran with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Account {
+    System,
+    User,
+    /// The package does not say.
+    #[default]
+    Unknown,
+}
+
+impl Account {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Account::System => "system",
+            Account::User => "user",
+            Account::Unknown => "unknown",
+        }
+    }
+}
+
+/// Whether it ran with administrator rights. This is no account of its own: a
+/// user runs with or without them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Elevated {
+    Yes,
+    No,
+    /// The package does not say.
+    #[default]
+    Unknown,
+}
+
+/// Who ran an installer or a script. Only what the package states; what it
+/// does not state is unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct ExecContext {
+    pub account: Account,
+    pub elevated: Elevated,
+    /// Id of the user it ran as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// Event that states the account.
+    pub evidence: Option<usize>,
+}
+
+impl ExecContext {
+    /// `name`: "system", "machine" or "user", as the logs write it.
+    pub fn named(name: &str, evidence: Option<usize>) -> Self {
+        let account = match name.to_ascii_lowercase().as_str() {
+            "system" | "machine" => Account::System,
+            "user" => Account::User,
+            _ => return Self::default(),
+        };
+        ExecContext {
+            account,
+            // SYSTEM has full rights; for a user the account does not tell
+            elevated: match account {
+                Account::System => Elevated::Yes,
+                _ => Elevated::Unknown,
+            },
+            user_id: None,
+            evidence,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowStep {
     pub time: Option<String>,
@@ -260,6 +327,9 @@ pub struct Flow {
     pub kind: String,
     pub outcome: String,
     pub last_exit_code: Option<i64>,
+    /// Who ran the last attempt; none if nothing ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecContext>,
     /// The last attempt of an app in order: assignment, detection, download,
     /// installation, exit code, detection afterwards, final state. Only what
     /// the logs show.
