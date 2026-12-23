@@ -168,6 +168,9 @@ pub struct Run {
     /// The line the state rests on.
     #[serde(skip)]
     pub evidence: Option<usize>,
+    /// The lines of the run.
+    #[serde(skip)]
+    pub lines: Vec<usize>,
     #[serde(skip)]
     w: Work,
 }
@@ -859,6 +862,9 @@ pub fn build(
         let Some(x) = rem.run_list.last_mut() else {
             continue;
         };
+        if x.lines.last() != Some(&e.idx) {
+            x.lines.push(e.idx);
+        }
         if let (Some(a), Some(b)) = (x.w.first, e.utc) {
             x.duration_s = Some((b - a).num_milliseconds() as f64 / 1000.0);
         }

@@ -88,10 +88,45 @@ fn re() -> &'static Re {
     })
 }
 
+/// Who ran what a line is about, as far as its attempt or run says so.
+#[derive(Debug, Clone, Default)]
+pub struct Accounts {
+    list: Vec<ExecContext>,
+    /// Index into `list` per event.
+    of: BTreeMap<usize, usize>,
+}
+
+impl Accounts {
+    pub fn get(&self, event: usize) -> Option<&ExecContext> {
+        self.of.get(&event).and_then(|i| self.list.get(*i))
+    }
+    fn open(&mut self) -> usize {
+        self.list.push(ExecContext::default());
+        self.list.len() - 1
+    }
+    /// The lines of remediation runs.
+    pub fn add_remediations(&mut self, list: &[crate::remediations::Remediation]) {
+        for x in list.iter().flat_map(|r| &r.run_list) {
+            let i = self.list.len();
+            self.list.push(x.execution.clone());
+            self.of.extend(x.lines.iter().map(|e| (*e, i)));
+        }
+    }
+}
+
+/// An attempt of an app that is still going on.
+struct Attempt {
+    account: usize,
+    /// its installer was started
+    launched: bool,
+}
+
 pub struct FlowResult {
     pub flows: Vec<Flow>,
     /// Flow id per event index (attribution).
     pub subject: Vec<Option<String>>,
+    /// Who ran it, for the lines of an app attempt.
+    pub accounts: Accounts,
     /// Names found for GUIDs.
     pub names: BTreeMap<String, String>,
     /// Event indexes of IME agent starts.
@@ -158,6 +193,8 @@ pub fn build(events: &[Event]) -> FlowResult {
     let mut subject: Vec<Option<String>> = vec![None; events.len()];
     let mut ctx: HashMap<(String, String), String> = HashMap::new();
     let mut agent_starts = Vec::new();
+    let mut accounts = Accounts::default();
+    let mut attempts: HashMap<String, Attempt> = HashMap::new();
     // PSADT logs: the IMECache folder in the log names the app
     let mut psadt_app: HashMap<String, String> = HashMap::new();
     for e in events.iter().filter(|e| e.source == "psadt") {
@@ -174,6 +211,7 @@ pub fn build(events: &[Event]) -> FlowResult {
         let full = e.message.as_str();
         if e.source == "intunemanagementextension" && r.agent_start.is_match(full) {
             agent_starts.push(e.idx);
+            attempts.clear();
         }
         let key = (e.file.clone(), e.thread.clone());
         let src = e.source.as_str();
@@ -291,12 +329,45 @@ pub fn build(events: &[Event]) -> FlowResult {
                 .or_insert_with(|| new_flow(&id, "winget"))
                 .kind = "winget".into();
         }
+        // An attempt goes from the start of the execution (or the launch, if
+        // the log begins later) to its result. Lines before and after it do
+        // not say who ran them. One that was cut off ends with the next check
+        // or download of the app, or the next start of the agent.
+        let launch = r.installer_session.captures(m);
+        let start = r.exec_start.is_match(m);
+        if start || launch.is_some() && attempts.get(&id).is_none_or(|a| a.launched) {
+            let account = accounts.open();
+            attempts.insert(
+                id.clone(),
+                Attempt {
+                    account,
+                    launched: false,
+                },
+            );
+        }
+        if [&r.detection, &r.applicability, &r.download_start]
+            .iter()
+            .any(|x| x.is_match(m))
+        {
+            attempts.remove(&id);
+        }
+        if let Some(a) = attempts.get_mut(&id) {
+            accounts.of.insert(e.idx, a.account);
+            if let Some(c) = &launch {
+                a.launched = true;
+                if let Some(s) = c.get(1) {
+                    accounts.list[a.account] = ExecContext::named(s.as_str(), Some(e.idx));
+                }
+            }
+        }
+        if r.exec_result.is_match(m) {
+            attempts.remove(&id);
+        }
         if let Some(c) = r.exec_start.captures(m) {
             step(&mut flows, &id, "win32", e, "execute-start", &c[1], "");
             ran(&mut flows, &id, Some(ExecContext::default()));
         } else if r.installer_start.is_match(m) {
             // "Create installer process" follows the launch and names nothing
-            let launch = r.installer_session.captures(m);
             let session = launch.as_ref().and_then(|c| c.get(1)).map(|c| c.as_str());
             let detail = session.map(|s| format!("{} session", s.to_lowercase()));
             step(
@@ -378,6 +449,7 @@ pub fn build(events: &[Event]) -> FlowResult {
     FlowResult {
         flows: out,
         subject,
+        accounts,
         names,
         agent_starts,
     }

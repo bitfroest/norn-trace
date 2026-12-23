@@ -48,9 +48,11 @@ out = ["# Rules", "",
        "    source: '^(appworkload)$'  # optional: logical source (rotation suffix removed)",
        "    component: '...'           # optional: CMTrace component (ETL: provider name)",
        "    level: warning             # optional minimum level",
+       "    context: user              # optional: system | user | elevated | not-elevated: who ran it; lines of an",
+       "                               #   app attempt or remediation run that names no account are no hits, but a gap",
        "  # or instead of match: detector: <built-in detector>",
        "  cause: \"...\"", "  fix: \"...\"", "  refs: [https://...]",
-       "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...' }", "```", "",
+       "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }", "```", "",
        "Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, "
        "`time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`.", "", "## Built-in rules", ""]
 for r in rules:
@@ -67,6 +69,8 @@ for r in rules:
         out.append(f"- Not: `{m['not']}`")
     if m.get("source"):
         out.append(f"- Source: `{m['source']}`")
+    if m.get("context"):
+        out.append(f"- Context: {m['context']}")
     if r.get("detector"):
         out.append(f"- Detector: `{r['detector']}`")
     out.append(f"- Cause: {r['cause']}")

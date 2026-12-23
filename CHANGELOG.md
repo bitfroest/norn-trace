@@ -14,6 +14,10 @@
   session in its steps. JSON: `execution` per flow, remediation and run with
   `account`, `elevated`, `user_id` and `evidence` (the event that says so).
   `context` of remediations stays as it was.
+- **Rules can ask who ran it** (#45): `context: system | user | elevated |
+  not-elevated` under `match`. It holds for the lines of an app attempt or a
+  remediation run. Lines whose account the package does not state are no hits;
+  their number is a gap. A wrong word is an error when the rules are loaded.
 
 ### Changed
 - **Order of "Unmatched errors"** (#32): errors that name an app or update that

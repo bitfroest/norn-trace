@@ -1,6 +1,6 @@
 //! YAML rule engine. Built-in rules are embedded; extra rules can be loaded from a folder.
 
-use crate::model::{Event, Level, Severity};
+use crate::model::{Account, Elevated, Event, ExecContext, Level, Severity};
 use regex::Regex;
 use serde::Deserialize;
 use std::path::Path;
@@ -19,6 +19,56 @@ pub struct MatchSpec {
     pub component: Option<String>,
     /// Minimum level: info|warning|error.
     pub level: Option<String>,
+    /// Who ran it. A line whose app attempt or script run names no account is
+    /// not a hit; the report tells how many there were.
+    pub context: Option<AskContext>,
+}
+
+/// What a rule can ask of the account something ran with.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AskContext {
+    System,
+    User,
+    Elevated,
+    NotElevated,
+}
+
+impl AskContext {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AskContext::System => "system",
+            AskContext::User => "user",
+            AskContext::Elevated => "elevated",
+            AskContext::NotElevated => "not-elevated",
+        }
+    }
+
+    /// None if the package does not tell.
+    pub fn holds(self, x: &ExecContext) -> Option<bool> {
+        let account = |want| (x.account != Account::Unknown).then_some(x.account == want);
+        let elevated = |want| (x.elevated != Elevated::Unknown).then_some(x.elevated == want);
+        match self {
+            AskContext::System => account(Account::System),
+            AskContext::User => account(Account::User),
+            AskContext::Elevated => elevated(Elevated::Yes),
+            AskContext::NotElevated => elevated(Elevated::No),
+        }
+    }
+
+    /// The context of a test line.
+    fn example(self) -> ExecContext {
+        let elevated = |elevated| ExecContext {
+            elevated,
+            ..Default::default()
+        };
+        match self {
+            AskContext::System => ExecContext::named("system", None),
+            AskContext::User => ExecContext::named("user", None),
+            AskContext::Elevated => elevated(Elevated::Yes),
+            AskContext::NotElevated => elevated(Elevated::No),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -31,6 +81,8 @@ pub struct RuleTests {
     pub source: Option<String>,
     /// Component (provider) of the test events.
     pub component: Option<String>,
+    /// Who ran it, for the test events (default: what the rule asks for).
+    pub context: Option<AskContext>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -275,6 +327,12 @@ impl Rule {
         self.source_re.as_ref().is_none_or(|s| s.is_match(source))
     }
 
+    /// What the rule asks of the account, if anything.
+    pub fn asks(&self) -> Option<AskContext> {
+        self.def.matcher.as_ref().and_then(|m| m.context)
+    }
+
+    /// The text of the line matches; who ran it is a matter of [`Rule::asks`].
     pub fn matches(&self, ev: &Event) -> bool {
         let Some(re) = &self.re else {
             return false;
@@ -370,11 +428,17 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             fails.push(format!("{}: no test case (tests.match)", r.def.id));
         }
         let comp = r.def.tests.component.clone().unwrap_or_default();
+        let context = r.def.tests.context.or(r.asks()).map(AskContext::example);
+        let hit = |ev: &Event| {
+            r.matches(ev)
+                && r.asks()
+                    .is_none_or(|a| context.as_ref().and_then(|x| a.holds(x)) == Some(true))
+        };
         for line in &r.def.tests.should_match {
             let mut ev = Event::new(&src, "test.log", 1, line.clone());
             ev.level = Level::Error;
             ev.component = comp.clone();
-            if !r.matches(&ev) {
+            if !hit(&ev) {
                 fails.push(format!("{}: does not match \"{line}\"", r.def.id));
             }
         }
@@ -382,7 +446,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             let mut ev = Event::new(&src, "test.log", 1, line.clone());
             ev.level = Level::Error;
             ev.component = comp.clone();
-            if r.matches(&ev) {
+            if hit(&ev) {
                 fails.push(format!("{}: wrongly matches \"{line}\"", r.def.id));
             }
         }
@@ -403,6 +467,31 @@ fn default_test_source(r: &Rule) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_context_of_a_rule_is_checked_and_tested() {
+        let rule = |context: &str, tests: &str| {
+            format!("- id: X\n  severity: warning\n  title: T\n  match: {{ regex: 'abc', context: {context} }}\n  tests: {{ match: ['abc'], no_match: ['x']{tests} }}\n")
+        };
+        for c in ["system", "user", "elevated", "not-elevated"] {
+            let r = parse_rules(&rule(c, "")).unwrap();
+            assert_eq!(r[0].asks().map(AskContext::as_str), Some(c));
+            assert!(self_test(&r).is_empty(), "{c}");
+        }
+        // a test line of another account does not match
+        let r = parse_rules(&rule("user", ", context: system")).unwrap();
+        assert_eq!(self_test(&r).len(), 1);
+        // SYSTEM is elevated, for a user nothing is known
+        let r = parse_rules(&rule("elevated", ", context: system")).unwrap();
+        assert!(self_test(&r).is_empty());
+        let user = ExecContext::named("user", None);
+        assert_eq!(AskContext::Elevated.holds(&user), None);
+        assert_eq!(AskContext::NotElevated.holds(&user), None);
+        assert_eq!(AskContext::User.holds(&ExecContext::default()), None);
+        // a wrong word is an error, not a rule that asks for nothing
+        let e = parse_rules(&rule("admin", "")).unwrap_err();
+        assert!(e.contains("admin") && e.contains("not-elevated"), "{e}");
+    }
 
     #[test]
     fn builtin_rules_compile_and_pass_their_tests() {
