@@ -315,8 +315,13 @@ fn wide_end(bytes: &[u8], mut end: usize, le: bool) -> usize {
 
 /// Can this part of a line be UTF-16? Only letters and signs of living scripts,
 /// and it is no 8-bit text: neither UTF-8 nor, as ANSI, half of it small letters
-/// and blanks.
+/// and blanks. Two bytes of line breaks are an empty line of the 8-bit text
+/// before it, not the letter they would be in UTF-16 (U+0A0A, U+0D0A).
 fn can_be_wide(bytes: &[u8], le: bool) -> bool {
+    let line_end = |b: &u8| matches!(b, b'\r' | b'\n');
+    if bytes.chunks_exact(2).any(|p| p.iter().all(line_end)) {
+        return false;
+    }
     let small = bytes.iter().filter(|b| matches!(b, b'a'..=b'z' | b' '));
     // a control character is no text in 8 bits (a dash in UTF-16 is 13 20)
     let control = |b: &u8| b.is_ascii_control() && *b != b'\t';
@@ -628,6 +633,27 @@ mod tests {
 
     /// UTF-16 throughout, in random words of many scripts and without a mark: no
     /// part of it is taken for 8-bit text.
+    /// An empty line at the end of the 8-bit text is not the first letter of the
+    /// UTF-16 text behind it (U+0A0A, U+0D0A or U+0A0D).
+    #[test]
+    fn an_empty_line_before_a_seam_stays() {
+        let tails = [
+            "2026-12-20 10:00:01 plain text\r\nnext line\r\n",
+            "\u{5B89}\u{88C5}\u{5931}\u{8D25}\u{4E0A}\u{4E0B}\u{6587}\r\n",
+        ];
+        for head in [
+            "10:00:00 Start\r\n\r\n",
+            "10:00:00 Start\n\n",
+            "10:00:00 Start\n\n\n",
+        ] {
+            for (tail, le) in tails.iter().flat_map(|t| [(t, true), (t, false)]) {
+                let bytes = [head.as_bytes(), &wide(tail, le)].concat();
+                let want = (format!("{head}{tail}"), 0);
+                assert_eq!(decode_counted(&bytes), want, "{le}");
+            }
+        }
+    }
+
     #[test]
     fn utf16_of_many_scripts_stays() {
         let scripts = [
