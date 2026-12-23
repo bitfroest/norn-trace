@@ -78,7 +78,7 @@ fn re() -> &'static Re {
             hs_policy: r(r"(?i)\[HS\] Processing policy with id = GUID"),
             ps_policy: r(r"(?i)\[PowerShell\][^\n]*?(?:Processing policy with id|policy id|for policy)\s*=?\s*GUID"),
             ps_start: r(r"(?i)^\[PowerShell\] Processing policy with id\s*=?\s*GUID(?: for user GUID)?"),
-            ps_result: r(r"(?i)^\[PowerShell\].*\bPolicy id\s*=\s*GUID, policy result\s*=\s*(\w+)"),
+            ps_result: r(r"(?i)^\[PowerShell\](?: User Id\s*=\s*GUID,)?.*\bPolicy id\s*=\s*GUID, policy result\s*=\s*(\w+)"),
             ps_account: r(r"(?i)^\[PowerShell\] The policy needs be run as (user|system)\b|^Launch powershell executor in (user|machine|system) session"),
             ps_line: r(r"(?i)^(?:\[PowerShell\]|PowerShell: |Launch powershell executor|Powershell execution is done|\S.*\bagentexecutor\.exe\W+\s*-powershell\b)"),
             name_json: r(r#""Id":"GUID","Name":"([^"]+)""#),
@@ -155,6 +155,44 @@ impl Accounts {
             let i = self.list.len();
             self.list.push(x.execution.clone());
             self.of.extend(x.lines.iter().map(|e| (*e, i)));
+        }
+    }
+}
+
+/// Run of a platform script in one thread, up to its result.
+struct ScriptRun {
+    /// Index into `Accounts::list`.
+    account: usize,
+    /// None when the run began in another thread.
+    policy: Option<String>,
+    /// The user it is for.
+    user_id: Option<String>,
+    /// The lines with its account and its exit code.
+    lines: Vec<usize>,
+    exit: Option<(usize, String)>,
+}
+
+impl ScriptRun {
+    fn new(accounts: &mut Accounts) -> Self {
+        ScriptRun {
+            account: accounts.open(),
+            policy: None,
+            user_id: None,
+            lines: Vec::new(),
+            exit: None,
+        }
+    }
+
+    /// The run is of another script than the one that began in its thread: that
+    /// one gets back what these lines said.
+    fn take_back(&self, flows: &mut BTreeMap<String, Flow>) {
+        let Some(f) = self.policy.as_ref().and_then(|p| flows.get_mut(p)) else {
+            return;
+        };
+        f.steps.retain(|s| !self.lines.contains(&s.event));
+        let evidence = f.execution.as_ref().and_then(|x| x.evidence);
+        if evidence.is_some_and(|i| self.lines.contains(&i)) {
+            f.execution = Some(ExecContext::default());
         }
     }
 }
@@ -353,8 +391,8 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     }
 
     let mut packages: HashMap<(&str, &str), PackageLog> = HashMap::new();
-    // the run of a platform script per thread: its account, the user it is for
-    let mut scripts: HashMap<(String, String), (usize, Option<String>)> = HashMap::new();
+    // the run of a platform script per thread
+    let mut scripts: HashMap<(String, String), ScriptRun> = HashMap::new();
     // what the lines say about the attempts, per app
     let mut noted: BTreeMap<String, Vec<Noted>> = BTreeMap::new();
     // the session the agent works for, per thread
@@ -464,26 +502,37 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             continue;
         }
         if is_ime {
-            // the lines of a run stand in one thread, from its start to its result
             if let Some(c) = r.ps_start.captures(m) {
-                let user_id = c.get(2).map(|u| u.as_str().to_lowercase());
-                scripts.insert(key.clone(), (accounts.open(), user_id));
+                let run = ScriptRun {
+                    policy: Some(c[1].to_lowercase()),
+                    user_id: c.get(2).map(|u| u.as_str().to_lowercase()),
+                    ..ScriptRun::new(&mut accounts)
+                };
+                scripts.insert(key.clone(), run);
             }
-            let run = scripts.get(&key).filter(|_| r.ps_line.is_match(m));
-            if let Some((i, user_id)) = run {
-                accounts.of.insert(e.idx, *i);
-                if let Some(c) = r.ps_account.captures(m) {
-                    let id = ctx.get(&key).cloned();
-                    subject[e.idx] = id.clone();
-                    let x = &mut accounts.list[*i];
+            let named = r.ps_account.captures(m);
+            // the run may go on in another thread than the one of its start: this
+            // line opens it there, its result says which script it was
+            if named.as_ref().is_some_and(|c| c.get(1).is_some()) {
+                let open = scripts.get(&key);
+                if open.is_none_or(|run| accounts.list[run.account].evidence.is_some()) {
+                    scripts.insert(key.clone(), ScriptRun::new(&mut accounts));
+                }
+            }
+            if let Some(run) = scripts.get_mut(&key).filter(|_| r.ps_line.is_match(m)) {
+                accounts.of.insert(e.idx, run.account);
+                if let Some(c) = named {
+                    run.lines.push(e.idx);
+                    subject[e.idx].clone_from(&run.policy);
+                    let x = &mut accounts.list[run.account];
                     // the decision and the start say the same: the first one stands
                     if x.evidence.is_none() {
                         let named = c.get(1).or(c.get(2)).map_or("", |a| a.as_str());
                         *x = ExecContext::named(&named.to_lowercase(), Some(e.idx));
                         if x.account == Account::User {
-                            x.user_id.clone_from(user_id);
+                            x.user_id.clone_from(&run.user_id);
                         }
-                        if let Some(f) = id.and_then(|id| flows.get_mut(&id)) {
+                        if let Some(f) = run.policy.as_ref().and_then(|id| flows.get_mut(id)) {
                             if f.kind == "script" {
                                 f.execution = Some(x.clone());
                             }
@@ -491,14 +540,69 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                     }
                     continue;
                 }
+                if let Some(c) = r.ps_exit.captures(m) {
+                    run.lines.push(e.idx);
+                    run.exit = Some((e.idx, c[1].to_string()));
+                    if run.policy.is_none() {
+                        continue; // until the result names the script
+                    }
+                }
             }
             if let Some(c) = r.ps_result.captures(m) {
-                let id = c[1].to_lowercase();
+                let user_id = c.get(1).map(|u| u.as_str().to_lowercase());
+                let id = c[2].to_lowercase();
                 subject[e.idx] = Some(id.clone());
-                scripts.remove(&key);
-                if flows.get(&id).is_none_or(|f| f.kind == "script") {
-                    step(&mut flows, &id, "script", e, "result", &c[2], "");
+                let run = scripts.remove(&key);
+                // the start in another thread belongs to this run
+                let same = |s: &ScriptRun| {
+                    s.policy.as_ref() == Some(&id)
+                        && (s.user_id.is_none() || user_id.is_none() || s.user_id == user_id)
+                };
+                let mut begun = None;
+                if !run.as_ref().is_some_and(same) {
+                    let other = scripts.iter_mut().filter(|(k, s)| k.0 == key.0 && same(s));
+                    if let Some((k, s)) = other.max_by_key(|(_, s)| s.account) {
+                        if s.lines.is_empty() {
+                            begun = Some((k.clone(), s.account));
+                        } else {
+                            // that thread is at the run of another script
+                            s.take_back(&mut flows);
+                            s.policy = None;
+                        }
+                    }
+                }
+                let begun = begun.map(|(k, account)| {
+                    scripts.remove(&k);
+                    account
+                });
+                let is_script = flows.get(&id).is_none_or(|f| f.kind == "script");
+                let moved = run.filter(|run| run.policy.as_ref() != Some(&id));
+                if let Some(run) = &moved {
+                    run.take_back(&mut flows);
+                    for line in &run.lines {
+                        subject[*line] = Some(id.clone());
+                    }
+                    let x = &mut accounts.list[run.account];
+                    x.user_id = user_id.filter(|_| x.account == Account::User);
+                    if let (Some((at, code)), true) = (&run.exit, is_script) {
+                        step(&mut flows, &id, "script", &events[*at], "exit", code, "");
+                    }
+                }
+                if is_script {
+                    step(&mut flows, &id, "script", e, "result", &c[3], "");
                     ran(&mut flows, &id, None);
+                }
+                if let Some(run) = moved {
+                    let x = accounts.list[run.account].clone();
+                    if x.evidence.is_some() {
+                        if is_script {
+                            ran(&mut flows, &id, Some(x.clone()));
+                        }
+                        let begun = begun.map(|i| &mut accounts.list[i]);
+                        if let Some(b) = begun.filter(|b| b.evidence.is_none()) {
+                            *b = x;
+                        }
+                    }
                 }
                 continue;
             }
