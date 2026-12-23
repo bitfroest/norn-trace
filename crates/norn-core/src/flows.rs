@@ -2,7 +2,7 @@
 //! and per PowerShell script / remediation. Attribution of lines without an id uses the
 //! last id seen on the same thread of the same file.
 
-use crate::model::{Event, ExecContext, Flow, FlowStep, Stage};
+use crate::model::{Account, Elevated, Event, ExecContext, Flow, FlowStep, Stage};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
@@ -43,6 +43,9 @@ struct Re {
     ps_exit: Regex,
     agent_start: Regex,
     psadt_exit: Regex,
+    psadt_divider: Regex,
+    psadt_user: Regex,
+    psadt_no_admin: Regex,
     policy: Regex,
 }
 
@@ -84,6 +87,11 @@ fn re() -> &'static Re {
             policy: r(r#""Id":"GUID","Name":"[^"]*","Version":(\d+),"Intent":(\d+)"#),
             agent_start: r(r"Agent Started in OnStart|Agent StartWork"),
             psadt_exit: r(r"(?i)\b(?:installation|uninstallation|repair|install|uninstall)\s+(?:failed|completed)(?:\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?\d+)\]"),
+            // stars in 3.x, dashes in 4.1
+            psadt_divider: r(r"(?:^|\s)(?:\*{20,}|-{20,})\s*$"),
+            // 3.x and 4.x; "The active logged on user is" names somebody else
+            psadt_user: r(r"\bCurrent User is \[([^\]]+)\]"),
+            psadt_no_admin: r(r"so as to require Administrator rights for the toolkit to function|the current user is not an Administrator, or PowerShell is not elevated"),
         }
     })
 }
@@ -111,6 +119,62 @@ impl Accounts {
             self.list.push(x.execution.clone());
             self.of.extend(x.lines.iter().map(|e| (*e, i)));
         }
+    }
+}
+
+/// Reading position in the log of a package (PSAppDeployToolkit), one per
+/// process: the thread field holds the process id, and two installations can
+/// write to one file at the same time.
+#[derive(Default)]
+struct PackageLog {
+    /// Index into `Accounts::list`.
+    session: Option<usize>,
+    /// The line before was a divider.
+    divider: bool,
+    /// The lines since a single divider: they belong to a new session if one
+    /// names its account.
+    since: Option<Vec<usize>>,
+}
+
+impl PackageLog {
+    /// Follow the sessions of the file. A session names its account some lines
+    /// after its start, and one file can hold several. 3.x starts with two
+    /// dividers, 4.x with one; both end with one.
+    fn read(&mut self, e: &Event, accounts: &mut Accounts) -> Option<usize> {
+        let (r, m) = (re(), e.first_line());
+        if r.psadt_divider.is_match(m) {
+            if self.divider {
+                self.session = Some(accounts.open());
+                self.since = None;
+            } else {
+                self.since = Some(Vec::new());
+            }
+            self.divider = true;
+            return self.session;
+        }
+        self.divider = false;
+        if let Some(c) = r.psadt_user.captures(m) {
+            let since = self.since.take();
+            let open = self
+                .session
+                .filter(|i| since.is_none() && accounts.list[*i].evidence.is_none());
+            let i = open.unwrap_or_else(|| accounts.open());
+            let lines = since.into_iter().flatten();
+            accounts.of.extend(lines.map(|x| (x, i)));
+            accounts.list[i] = ExecContext::of_account(&c[1], e.idx);
+            self.session = Some(i);
+        }
+        if let Some(i) = self.session {
+            accounts.of.insert(e.idx, i);
+            let x = &mut accounts.list[i];
+            if x.account == Account::User && r.psadt_no_admin.is_match(m) {
+                x.elevated = Elevated::No;
+            }
+        }
+        if let Some(v) = &mut self.since {
+            v.push(e.idx);
+        }
+        self.session
     }
 }
 
@@ -207,6 +271,8 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
     }
 
+    let mut packages: HashMap<(&str, &str), PackageLog> = HashMap::new();
+
     for e in events {
         let m = e.first_line();
         let full = e.message.as_str();
@@ -219,11 +285,17 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         let is_hs = src == "healthscripts";
         let is_ime = src == "intunemanagementextension";
         if src == "psadt" {
+            let process = (e.file.as_str(), e.thread.as_str());
+            let log = packages.entry(process).or_default();
+            let session = log.read(e, &mut accounts).map(|i| &accounts.list[i]);
             if let Some(id) = psadt_app.get(&e.file).cloned() {
                 subject[e.idx] = Some(id.clone());
                 if let Some(c) = r.psadt_exit.captures(m) {
                     step(&mut flows, &id, "win32", e, "psadt-exit", &c[1], "");
                     ran(&mut flows, &id, None);
+                }
+                if let (Some(f), Some(x)) = (flows.get_mut(&id), session) {
+                    package_account(f, x, events);
                 }
             }
             continue;
@@ -681,6 +753,27 @@ fn ran(flows: &mut BTreeMap<String, Flow>, id: &str, new: Option<ExecContext>) {
                 f.execution.get_or_insert_with(ExecContext::default);
             }
         }
+    }
+}
+
+/// The account the log of a package names, for the flow of its app. What the
+/// agent said about the attempt stays; the log only adds to it.
+fn package_account(f: &mut Flow, new: &ExecContext, events: &[Event]) {
+    let from_agent = |x: &ExecContext| {
+        x.evidence
+            .and_then(|i| events.get(i))
+            .is_some_and(|e| e.source != "psadt")
+    };
+    match &mut f.execution {
+        Some(x) if from_agent(x) => {
+            if x.account == new.account && x.elevated == Elevated::Unknown {
+                x.elevated = new.elevated;
+            }
+        }
+        Some(x) => *x = new.clone(),
+        // it ran, although no line of the agent says so
+        None if new.evidence.is_some() => f.execution = Some(new.clone()),
+        None => {}
     }
 }
 

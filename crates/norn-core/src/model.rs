@@ -343,6 +343,22 @@ pub struct ExecContext {
 }
 
 impl ExecContext {
+    /// "system", "user, not elevated"; none if nothing is known. SYSTEM has
+    /// full rights, so that is not said again.
+    pub fn text(&self) -> Option<String> {
+        let rights = match self.elevated {
+            Elevated::Yes if self.account != Account::System => ", elevated",
+            Elevated::No => ", not elevated",
+            _ if self.account == Account::Unknown => return None,
+            _ => "",
+        };
+        let account = match self.account {
+            Account::Unknown => "unknown account",
+            x => x.as_str(),
+        };
+        Some(format!("{account}{rights}"))
+    }
+
     /// `name`: "system", "machine" or "user", as the logs write it.
     pub fn named(name: &str, evidence: Option<usize>) -> Self {
         let account = match name.to_ascii_lowercase().as_str() {
@@ -359,6 +375,23 @@ impl ExecContext {
             },
             user_id: None,
             evidence,
+        }
+    }
+
+    /// From the name of an account, "NT AUTHORITY\SYSTEM" or "CONTOSO\kim".
+    /// Service accounts are neither system nor user: unknown.
+    pub fn of_account(name: &str, evidence: usize) -> Self {
+        let Some((owner, account)) = name.trim().split_once('\\') else {
+            return Self::default();
+        };
+        // "NT AUTHORITY", "NT-AUTORITÄT", "AUTORITE NT": a domain has no blank
+        let authority = owner.contains(' ') || owner.starts_with("NT-");
+        let system = ["system", "système", "sistema"].contains(&account.to_lowercase().as_str());
+        match (authority, system) {
+            (true, true) => Self::named("system", Some(evidence)),
+            (true, false) => Self::default(),
+            (false, _) if account.is_empty() || account.ends_with('$') => Self::default(),
+            (false, _) => Self::named("user", Some(evidence)),
         }
     }
 }

@@ -20,6 +20,8 @@
   join type and tenant from the `system.json` of norn-collect where `dsregcmd`,
   the registry and msinfo32 say nothing (#9).
 - Files of a kind that is not read are a gap with their number and extensions (#9).
+- "Device state" says who ran `dsregcmd`: system or user and, where the output
+  tells it (after a failed hybrid join), whether with administrator rights (#45).
 - The head of the report names when the package was collected ("Collected
   (UTC)", JSON: `coords`), from the log of norn-collect or the name of an Intune
   download (`DiagLogs-…Z.zip`) (#65).
@@ -30,6 +32,13 @@
   session in its steps. JSON: `execution` per flow, remediation and run with
   `account`, `elevated`, `user_id` and `evidence` (the event that says so).
   `context` of remediations stays as it was.
+- The log of a PSAppDeployToolkit package says who ran the installation, session
+  by session, and whether administrator rights were missing. An app flow takes
+  it where the agent does not name the account, and rules with `context:` see
+  the lines of these logs (#45).
+- The accounts in the log of a PSAppDeployToolkit package ("Current User is
+  [...]", the logged on users) are masked in every report, also when nothing
+  else in the package names the user (#45).
 - **Rules can ask who ran it** (#45): `context: system | user | elevated |
   not-elevated` under `match`. It holds for the lines of an app attempt or a
   remediation run. Lines whose account the package does not state are no hits;

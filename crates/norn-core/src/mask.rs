@@ -28,6 +28,7 @@ struct Patterns {
     sid: Regex,
     user_path: Regex,
     domain_user: Regex,
+    psadt_user: Regex,
     id_guid: Regex,
     telemetry: Regex,
     any_guid: Regex,
@@ -64,6 +65,12 @@ fn pats() -> &'static Patterns {
         .unwrap(),
         domain_user: Regex::new(
             r"(?i)((?:user name is|user ?name\s*[:=]|impersonation:|logged[- ]on user\s*[:=]?|account\s*[:=]|run as\s*[:=]?|for user)\s*)([A-Za-z0-9][A-Za-z0-9_.\-]{0,30}\\[A-Za-z0-9_.\-$]{1,64})",
+        )
+        .unwrap(),
+        // PSAppDeployToolkit: "Current User is [CONTOSO\kim]", "The active logged
+        // on user [CONTOSO\kim]", "NTAccount : CONTOSO\kim"; the name can hold blanks
+        psadt_user: Regex::new(
+            r"(?i)(\b(?:users?|account)\b[^\[\]\r\n]{0,60}\[|\bNTAccount\s*:\s*)([\w.\-]{1,64})\\([^\[\]\\/:;,\r\n]{1,64})(\]|[\r\n]|$)",
         )
         .unwrap(),
         id_guid: Regex::new(&format!(
@@ -274,6 +281,15 @@ fn evt_user_value(v: &str) -> Option<(&'static str, &str)> {
     }
 }
 
+/// The same for an account "CONTOSO\kim"; "NT-AUTORITÄT\SYSTEM" stays readable,
+/// and "HKCU\Software" is no account.
+fn psadt_user_value<'a>(domain: &str, name: &'a str) -> Option<(&'static str, &'a str)> {
+    match domain.to_lowercase().as_str() {
+        "nt-autorität" | "hkcu" | "hklm" | "hku" => None,
+        _ => evt_user_value(name),
+    }
+}
+
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
 }
@@ -464,6 +480,12 @@ impl Masker {
             self.assign("account", &c[2]);
             if let Some((_, u)) = c[2].split_once('\\') {
                 self.assign("user", u);
+            }
+        }
+        for c in p.psadt_user.captures_iter(t) {
+            if let Some((kind, v)) = psadt_user_value(&c[2], &c[3]) {
+                self.assign("account", &format!("{}\\{}", &c[2], c[3].trim()));
+                self.assign(kind, v);
             }
         }
         for c in p.evt_user.captures_iter(t) {
@@ -871,6 +893,17 @@ impl Masker {
             .domain_user
             .replace_all(&out, |c: &Captures| {
                 format!("{}{}", &c[1], self.get("account", &c[2]))
+            })
+            .into_owned();
+        out = p
+            .psadt_user
+            .replace_all(&out, |c: &Captures| {
+                if psadt_user_value(&c[2], &c[3]).is_none() {
+                    return c[0].to_string();
+                }
+                let name = c[3].trim_end();
+                let account = self.get("account", &format!("{}\\{name}", &c[2]));
+                format!("{}{account}{}{}", &c[1], &c[3][name.len()..], &c[4])
             })
             .into_owned();
         out = p
@@ -1509,6 +1542,42 @@ mod tests {
         assert_eq!(m.mask(w), w);
         // learned as literals: the same user elsewhere in text
         assert_eq!(m.mask("logon by jdoe"), "logon by <user-2>");
+    }
+
+    /// The account lines of a PSAppDeployToolkit log (#45): nothing else in the
+    /// package has to name the user.
+    #[test]
+    fn psadt_accounts() {
+        for (domain, user) in [
+            ("CONTOSO", "kimdoe"),
+            ("contoso", "kim.doe"),
+            ("AzureAD", "KimDoe"),
+            ("CONTOSO", "Kim Doe"),
+            ("ZZHOST-777", "müllerkim"),
+        ] {
+            for line in [
+                format!("[Initialization] :: Current User is [{domain}\\{user}]."),
+                format!("The active logged on user [{domain}\\{user}] has a session"),
+                format!("The following users are logged on to the system: [{domain}\\{user}]."),
+                format!("NTAccount           : {domain}\\{user} "),
+            ] {
+                let o = Masker::build([line.as_str()], &[]).mask(&line);
+                assert!(!o.contains(user) && !o.contains(domain), "{o}");
+                assert!(o.contains("<account-"), "{o}");
+                // not learned before: masked all the same
+                let o = Masker::build(["other"], &[]).mask(&line);
+                assert!(!o.contains(user) && !o.contains(domain), "{o}");
+            }
+        }
+        for line in [
+            "Current User is [NT AUTHORITY\\SYSTEM]",
+            "Current User is [NT-AUTORITÄT\\SYSTEM]",
+            "the user [Install] has no\\path",
+            "for the user [HKCU\\Software]",
+            "for the user [C:\\Temp] and [HKLM\\SOFTWARE\\Contoso]",
+        ] {
+            assert_eq!(Masker::build([line], &[]).mask(line), line);
+        }
     }
 
     /// Issue #11: with many names the pattern of all of them could not be built,
