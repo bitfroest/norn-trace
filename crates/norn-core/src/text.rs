@@ -224,7 +224,14 @@ fn wide_run(bytes: &[u8]) -> Option<Wide> {
         let behind_line = first < nul && bytes[first] == b'\n';
         let ends = nul + be * 2 == bytes.len();
         let big = marked([0xFE, 0xFF], nul) || le < RUN || behind_line || ends;
-        let found = if be >= RUN && big {
+        // with a frame both orders can fit: the right one begins with the line
+        let rows = [(nul, true), (first, false)]
+            .map(|(at, le)| line_row(bytes, at, le).map(|(at, n)| (at, n, le)));
+        let begins = |at: usize| at == 0 || matches!(bytes[at - 1], b'\n' | 0xFE | 0xFF);
+        let row = rows.iter().flatten().find(|r| begins(r.0));
+        let found = if let Some(row) = row.or(rows.iter().flatten().next()) {
+            Some(*row)
+        } else if be >= RUN && big {
             Some((nul, be, false))
         } else if le >= RUN {
             Some((first, le, true))
@@ -257,6 +264,39 @@ fn wide_run(bytes: &[u8]) -> Option<Wide> {
         }
         at = nul + 1;
     }
+}
+
+/// Start and length of a row of `─` at `at`, with the corners of a frame and the
+/// Latin characters behind it. U+2500 has its NUL on the other side than Latin
+/// characters: read with the wrong byte order the row is one of `%`, but what
+/// follows it is no text then.
+fn line_row(bytes: &[u8], at: usize, le: bool) -> Option<(usize, usize)> {
+    let corner = |i: usize| {
+        bytes
+            .get(i..i + 2)
+            .is_some_and(|p| unit(p, le) >> 8 == 0x25)
+    };
+    let pairs = bytes[at..].chunks_exact(2);
+    let row = pairs.take_while(|p| unit(p, le) == 0x2500).count();
+    let mut end = at + row * 2;
+    end += if corner(end) { 2 } else { 0 };
+    let behind = pairs_len(&bytes[end..], le);
+    if row < RUN || behind == 0 {
+        return None;
+    }
+    let before = |i: &usize| corner(*i) && (*i == 0 || bytes[i - 1] == b'\n');
+    let start = at.checked_sub(2).filter(before).unwrap_or(at);
+    Some((start, (end - start) / 2 + behind))
+}
+
+/// A row of one sign (bullets, an ellipsis) or of box drawing in UTF-16 whose
+/// bytes are all ASCII. No line of a log has a `%` or the same two characters
+/// over and over; next to UTF-16 the row belongs to it.
+fn wide_row(bytes: &[u8], le: bool) -> bool {
+    let units = || bytes.chunks_exact(2).map(|p| unit(p, le));
+    let n = bytes.len() / 2;
+    let one = |u: u16| matches!(u, 0x2010..=0x2027 | 0x2030..=0x27BF) && units().all(|v| v == u);
+    n >= RUN / 2 && units().all(|u| u >> 8 == 0x25) || n >= RUN && units().next().is_some_and(one)
 }
 
 /// CR and LF in UTF-16.
@@ -325,7 +365,8 @@ fn can_be_wide(bytes: &[u8], le: bool) -> bool {
     let small = bytes.iter().filter(|b| matches!(b, b'a'..=b'z' | b' '));
     // a control character is no text in 8 bits (a dash in UTF-16 is 13 20)
     let control = |b: &u8| b.is_ascii_control() && *b != b'\t';
-    let narrow = !bytes.iter().any(control)
+    let narrow = !wide_row(bytes, le)
+        && !bytes.iter().any(control)
         && (std::str::from_utf8(bytes).is_ok() || small.count() * 2 >= bytes.len());
     let letters = |c: char| {
         matches!(c, '\t' | ' '..='~' | '\u{A0}'..='\u{6FF}' | '\u{900}'..='\u{E7F}'
@@ -751,5 +792,52 @@ mod tests {
     fn cp437_names() {
         assert_eq!(decode_name(&[0x84, 0x41]), "äA");
         assert_eq!(decode_name("ä.log".as_bytes()), "ä.log");
+    }
+
+    /// A row of one sign outside ASCII among the first lines of the appended
+    /// part (#7), whose bytes are letters and signs of 8-bit text.
+    #[test]
+    fn rows_of_a_sign_behind_a_seam() {
+        for unit in [u16::to_le_bytes, u16::to_be_bytes] {
+            let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(unit).collect() };
+            for sign in ["═", "─", "━", "█", "•", "■", "…", "–", "→"] {
+                let row = sign.repeat(30);
+                let mut tails = vec![
+                    format!("{row}\r\nStart of the log\r\n"),
+                    format!("Start of the log\r\n{row}\r\nmore lines\r\n"),
+                    format!("{row} Title {row}\r\nmore lines\r\n"),
+                    format!("Start of the log\r\n{row}"),
+                    format!("{row}\r\n"),
+                ];
+                if "═─━".contains(sign) {
+                    tails.extend([
+                        format!("╔{row}╗\r\n║ Title\r\n╚{row}╝\r\n"),
+                        format!("┌{row}┐\r\nTitle\r\n└{row}┘\r\n"),
+                    ]);
+                }
+                for tail in tails {
+                    for head in ["a line in 8 bits\r\n", "an odd line in 8 bits\n\n"] {
+                        let file = [head.as_bytes(), &wide(&tail)].concat();
+                        assert_eq!(decode_counted(&file), (format!("{head}{tail}"), 0));
+                    }
+                }
+            }
+            // such a row in 8 bits stays what it is
+            for row in [
+                "%%%%%%%%%%%%",
+                "& & & & & & & & & ",
+                "P%P%P%P%P%P%P%P%",
+                "- - - - - - - - - -",
+            ] {
+                let head = format!("a line of a log in 8 bits\r\n{row}\r\n");
+                let file = [
+                    head.as_bytes(),
+                    &wide("Start of the log\r\n%%%%%%%%%%\r\nend"),
+                ]
+                .concat();
+                let want = format!("{head}Start of the log\r\n%%%%%%%%%%\r\nend");
+                assert_eq!(decode_counted(&file), (want, 0));
+            }
+        }
     }
 }
