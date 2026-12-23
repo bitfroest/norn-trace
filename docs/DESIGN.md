@@ -62,10 +62,9 @@ needs a reason in its pull request.
      an evtx or ETL file is listed with the search term alone: the bytes next
      to it have no name to tell a secret by. In other binary files the text
      around a hit is scanned 4096 characters to each side before 90 are shown,
-     64 KB where it goes on, and past that only the search term is shown;
-     when a run without a blank reaches from the edge of that part into the
-     shown one, it may be the rest of a secret, and the term stands alone. It
-     does so too on a line of nothing but 32 or more characters of base64: that
+     64 KB where the text goes on. In a text longer than that the shown part
+     may be the rest of a secret, and the term stands alone. It does so too on
+     a line of nothing but 32 or more characters of base64: that
      may be a line of a private key.
    - A quote that is not closed on its line takes the value to the end of the
      line, or to the closing quote when it stands at most 8 lines and 4 KB
