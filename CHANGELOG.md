@@ -90,6 +90,9 @@
   to it "reveal" or "redact", without the eye and monkey icons (#76).
 
 ### Fixed
+- A password by position or told in words behind an open quote is judged again
+  when a value further on its line was replaced: one pass finds what so far only
+  a second one did (#97).
 - Lines without an app id right after the rotation of an agent log are assigned
   to the app of their thread; an exit code there was lost (#39).
 - The assessment of a finding, the KB list and the timelines around the blockers

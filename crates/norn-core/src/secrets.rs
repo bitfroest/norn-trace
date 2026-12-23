@@ -1399,6 +1399,9 @@ fn key_lines_len(rest: &str) -> usize {
     end
 }
 
+/// So often at most are the values without a separator judged again.
+const JUDGED_AGAIN: usize = 4;
+
 /// Every step in turn; each gives a new text only when it replaced something.
 fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
     let p = pats();
@@ -1428,6 +1431,21 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
     step!(mask_values(&out, &p.switch, put));
     step!(mask_values(&out, &p.kv, put));
     step!(forms::mask_prose(&out, put));
+    // A value behind an open quote that has no name with a separator (by
+    // position, told in words) is judged by what follows on its line: again
+    // when a value further on was replaced.
+    for _ in 0..JUDGED_AGAIN {
+        let mut changed = false;
+        for step in [forms::mask_positional, forms::mask_prose] {
+            if let Some(text) = step(&out, put).filter(|text| *text != *out) {
+                out = Cow::Owned(text);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     for (re, kind) in [(&p.aws, "cloud-key"), (&p.bitlocker, "recovery-password")] {
         step!(replaced(
             re.replace_all(&out, |c: &Captures| put(kind, &c[0]))
