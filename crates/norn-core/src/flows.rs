@@ -359,8 +359,11 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         if e.source == "intunemanagementextension" && r.agent_start.is_match(full) {
             agent_starts.push(e.idx);
             attempts.clear();
+            // the numbers of the threads are given anew
+            ctx.clear();
             sessions.clear();
             old.clear();
+            unmet.clear();
         }
         let key = (log_of(e), e.thread.clone());
         let src = e.source.as_str();
@@ -910,10 +913,12 @@ fn history(f: &mut Flow, assigned: Option<&Stage>, names: &BTreeMap<String, Stri
             }
         }
     }
-    // a dependency that stands in the way since then
-    let since = f.attempts.last().map_or(0, |a| a.last);
+    // a dependency that stands in the way since the last attempt or check
+    let checked = steps.iter().rev().find(|s| s.kind == "detection");
+    let since = f.attempts.last().map(|a| a.last);
+    let since = since.max(checked.map(|s| s.event));
     if let Some(s) = steps.iter().rev().find(|s| s.kind == "dependency") {
-        if s.event > since || f.attempts.is_empty() {
+        if Some(s.event) > since {
             let id = s.detail.split_whitespace().nth(2).unwrap_or_default();
             out.push(Stage {
                 name: "Dependency".into(),

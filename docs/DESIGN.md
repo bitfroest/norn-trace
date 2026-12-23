@@ -116,7 +116,8 @@ needs a reason in its pull request.
 - An attempt is known by app, revision and session. The session is the
   `userId` of `Processing user session N` on the same thread; the revision
   comes from the handler lines or the `IMECache\<app>_<revision>` folder. A
-  thread keeps app and session over the rotation of its log.
+  thread keeps app and session over the rotation of its log, but not over a
+  restart of the agent.
 - What was open ends with `[V3Processor] Processing subgraph with app ids: …`
   (the agent begins to process the app) and with a start of the agent. A second
   launch inside one handler (return code "Retry") is an attempt of its own.

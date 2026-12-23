@@ -826,6 +826,28 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_number_means_nothing_after_a_restart() {
+        let bare = "[Win32App] lpExitCode is defined as Success!".to_string();
+        let part = |file, from, lines: Vec<String>| {
+            let lines: Vec<(u32, String)> = lines.into_iter().map(|l| (5, l)).collect();
+            log("appworkload", file, from, &lines)
+        };
+        let old = part("Logs/AppWorkload-20260115-080100.log", 0, check());
+        let new = part("Logs/AppWorkload.log", 90, vec![bare]);
+        let last = |f: &Flow| f.steps.last().unwrap().kind.clone();
+        let same = flow([old.clone(), new.clone()].concat());
+        assert_eq!(last(&same), "exit-mapping");
+        let start = log(
+            "intunemanagementextension",
+            "Logs/IntuneManagementExtension.log",
+            60,
+            &[(1, "Agent Started in OnStart".into())],
+        );
+        let restarted = flow([old, start, new].concat());
+        assert_ne!(last(&restarted), "exit-mapping");
+    }
+
+    #[test]
     fn a_retry_inside_the_handler_is_an_attempt_of_its_own() {
         let launch = vec![
             "[Win32App] ===Step=== Execute retry 1".to_string(),
@@ -1171,6 +1193,10 @@ mod tests {
         assert!(f.attempts.is_empty());
         assert_eq!(f.outcome, "Not detected");
         assert_eq!(f.steps.last().unwrap().detail, format!("by app {NEEDED}"));
+
+        // a check that came later without a block: nothing stands in the way
+        let f = agent(5, &cat(&[check(), blocked(NEEDED), check()]));
+        assert!(f.history.iter().all(|s| s.name != "Dependency"));
 
         // an attempt that came later is not blocked any more
         let f = agent(
