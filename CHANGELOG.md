@@ -35,6 +35,11 @@
   table stands above the gaps, in the reports, the LLM export and the window.
   JSON: `areas` and `summary.coverage`. A file that could not be unpacked or is
   too large names its source in the gap.
+- **Findings name the gaps that concern them** (#44): a source the finding was
+  read from, or needs for its conclusion, is damaged or cut off, or a needed one
+  is missing. The confidence is then one level lower, never below possible; what
+  its own entries confirm stays confirmed. Rules say what they need with
+  `needs_sources`. JSON: `gaps` per finding.
 - **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
   not decoded, not read, time, collector. The reports and the window list the
   gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`

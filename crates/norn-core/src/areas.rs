@@ -102,6 +102,34 @@ pub fn db() -> &'static Areas {
 }
 
 impl Areas {
+    /// Is there a source of this id whose absence is a gap?
+    pub fn is_reported(&self, id: &str) -> bool {
+        self.sources.iter().any(|x| x.id == id && x.gap.is_some())
+    }
+
+    /// The gaps that concern a finding. `needs`: ids of the sources its
+    /// conclusion needs; `read`: names of the sources its entries come from.
+    /// A missing source counts only if it is needed: the entries are there, so
+    /// another file that could have held them says nothing against them.
+    pub fn concerning<'a>(&self, needs: &[String], read: &[&str], gaps: &'a [Gap]) -> Vec<&'a Gap> {
+        let needed: Vec<&Expected> = self
+            .sources
+            .iter()
+            .filter(|x| needs.contains(&x.id))
+            .collect();
+        gaps.iter()
+            .filter(|g| match g.kind {
+                GapKind::Missing => needed
+                    .iter()
+                    .any(|x| x.names.iter().all(|n| g.sources.contains(n))),
+                GapKind::Damaged | GapKind::Cut => g.sources.iter().any(|s| {
+                    read.contains(&s.as_str()) || needed.iter().any(|x| x.source.is_match(s))
+                }),
+                _ => false,
+            })
+            .collect()
+    }
+
     /// The level of every area. `names`: the logical names of the sources that
     /// were found; `gaps`: what is wrong with them.
     pub fn levels(&self, names: &[&str], gaps: &[Gap]) -> Vec<AreaLevel> {
@@ -289,6 +317,42 @@ mod tests {
         assert_eq!(lost[4], "restarts: missing (System event log: damaged)");
         let large = levels(&all, &[(GapKind::NotRead, "evtx:system")]);
         assert_eq!(large[4], "restarts: partly (System event log: not read)");
+    }
+
+    #[test]
+    fn gaps_that_concern_a_finding() {
+        let gap = |kind, sources: &[&str]| Gap {
+            kind,
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            what: sources.join("+"),
+            why: String::new(),
+            impact: String::new(),
+        };
+        let gaps = [
+            gap(GapKind::Missing, &["evtx:system"]),
+            gap(GapKind::Missing, &["appworkload"]),
+            gap(GapKind::Damaged, &["healthscripts"]),
+            gap(GapKind::Cut, &["evtx:system"]),
+            gap(GapKind::NotDecoded, &["healthscripts"]),
+        ];
+        let of = |needs: &[&str], read: &[&str]| -> Vec<(GapKind, String)> {
+            let needs: Vec<String> = needs.iter().map(|s| s.to_string()).collect();
+            let found = db().concerning(&needs, read, &gaps);
+            found.iter().map(|g| (g.kind, g.what.clone())).collect()
+        };
+        assert_eq!(of(&[], &["intunemanagementextension"]), []);
+        // missing: only if needed; an older agent has the main log
+        assert_eq!(of(&["ime"], &["appworkload"]), []);
+        let system = "evtx:system".to_string();
+        assert_eq!(
+            of(&["system-log"], &[]),
+            [(GapKind::Missing, system.clone()), (GapKind::Cut, system)]
+        );
+        // damaged: the source its lines are from
+        assert_eq!(
+            of(&[], &["healthscripts"]),
+            [(GapKind::Damaged, "healthscripts".to_string())]
+        );
     }
 
     #[test]

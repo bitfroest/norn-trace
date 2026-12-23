@@ -251,6 +251,9 @@ pub struct Finding {
     /// How well the package supports the cause, and why.
     pub confidence: crate::assess::Confidence,
     pub confidence_reason: String,
+    /// Gaps of the package that concern it: a source it needs is missing, or
+    /// one it needs or was read from is damaged or cut off.
+    pub gaps: Vec<String>,
     /// "Cause" only if it is confirmed, else "Likely/Possible cause".
     pub cause_label: String,
     /// What the finding means for this package, in a sentence ("" if there is

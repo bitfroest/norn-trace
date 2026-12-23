@@ -28,6 +28,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
     rules: [OTHER-RULE]
     within: 60                 #   minutes before or after; otherwise context
     without: "..."           #   sentence for that case
+  needs_sources: [system-log] # optional: ids of data/areas.yaml the conclusion needs; missing, damaged or
+                               #   cut off, the finding is rated one level lower
   matters_with: [OTHER-RULE]  # optional: noise unless one of these failed with the same code
   matters_with_text: "..."   #   what these rules stand for
   confidence: probable        # confirmed | probable | possible: how well a hit supports the cause

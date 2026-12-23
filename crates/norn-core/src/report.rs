@@ -373,6 +373,9 @@ fn is_plain_value(s: &str) -> bool {
     number(s) || guid(s.trim_matches(['{', '}']))
 }
 
+/// Gaps named in one finding; the others are counted.
+const MAX_FINDING_GAPS: usize = 3;
+
 pub fn build(a: &Analysis, masked: bool) -> Report {
     let m = |s: &str| {
         if masked {
@@ -449,10 +452,23 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             code_info.extend(own);
         }
         let severity = h.severity(&a.rules);
-        let (confidence, confidence_reason) = crate::assess::confidence(r, h);
         let mut lines: Vec<usize> = h.lines().collect();
         lines.sort();
         lines.dedup();
+        let mut read: Vec<&str> = (lines.iter().filter_map(|&i| a.events.get(i)))
+            .map(|e| e.source.as_str())
+            .collect();
+        read.sort();
+        read.dedup();
+        let concerning = crate::areas::db().concerning(&r.def.needs_sources, &read, &a.gaps);
+        let mut gaps: Vec<String> = (concerning.iter().take(MAX_FINDING_GAPS))
+            .map(|g| m(&format!("{}: {}", g.what, g.why)))
+            .collect();
+        if concerning.len() > gaps.len() {
+            gaps.push(format!("{} more", concerning.len() - gaps.len()));
+        }
+        let (confidence, confidence_reason) =
+            crate::assess::with_gaps(crate::assess::confidence(r, h), &gaps);
         let sources = origins(a, &lines, masked);
         findings.push(Finding {
             rule_id: r.def.id.clone(),
@@ -480,6 +496,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             standing: h.standing,
             confidence,
             confidence_reason,
+            gaps,
             cause_label: confidence.cause_label().into(),
             assessment: if h.note.is_empty() {
                 r.def.reason.clone()
