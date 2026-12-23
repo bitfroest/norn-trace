@@ -80,7 +80,7 @@ Since 0.4.0 the window and the CLI are in English.
     as small chips in the HTML report and the window; copied text keeps
     `<kind-N>`.
 - **New in 0.5.0:** a tidier window.
-  - **Coordinates bar** at the top: host name, OS and build, user (UPN),
+  - **Coordinates bar** at the top: host name, OS and build, serial number, user (UPN),
     tenant, Entra and Intune device ID, period (UTC) and package name, each
     copyable with one click, plus "copy all" as a text block (more: FQDN,
     model, join type, tenant ID). Taken from `dsregcmd /status`, msinfo32,

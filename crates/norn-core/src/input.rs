@@ -358,6 +358,8 @@ pub struct Bundle {
     pub archives: Vec<(String, String, usize)>,
     /// Members that were skipped as irrelevant (count).
     pub skipped: usize,
+    /// The skipped members by file name extension ("" = none or an unusual one).
+    pub skipped_ext: std::collections::BTreeMap<String, usize>,
     /// "(NN) No Results - Error [0x...] <what>" entries of an Intune diagnostics ZIP.
     pub no_results: Vec<(String, u32)>,
     /// Read ETL payloads (off with --no-etl).
@@ -385,6 +387,34 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    /// Count a member that is of no known kind.
+    fn skip(&mut self, name: &str) {
+        self.skipped += 1;
+        let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        // a long or odd one may be part of a name (host, user) and stays out
+        let ext = base
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .filter(|e| (1..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap_or_default();
+        *self.skipped_ext.entry(ext).or_default() += 1;
+    }
+
+    /// The texts a collector wrote from its `system.json` are no logs.
+    fn collector_texts(&mut self) {
+        let roots = crate::collector::roots(&self.files);
+        if roots.is_empty() {
+            return;
+        }
+        let is_text = |p: &str| roots.iter().any(|r| crate::collector::is_system_text(p, r));
+        for f in self.files.iter_mut().filter(|f| is_text(&f.path)) {
+            f.kind = FileKind::Data;
+        }
+        for t in self.tree.iter_mut().filter(|t| is_text(&t.path)) {
+            t.kind = kind_label(Some(FileKind::Data));
+        }
+    }
+
     /// Whether the bytes of an irrelevant member should be read at all.
     fn wants_contents(&self) -> bool {
         self.keep_contents || self.workdir.is_some()
@@ -503,7 +533,8 @@ pub fn classify(name: &str) -> Option<FileKind> {
     if base.ends_with(".etl") || is_rotated_etl(base) {
         return Some(FileKind::Etl);
     }
-    if base.ends_with(".log") || base.ends_with(".txt") || base.ends_with(".lo_") {
+    let text = unrotated(base);
+    if [".log", ".txt", ".lo_"].iter().any(|x| text.ends_with(x)) {
         return Some(FileKind::Log);
     }
     if [".xml", ".json", ".html", ".htm", ".csv"]
@@ -513,6 +544,21 @@ pub fn classify(name: &str) -> Option<FileKind> {
         return Some(FileKind::Data);
     }
     None
+}
+
+/// Name of a text log without what a rotation put behind it ("x.log.1",
+/// "x.log.old", "x.txt.bak"); any other name as it is. Lower case expected.
+pub fn unrotated(base: &str) -> &str {
+    match base.rsplit_once('.') {
+        Some((stem, n))
+            if (stem.ends_with(".log") || stem.ends_with(".txt"))
+                && (matches!(n, "old" | "bak")
+                    || (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            stem
+        }
+        _ => base,
+    }
 }
 
 /// Rotated ETL file of a circular/sequential session ("CloudExperienceHostOobe.etl.003").
@@ -570,6 +616,7 @@ pub fn collect_into(
             read_path_file(p, &name, &mut b, 0);
         }
     }
+    b.collector_texts();
     Ok(b)
 }
 
@@ -625,7 +672,7 @@ fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
         return;
     }
     let Some(kind) = classify(logical).or_else(|| is_cab(logical).then_some(FileKind::Log)) else {
-        b.skipped += 1;
+        b.skip(logical);
         b.record_on_disk(logical, None, p, size);
         return;
     };
@@ -748,7 +795,7 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
         }
         let nested = is_zip(&name) || is_cab(&name);
         let Some(kind) = classify(&name).or(nested.then_some(FileKind::Log)) else {
-            b.skipped += 1;
+            b.skip(&member);
             if b.wants_member(&member) && f.size() <= MAX_FILE {
                 let mut data = Vec::with_capacity(f.size() as usize);
                 if f.read_to_end(&mut data).is_ok() {
@@ -807,7 +854,7 @@ fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         let member = format!("{logical}/{clean}");
         let nested = is_zip(&clean) || is_cab(&clean);
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
-            b.skipped += 1;
+            b.skip(&member);
             if b.wants_member(&member) && (m.size as u64) <= MAX_FILE {
                 extra.push((i, member));
             } else {
@@ -918,7 +965,7 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         let member = format!("{logical}/{clean}");
         let nested = is_zip(&clean) || is_cab(&clean);
         let Some(kind) = classify(&clean).or(nested.then_some(FileKind::Log)) else {
-            b.skipped += 1;
+            b.skip(&member);
             let mut buf = Vec::new();
             let ok = b.wants_member(&member)
                 && (size as u64) <= MAX_FILE
@@ -1004,6 +1051,34 @@ mod tests {
         assert_eq!(b.no_results.len(), 1);
         assert_eq!(b.no_results[0].1, 0x8007_0003);
         assert_eq!(b.skipped, 1);
+        assert_eq!(b.skipped_ext.get("png"), Some(&1));
+    }
+
+    #[test]
+    fn rotated_log_names() {
+        for n in [
+            "x/Setup.log.1",
+            "x.LOG.0012",
+            "x.log.old",
+            "x.txt.bak",
+            "a.b.log.OLD",
+        ] {
+            assert_eq!(classify(n), Some(FileKind::Log), "{n}");
+        }
+        for n in [
+            "x.bak",
+            "x.out",
+            "x.old",
+            "x.dll.1",
+            "x.log.12345",
+            "x.log.gz",
+            "x.log.",
+            ".1",
+        ] {
+            assert_eq!(classify(n), None, "{n}");
+        }
+        assert_eq!(classify("x.etl.003"), Some(FileKind::Etl));
+        assert_eq!(classify("x.json.old"), None);
     }
 
     #[test]

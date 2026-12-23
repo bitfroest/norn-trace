@@ -1035,6 +1035,95 @@ fn offset_of_the_collector_sorts_text_logs() {
     );
 }
 
+/// What the collector knows about the device (serial number, host, user,
+/// tenant) is masked in every view of the masked report: coordinates, findings,
+/// the rendered pages and the files as the Explorer shows them (#9).
+#[test]
+fn facts_of_the_collector_are_masked_everywhere() {
+    let (host, serial, upn, tenant) = (
+        "PC-4711",
+        "ZX81K4711",
+        "kim@contoso.example",
+        "Contoso Test",
+    );
+    let (tenant_id, device_id) = (
+        "11111111-2222-4333-8444-555555555555",
+        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    let system = serde_json::json!({
+        "device": {"hostname": host, "manufacturer": "Contoso", "model": "Book 5", "serial": serial},
+        "windows": {"product_name": "Microsoft Windows 11 Enterprise", "build": "26100"},
+        "user": {"upn": upn},
+        "entra": {"AzureAdJoined": "YES", "DomainJoined": "NO", "TenantName": tenant,
+                  "TenantId": tenant_id, "DeviceId": device_id}
+    });
+    let log = serde_json::json!({"engine": "norn-collect", "steps": [], "files": []});
+    let device = format!("hostname: {host}\nserial: {serial}\nuser: {upn}\ntenant: {tenant} ({tenant_id})\ndevice id: {device_id}\n");
+    let ime: String = (0..3)
+        .map(|i| {
+            format!("<![LOG[Sync {i} failed for {upn} on {host} (serial {serial}), tenant {tenant} {tenant_id}, device {device_id}]LOG]!><time=\"10:00:0{i}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"3\" thread=\"5\" file=\"\">\r\n")
+        })
+        .collect();
+    let input = tmp("collector-facts-masked").join("T1.zip");
+    let files = [
+        ("collector-log.json", log.to_string().into_bytes()),
+        ("system.json", system.to_string().into_bytes()),
+        ("Diagnostics/Device.txt", device.into_bytes()),
+        ("Logs/IME/IntuneManagementExtension.log", ime.into_bytes()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let values = [host, serial, upn, tenant, tenant_id, device_id];
+
+    let plain = crate::report::to_json(&crate::report::build(&a, false));
+    let masked = crate::report::build(&a, true);
+    let mut views = vec![
+        ("report", crate::report::to_json(&masked)),
+        ("html", crate::render::html(&masked)),
+        ("markdown", crate::render::markdown(&masked)),
+        ("llm", crate::render::llm(&masked)),
+    ];
+    for t in explore::tree(&a, true) {
+        let v = explore::open(&a, t.id, true).unwrap();
+        let rows: Vec<&str> = v.rows.iter().map(|r| r.text.as_str()).collect();
+        views.push((
+            "file",
+            format!("{} {}\n{}", t.path, v.note, rows.join("\n")),
+        ));
+    }
+    assert!(views.len() >= 8, "{}", views.len());
+    for v in values {
+        // the test would say nothing if the value were not there in plain
+        assert!(plain.contains(v), "{v} missing in the plain report");
+        for (name, text) in &views {
+            assert!(
+                !text.contains(v),
+                "{v} readable in the masked {name}:\n{text:.600}"
+            );
+        }
+    }
+    // each is a coordinate with a placeholder of its own
+    for k in [
+        "host",
+        "serial",
+        "upn",
+        "tenant",
+        "tenant_id",
+        "entra_device_id",
+    ] {
+        let c = masked.coords.iter().find(|c| c.key == k);
+        let v = c.map(|c| c.value.as_str()).unwrap_or_default();
+        assert!(
+            v.starts_with('<') && v.ends_with('>'),
+            "{k} not masked: {v:?}"
+        );
+    }
+}
+
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]
@@ -1845,4 +1934,103 @@ fn bytes_that_are_no_text_become_a_gap() {
     })
     .unwrap();
     assert!(a.gaps.iter().all(|g| !g.why.contains("not decodable")));
+}
+
+/// Rotated logs are read, what is not read is counted, and the facts of the
+/// collector fill the coordinates (#9).
+#[test]
+fn rotated_logs_and_facts_of_the_collector() {
+    let ime = |m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:00.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n").into_bytes()
+    };
+    let system = serde_json::json!({
+        "device": {"hostname": "PC-4711", "manufacturer": "Contoso", "model": "Book 5", "serial": "ZX81K4711"},
+        "windows": {"product_name": "Microsoft Windows 11 Enterprise", "build": "26100", "ubr": "4321", "display_version": "24H2"},
+        "user": {"upn": "kim@contoso.example", "process_user": "CONTOSO\\kim"},
+        "entra": {"AzureAdJoined": "YES", "DomainJoined": "NO", "TenantName": "Contoso Test"}
+    });
+    let updates = "history:\n  [1]\n    title: Update A\n    result: failed\n  [2]\n    title: Update B\n    result: failed\n";
+    let run = |name: &str, engine: &str| {
+        let log = serde_json::json!({"engine": engine, "steps": [], "files": []});
+        let input = tmp(name).join("T1.zip");
+        let files = [
+            ("collector-log.json", log.to_string().into_bytes()),
+            ("system.json", system.to_string().into_bytes()),
+            (
+                "Diagnostics/WindowsUpdates.txt",
+                updates.as_bytes().to_vec(),
+            ),
+            (
+                "Logs/IME/IntuneManagementExtension.log.1",
+                ime("older entry"),
+            ),
+            ("Logs/IME/IntuneManagementExtension.log", ime("newer entry")),
+            ("Screenshots/1.png", b"x".to_vec()),
+            ("Logs/IME/copy.PC-4711", b"x".to_vec()),
+        ];
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let a = run("rotated", "norn-collect");
+    let of_ime = a
+        .events
+        .iter()
+        .filter(|e| e.source == "intunemanagementextension");
+    assert_eq!(of_ime.count(), 2, "{:?}", a.sources);
+    let gap = a
+        .gaps
+        .iter()
+        .find(|g| g.what.starts_with("2 file(s)"))
+        .expect("gap");
+    assert!(
+        gap.why.contains(".png: 1") && gap.why.contains("others: 1"),
+        "{gap:?}"
+    );
+    assert!(!gap.why.contains("4711"), "{gap:?}");
+    // the text of the update history is no log
+    assert!(!a
+        .events
+        .iter()
+        .any(|e| e.file.ends_with("WindowsUpdates.txt")));
+    let tree = |n: &str| a.tree.iter().find(|t| t.path.ends_with(n)).unwrap().kind;
+    assert_eq!(
+        (tree("WindowsUpdates.txt"), tree(".log.1")),
+        ("data", "log")
+    );
+    let get = |k: &str| {
+        let c = a.coords.iter().find(|c| c.key == k);
+        c.map(|c| c.value.as_str()).unwrap_or_default()
+    };
+    for (k, v) in [
+        ("host", "PC-4711"),
+        ("os", "Microsoft Windows 11 Enterprise"),
+        ("build", "26100.4321 (24H2)"),
+        ("model", "Contoso Book 5"),
+        ("serial", "ZX81K4711"),
+        ("upn", "kim@contoso.example"),
+        ("join", "Entra joined"),
+        ("tenant", "Contoso Test"),
+    ] {
+        assert_eq!(get(k), v, "{k}");
+    }
+    let masked = format!("{:?}", crate::report::build(&a, true).coords);
+    for v in ["4711", "kim@", "Contoso Test"] {
+        assert!(!masked.contains(v), "{masked}");
+    }
+
+    // the same names from another tool are left alone
+    let a = run("rotated-other", "other");
+    assert!(a
+        .events
+        .iter()
+        .any(|e| e.file.ends_with("WindowsUpdates.txt")));
+    assert!(
+        !a.coords.iter().any(|c| c.key == "serial"),
+        "{:?}",
+        a.coords
+    );
 }

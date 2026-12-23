@@ -154,7 +154,8 @@ pub fn source_name(path: &str, kind: FileKind) -> String {
                         .to_ascii_lowercase()
                 );
             }
-            let stem = base.rsplit_once('.').map(|x| x.0).unwrap_or(&base);
+            let base = crate::input::unrotated(&base);
+            let stem = base.rsplit_once('.').map(|x| x.0).unwrap_or(base);
             let stem = re_copy().replace(stem, "");
             re_rot().replace(&stem, "").to_string()
         }
@@ -534,6 +535,13 @@ mod tests {
             source_name("EventLogs/System~2.evtx", FileKind::Evtx),
             "evtx:system"
         );
+        // rotated and renamed logs (#9)
+        for l in [
+            "IntuneManagementExtension.log.1",
+            "IntuneManagementExtension~2.log.old",
+        ] {
+            assert_eq!(n(&format!("Logs/IME/{l}")), "intunemanagementextension");
+        }
         // only a number at the very end counts
         assert_eq!(n("Logs/x/setup~beta.log"), "setup~beta");
         assert_eq!(n("Logs/x/PROGRA~1.log"), "progra");

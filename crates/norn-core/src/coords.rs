@@ -26,6 +26,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("os", "OS"),
     ("build", "Build"),
     ("model", "Model"),
+    ("serial", "Serial number"),
     ("join", "Join type"),
     ("upn", "User (UPN)"),
     ("enrollment", "Enrollment"),
@@ -177,7 +178,7 @@ impl Facts {
                     continue;
                 }
                 "tenant" => "tenant",
-                "tenant_id" | "entra_device_id" | "intune_device_id" => "id",
+                "tenant_id" | "entra_device_id" | "intune_device_id" | "serial" => "id",
                 _ => continue,
             };
             out.push((kind.to_string(), c.value));
@@ -189,6 +190,7 @@ impl Facts {
 pub const SRC_DSREG: &str = "dsregcmd /status";
 pub const SRC_MSINFO: &str = "msinfo32 (system summary)";
 pub const SRC_EVTX: &str = "event logs (Computer field)";
+pub const SRC_COLLECTOR: &str = "collector (system.json)";
 
 /// Facts from `dsregcmd /status`.
 pub fn from_dsreg(ds: &DsregState) -> Vec<Fact> {
@@ -203,8 +205,14 @@ pub fn from_dsreg(ds: &DsregState) -> Vec<Fact> {
     add("tenant", 0, "TenantName");
     add("tenant_id", 0, "TenantId");
     add("upn", 1, "UserEmail");
-    let yes = |k: &str| ds.get(k).is_some_and(|x| x.eq_ignore_ascii_case("YES"));
-    let join = if ds.get("AzureAdJoined").is_none() {
+    v.extend(join_type(|k| ds.get(k)).and_then(|j| Fact::new("join", 0, j, SRC_DSREG)));
+    v
+}
+
+/// Join type from the fields of `dsregcmd /status`.
+fn join_type<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<&'static str> {
+    let yes = |k: &str| get(k).is_some_and(|x| x.eq_ignore_ascii_case("YES"));
+    if get("AzureAdJoined").is_none() {
         None
     } else if yes("AzureAdJoined") && yes("DomainJoined") {
         Some("Hybrid Entra joined")
@@ -216,11 +224,68 @@ pub fn from_dsreg(ds: &DsregState) -> Vec<Fact> {
         Some("Entra registered")
     } else {
         Some("not joined")
-    };
-    if let Some(j) = join.and_then(|j| Fact::new("join", 0, j, SRC_DSREG)) {
-        v.push(j);
     }
-    v
+}
+
+/// Facts from the `system.json` of norn-collect. They fill what `dsregcmd`,
+/// the registry and msinfo32 leave open.
+pub fn from_system(text: &str) -> Vec<Fact> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+    else {
+        return Vec::new();
+    };
+    let get = |section: &str, key: &str| {
+        v.get(section)
+            .and_then(|s| s.get(key))
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+    };
+    let mut out = Vec::new();
+    let mut add = |key, prio, v: Option<&str>| {
+        out.extend(v.and_then(|v| Fact::new(key, prio, v, SRC_COLLECTOR)));
+    };
+    add("host", 2, get("device", "hostname"));
+    add("os", 1, get("windows", "product_name"));
+    let build = get("windows", "build").map(|b| {
+        let ubr = get("windows", "ubr").map_or(String::new(), |u| format!(".{u}"));
+        let name = get("windows", "display_version").map_or(String::new(), |d| format!(" ({d})"));
+        format!("{b}{ubr}{name}")
+    });
+    // more exact than msinfo32, which has no revision
+    add("build", 0, build.as_deref());
+    let model = full_model(get("device", "manufacturer"), get("device", "model"));
+    add("model", 1, model.as_deref());
+    add(
+        "serial",
+        0,
+        get("device", "serial").filter(|s| is_serial(s)),
+    );
+    add("upn", 2, get("user", "upn"));
+    add("join", 1, join_type(|k| get("entra", k)));
+    add("tenant", 1, get("entra", "TenantName"));
+    add("tenant_id", 1, get("entra", "TenantId"));
+    add("entra_device_id", 1, get("entra", "DeviceId"));
+    out
+}
+
+/// Not a text the maker left in ("Default string", "To be filled by O.E.M.").
+fn is_serial(s: &str) -> bool {
+    s.len() >= 5
+        && !s.contains(char::is_whitespace)
+        && s.bytes().any(|b| b.is_ascii_digit())
+        && s.bytes().any(|b| b.is_ascii_alphanumeric() && b != b'0')
+}
+
+fn full_model(maker: Option<&str>, model: Option<&str>) -> Option<String> {
+    match (maker, model) {
+        (Some(m), Some(d)) if !d.to_lowercase().contains(&m.to_lowercase()) => {
+            Some(format!("{m} {d}"))
+        }
+        (_, Some(d)) => Some(d.to_string()),
+        (Some(m), None) => Some(m.to_string()),
+        _ => None,
+    }
 }
 
 /// Facts from registry exports: enrollments (UPN, Intune device ID, tenant ID),
@@ -392,15 +457,7 @@ pub fn from_msinfo(text: &str) -> Vec<Fact> {
     if let Some(v) = get("build") {
         out.extend(Fact::new("build", 1, &msinfo_build(v), SRC_MSINFO));
     }
-    let model = match (get("manufacturer"), get("model")) {
-        (Some(m), Some(d)) if !d.to_lowercase().contains(&m.to_lowercase()) => {
-            Some(format!("{m} {d}"))
-        }
-        (_, Some(d)) => Some(d.to_string()),
-        (Some(m), None) => Some(m.to_string()),
-        _ => None,
-    };
-    if let Some(m) = model {
+    if let Some(m) = full_model(get("manufacturer"), get("model")) {
         out.extend(Fact::new("model", 0, &m, SRC_MSINFO));
     }
     out
@@ -600,5 +657,34 @@ mod tests {
         assert_eq!(u.value, "anna.muster@contoso.example");
         assert_eq!(u.source, SRC_DSREG);
         assert!(c.iter().all(|x| x.key != "enrollment"));
+    }
+
+    #[test]
+    fn system_json_of_the_collector() {
+        let of = |v: serde_json::Value| from_system(&v.to_string());
+        for s in [
+            "Default string",
+            "To be filled by O.E.M.",
+            "None",
+            "0000000",
+            "0",
+        ] {
+            assert!(
+                of(serde_json::json!({"device": {"serial": s}})).is_empty(),
+                "{s}"
+            );
+        }
+        assert!(from_system("x").is_empty() && of(serde_json::json!([1])).is_empty());
+        assert!(of(serde_json::json!({"user": {"upn": null}, "device": 5})).is_empty());
+        // dsregcmd wins
+        let mut f = Facts::default();
+        f.extend(of(
+            serde_json::json!({"device": {"hostname": "PC-NEW"}, "entra": {"TenantId": "b"}}),
+        ));
+        f.extend(from_dsreg(&crate::parse::dsreg::parse(
+            "| Device State |\n  AzureAdJoined : YES\n  Device Name : PC-1.contoso.example\n  TenantId : a\n",
+        )));
+        assert_eq!(f.best("host").unwrap().source, SRC_DSREG);
+        assert_eq!(f.best("tenant_id").unwrap().source, SRC_DSREG);
     }
 }
