@@ -86,7 +86,8 @@
   failed Patch My PC installations (#65).
 - Entries without a zone from the hour that is repeated at the end of daylight
   saving time keep the order of their file: the offset changes where the clock of
-  the file steps back, not at the nearest reference point (#61).
+  the file steps back in the night of the change, not at the nearest reference
+  point (#61).
 - With packages of norn-collect from several devices in one run every file takes
   its offset from its own package (#61).
 - The time note names both sources when some entries took their offset from

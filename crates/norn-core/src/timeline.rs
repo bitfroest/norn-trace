@@ -1,7 +1,7 @@
 //! Time normalization (time zones), merging, de-duplication and time-jump detection.
 
 use crate::model::{Event, TzBasis};
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDateTime, Timelike, Utc, Weekday};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -247,7 +247,8 @@ fn clock_set_back(points: &[Sample]) -> Vec<SetBack> {
 
 /// Index of the entry with which the clock of `file` is an hour behind, when it
 /// was set back between the two points. None when no entry or more than one
-/// steps back like that: then the file does not tell.
+/// steps back like that, or when the file goes back further somewhere (logs put
+/// together, no order at all): then it does not tell.
 fn step_back(file: &[Event], before: &Sample, behind: &Sample) -> Option<usize> {
     let mut last: Option<NaiveDateTime> = None;
     let mut found = None;
@@ -255,7 +256,11 @@ fn step_back(file: &[Event], before: &Sample, behind: &Sample) -> Option<usize> 
         let Some(t) = e.local else { continue };
         if let Some(l) = last.filter(|l| *l > t) {
             // the pause between the two entries shortens the step
-            let about_an_hour = (30..=62).contains(&(l - t).num_minutes());
+            let back = (l - t).num_minutes();
+            if back > 62 {
+                return None;
+            }
+            let about_an_hour = back >= 30 && night_of_change(l) && night_of_change(t);
             let between =
                 to_utc(l, before.1) < utc_of(behind) && to_utc(t, behind.1) > utc_of(before);
             if about_an_hour && between && found.replace(i).is_some() {
@@ -265,6 +270,16 @@ fn step_back(file: &[Event], before: &Sample, behind: &Sample) -> Option<usize> 
         last = Some(t);
     }
     found
+}
+
+/// Daylight saving time ends in the night to a Sunday, between 23:00 and 04:00
+/// on nearly every clock. Any other step back is one of the log, not of the clock.
+fn night_of_change(t: NaiveDateTime) -> bool {
+    match t.weekday() {
+        Weekday::Sat => t.hour() == 23,
+        Weekday::Sun => t.hour() < 4,
+        _ => false,
+    }
 }
 
 fn nearest(samples: &[Sample], t: NaiveDateTime) -> Option<Sample> {
@@ -488,6 +503,40 @@ mod tests {
         assert_eq!(
             run(&[("00:30", 120), ("07:00", 120)], &["02:50", "02:00"]),
             ["00:50", "00:00"]
+        );
+    }
+
+    /// Entries out of order and logs put together are no change of the clock: the
+    /// nearest point decides, also between points that are months apart (#61).
+    #[test]
+    fn a_step_of_the_log_is_no_change_of_the_clock() {
+        let run = |lines: &[&str]| {
+            let mut v = vec![
+                ev("psadt.log", "2026-10-20 12:00:00", Some(120)),
+                ev("psadt.log", "2026-12-20 12:00:00", Some(60)),
+            ];
+            v.extend(
+                lines
+                    .iter()
+                    .map(|t| ev("ime.log", &format!("2026-{t}:00"), None)),
+            );
+            resolve_utc(&mut v, None, &[]);
+            times(&v)
+        };
+        // a late entry on a working day
+        assert_eq!(
+            run(&["12-09 09:00", "12-10 10:45", "12-10 10:00", "12-10 10:50"]),
+            ["08:00", "09:45", "09:00", "09:50"]
+        );
+        // the second log begins again before the change
+        assert_eq!(
+            run(&["10-25 02:50", "10-25 02:05", "12-19 08:00", "10-21 08:00"]),
+            ["00:50", "00:05", "07:00", "06:00"]
+        );
+        // the change itself
+        assert_eq!(
+            run(&["10-24 08:00", "10-25 02:50", "10-25 02:05", "10-26 08:00"]),
+            ["06:00", "00:50", "01:05", "07:00"]
         );
     }
 
