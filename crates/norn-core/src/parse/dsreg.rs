@@ -1,5 +1,7 @@
 //! `dsregcmd /status` output: join and PRT state.
 
+use crate::model::{Account, Elevated, ExecContext};
+
 /// Keys shown in the report (values of other keys may be personal data).
 pub const SHOWN: &[&str] = &[
     "AzureAdJoined",
@@ -46,6 +48,48 @@ pub struct DsregState {
 }
 
 impl DsregState {
+    /// Who ran the command. The user part of the output describes this account.
+    pub fn execution(&self) -> ExecContext {
+        let (owner, name) = self.account();
+        // "NT AUTHORITY", "NT-AUTORITÄT": built-in accounts
+        let built_in = owner.contains(' ') || owner.starts_with("NT-");
+        let context = self.get("User Context").unwrap_or("").to_ascii_uppercase();
+        let mut x = if name.ends_with('$') || name.eq_ignore_ascii_case("SYSTEM") {
+            ExecContext::named("system", None)
+        } else if !name.is_empty() && !built_in || name.is_empty() && context.ends_with(" USER") {
+            ExecContext::named("user", None)
+        } else {
+            ExecContext::default()
+        };
+        // Only there when a hybrid join failed. "SYSTEM" is how the diagnostics
+        // ran: a user gets it, too, from an elevated prompt, so it tells the
+        // rights and not the account.
+        if x.account != Account::System {
+            x.elevated = match context.as_str() {
+                "SYSTEM" | "ELEVATED USER" => Elevated::Yes,
+                "UN-ELEVATED USER" => Elevated::No,
+                _ => Elevated::Unknown,
+            };
+        }
+        x
+    }
+
+    /// A local account of the device ran the command.
+    pub fn local_account(&self) -> bool {
+        let (owner, _) = self.account();
+        !owner.is_empty()
+            && self
+                .get("Device Name")
+                .is_some_and(|n| n.eq_ignore_ascii_case(owner))
+    }
+
+    /// Domain or device and name of "CONTOSO\\kim, kim@contoso.example".
+    fn account(&self) -> (&str, &str) {
+        let account = self.get("Executing Account Name").unwrap_or("");
+        let first = account.split(',').next().unwrap_or("").trim();
+        first.split_once('\\').unwrap_or(("", first))
+    }
+
     pub fn get(&self, k: &str) -> Option<&str> {
         self.values
             .iter()
@@ -90,5 +134,47 @@ mod tests {
         assert_eq!(s.get("AzureAdJoined"), Some("YES"));
         assert_eq!(s.get("AzureAdPrt"), Some("NO"));
         assert_eq!(s.get("Device Name"), Some("PC-CONTOSO-7"));
+    }
+
+    /// Who ran the command, from the account name; the elevation only from
+    /// "User Context", which is there when a hybrid join failed (#45).
+    #[test]
+    fn says_who_ran_it() {
+        use Account::{System, Unknown as NoAccount, User};
+        use Elevated::{No, Unknown, Yes};
+        let ran = |account: &str, context: &str| {
+            let mut t = String::from("| Device State |\n AzureAdJoined : YES\n");
+            for (k, v) in [
+                ("Executing Account Name", account),
+                ("User Context", context),
+            ] {
+                if !v.is_empty() {
+                    t += &format!(" {k} : {v}\n");
+                }
+            }
+            let x = parse(&t).execution();
+            (x.account, x.elevated)
+        };
+        let computer = "CONTOSO\\PC-CONTOSO-7$, PC-CONTOSO-7$@contoso.example";
+        let user = "CONTOSO\\kim, kim@contoso.example";
+        for (account, context, want) in [
+            (computer, "", (System, Yes)),
+            ("NT AUTHORITY\\SYSTEM", "", (System, Yes)),
+            ("NT-AUTORITÄT\\SYSTEM", "", (System, Yes)),
+            (user, "", (User, Unknown)),
+            ("kim@contoso.example", "", (User, Unknown)),
+            ("NT AUTHORITY\\LOCAL SERVICE", "", (NoAccount, Unknown)),
+            ("", "", (NoAccount, Unknown)),
+            (user, "UN-ELEVATED User", (User, No)),
+            (user, "ELEVATED User", (User, Yes)),
+            ("", "UN-ELEVATED User", (User, No)),
+            // the diagnostics run as SYSTEM when a user starts the command
+            // from an elevated prompt: that names no account
+            (user, "SYSTEM", (User, Yes)),
+            ("", "SYSTEM", (NoAccount, Yes)),
+            (computer, "SYSTEM", (System, Yes)),
+        ] {
+            assert_eq!(ran(account, context), want, "{account:?} {context:?}");
+        }
     }
 }

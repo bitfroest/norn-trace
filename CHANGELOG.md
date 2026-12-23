@@ -20,6 +20,8 @@
   join type and tenant from the `system.json` of norn-collect where `dsregcmd`,
   the registry and msinfo32 say nothing (#9).
 - Files of a kind that is not read are a gap with their number and extensions (#9).
+- "Device state" says who ran `dsregcmd`: system or user and, where the output
+  tells it (after a failed hybrid join), whether with administrator rights (#45).
 - **Account of app installations** (#45, first part). Every flow says whether
   its last attempt ran as system or as user, read from the session line of the
   installer; "unknown" if the log names none. Shown as "Context" in the flows

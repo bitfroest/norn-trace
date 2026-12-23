@@ -330,6 +330,22 @@ pub struct ExecContext {
 }
 
 impl ExecContext {
+    /// "system", "user, not elevated"; none if nothing is known. SYSTEM has
+    /// full rights, so that is not said again.
+    pub fn text(&self) -> Option<String> {
+        let rights = match self.elevated {
+            Elevated::Yes if self.account != Account::System => ", elevated",
+            Elevated::No => ", not elevated",
+            _ if self.account == Account::Unknown => return None,
+            _ => "",
+        };
+        let account = match self.account {
+            Account::Unknown => "unknown account",
+            x => x.as_str(),
+        };
+        Some(format!("{account}{rights}"))
+    }
+
     /// `name`: "system", "machine" or "user", as the logs write it.
     pub fn named(name: &str, evidence: Option<usize>) -> Self {
         let account = match name.to_ascii_lowercase().as_str() {
