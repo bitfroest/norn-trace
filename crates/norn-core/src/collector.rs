@@ -2,7 +2,6 @@
 //! norn-collect): what the collector left out, cut or could not read
 //! is a gap of the package, not a finding about the device.
 
-use crate::input::BundleFile;
 use crate::model::Gap;
 use serde_json::Value;
 
@@ -17,18 +16,6 @@ const STEP_IMPACT: &str =
     "the collector did not deliver this data or only part of it; no statement about the device";
 const CUT_IMPACT: &str =
     "the beginning of this log is missing; earlier entries are not in the timeline";
-
-/// The log as JSON, when it is one of a collector this reader knows.
-fn read(text: &str) -> Option<Value> {
-    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    (v.get("engine").and_then(Value::as_str) == Some(ENGINE)).then_some(v)
-}
-
-pub fn is_log(path: &str) -> bool {
-    path.rsplit(['/', '\\'])
-        .next()
-        .is_some_and(|n| n.eq_ignore_ascii_case(LOG_NAME))
-}
 
 /// Facts of the device in the folder of the log.
 pub const SYSTEM_NAME: &str = "system.json";
@@ -45,7 +32,7 @@ const SYSTEM_TEXTS: &[&str] = &[
 ];
 
 /// Folders ("" or with '/' at the end) of the packages a known collector built.
-pub fn roots(files: &[BundleFile]) -> Vec<String> {
+pub fn roots(files: &[crate::input::BundleFile]) -> Vec<String> {
     files
         .iter()
         .filter(|f| is_log(&f.path) && read(&crate::text::decode(&f.data)).is_some())
@@ -67,6 +54,18 @@ pub fn is_system_text(path: &str, root: &str) -> bool {
             dir.eq_ignore_ascii_case("Diagnostics")
                 && SYSTEM_TEXTS.iter().any(|t| t.eq_ignore_ascii_case(name))
         })
+}
+
+pub fn is_log(path: &str) -> bool {
+    path.rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|n| n.eq_ignore_ascii_case(LOG_NAME))
+}
+
+/// The log as JSON, when it is one of a collector this reader knows.
+fn read(text: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    (v.get("engine").and_then(Value::as_str) == Some(ENGINE)).then_some(v)
 }
 
 /// Gaps from the collector's log: steps that did not end `ok`, the problems

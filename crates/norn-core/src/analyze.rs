@@ -394,20 +394,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         all.extend(p.events);
     }
 
-    // what a collector left out while building the package, and what it knows
-    // about the device
-    let roots = crate::collector::roots(&bundle.files);
+    // what a collector left out while building the package
     for f in &bundle.files {
         if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
             let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
             gaps.extend(crate::collector::gaps(&text));
-        }
-        if roots
-            .iter()
-            .any(|r| crate::collector::is_system(&f.path, r))
-        {
-            let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
-            facts.extend(crate::coords::from_system(&text));
         }
     }
     if bundle.skipped > 0 {
@@ -428,6 +419,18 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             impact: "nothing in them is part of the analysis; the Explorer lists them as \"other\""
                 .into(),
         });
+    }
+
+    // what it knows about the device
+    let roots = crate::collector::roots(&bundle.files);
+    for f in &bundle.files {
+        if roots
+            .iter()
+            .any(|r| crate::collector::is_system(&f.path, r))
+        {
+            let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
+            facts.extend(crate::coords::from_system(&text));
+        }
     }
 
     phase("parse", &mut t);

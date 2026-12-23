@@ -983,105 +983,6 @@ fn notes_of_the_collector_become_gaps() {
     );
 }
 
-/// Rotated logs are read, what is not read is counted, and the facts of the
-/// collector fill the coordinates (#9).
-#[test]
-fn rotated_logs_and_facts_of_the_collector() {
-    let ime = |m: &str| {
-        format!("<![LOG[{m}]LOG]!><time=\"10:00:00.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n").into_bytes()
-    };
-    let system = serde_json::json!({
-        "device": {"hostname": "PC-4711", "manufacturer": "Contoso", "model": "Book 5", "serial": "ZX81K4711"},
-        "windows": {"product_name": "Microsoft Windows 11 Enterprise", "build": "26100", "ubr": "4321", "display_version": "24H2"},
-        "user": {"upn": "kim@contoso.example", "process_user": "CONTOSO\\kim"},
-        "entra": {"AzureAdJoined": "YES", "DomainJoined": "NO", "TenantName": "Contoso Test"}
-    });
-    let updates = "history:\n  [1]\n    title: Update A\n    result: failed\n  [2]\n    title: Update B\n    result: failed\n";
-    let run = |name: &str, engine: &str| {
-        let log = serde_json::json!({"engine": engine, "steps": [], "files": []});
-        let input = tmp(name).join("T1.zip");
-        let files = [
-            ("collector-log.json", log.to_string().into_bytes()),
-            ("system.json", system.to_string().into_bytes()),
-            (
-                "Diagnostics/WindowsUpdates.txt",
-                updates.as_bytes().to_vec(),
-            ),
-            (
-                "Logs/IME/IntuneManagementExtension.log.1",
-                ime("older entry"),
-            ),
-            ("Logs/IME/IntuneManagementExtension.log", ime("newer entry")),
-            ("Screenshots/1.png", b"x".to_vec()),
-            ("Logs/IME/copy.PC-4711", b"x".to_vec()),
-        ];
-        std::fs::write(&input, zip_with(&files)).unwrap();
-        analyze::run(&Options {
-            inputs: vec![input],
-            ..Default::default()
-        })
-        .unwrap()
-    };
-    let a = run("rotated", "norn-collect");
-    let of_ime = a
-        .events
-        .iter()
-        .filter(|e| e.source == "intunemanagementextension");
-    assert_eq!(of_ime.count(), 2, "{:?}", a.sources);
-    let gap = a
-        .gaps
-        .iter()
-        .find(|g| g.what.starts_with("2 file(s)"))
-        .expect("gap");
-    assert!(
-        gap.why.contains(".png: 1") && gap.why.contains("others: 1"),
-        "{gap:?}"
-    );
-    assert!(!gap.why.contains("4711"), "{gap:?}");
-    // the text of the update history is no log
-    assert!(!a
-        .events
-        .iter()
-        .any(|e| e.file.ends_with("WindowsUpdates.txt")));
-    let tree = |n: &str| a.tree.iter().find(|t| t.path.ends_with(n)).unwrap().kind;
-    assert_eq!(
-        (tree("WindowsUpdates.txt"), tree(".log.1")),
-        ("data", "log")
-    );
-    let get = |k: &str| {
-        let c = a.coords.iter().find(|c| c.key == k);
-        c.map(|c| c.value.as_str()).unwrap_or_default()
-    };
-    for (k, v) in [
-        ("host", "PC-4711"),
-        ("os", "Microsoft Windows 11 Enterprise"),
-        ("build", "26100.4321 (24H2)"),
-        ("model", "Contoso Book 5"),
-        ("serial", "ZX81K4711"),
-        ("upn", "kim@contoso.example"),
-        ("join", "Entra joined"),
-        ("tenant", "Contoso Test"),
-    ] {
-        assert_eq!(get(k), v, "{k}");
-    }
-    let masked = format!("{:?}", crate::report::build(&a, true).coords);
-    for v in ["4711", "kim@", "Contoso Test"] {
-        assert!(!masked.contains(v), "{masked}");
-    }
-
-    // the same names from another tool are left alone
-    let a = run("rotated-other", "other");
-    assert!(a
-        .events
-        .iter()
-        .any(|e| e.file.ends_with("WindowsUpdates.txt")));
-    assert!(
-        !a.coords.iter().any(|c| c.key == "serial"),
-        "{:?}",
-        a.coords
-    );
-}
-
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]
@@ -1832,4 +1733,103 @@ fn names_in_versions_ids_and_packages_are_masked() {
     assert!(r.apps.iter().any(|x| x.id == win32 && x.version == "1"));
     let os = |v: &str| r.os.iter().any(|o| o.value == v);
     assert!(os("25H2") && os("26200") && os("Windows 11 image of <user-1>"));
+}
+
+/// Rotated logs are read, what is not read is counted, and the facts of the
+/// collector fill the coordinates (#9).
+#[test]
+fn rotated_logs_and_facts_of_the_collector() {
+    let ime = |m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:00.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n").into_bytes()
+    };
+    let system = serde_json::json!({
+        "device": {"hostname": "PC-4711", "manufacturer": "Contoso", "model": "Book 5", "serial": "ZX81K4711"},
+        "windows": {"product_name": "Microsoft Windows 11 Enterprise", "build": "26100", "ubr": "4321", "display_version": "24H2"},
+        "user": {"upn": "kim@contoso.example", "process_user": "CONTOSO\\kim"},
+        "entra": {"AzureAdJoined": "YES", "DomainJoined": "NO", "TenantName": "Contoso Test"}
+    });
+    let updates = "history:\n  [1]\n    title: Update A\n    result: failed\n  [2]\n    title: Update B\n    result: failed\n";
+    let run = |name: &str, engine: &str| {
+        let log = serde_json::json!({"engine": engine, "steps": [], "files": []});
+        let input = tmp(name).join("T1.zip");
+        let files = [
+            ("collector-log.json", log.to_string().into_bytes()),
+            ("system.json", system.to_string().into_bytes()),
+            (
+                "Diagnostics/WindowsUpdates.txt",
+                updates.as_bytes().to_vec(),
+            ),
+            (
+                "Logs/IME/IntuneManagementExtension.log.1",
+                ime("older entry"),
+            ),
+            ("Logs/IME/IntuneManagementExtension.log", ime("newer entry")),
+            ("Screenshots/1.png", b"x".to_vec()),
+            ("Logs/IME/copy.PC-4711", b"x".to_vec()),
+        ];
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let a = run("rotated", "norn-collect");
+    let of_ime = a
+        .events
+        .iter()
+        .filter(|e| e.source == "intunemanagementextension");
+    assert_eq!(of_ime.count(), 2, "{:?}", a.sources);
+    let gap = a
+        .gaps
+        .iter()
+        .find(|g| g.what.starts_with("2 file(s)"))
+        .expect("gap");
+    assert!(
+        gap.why.contains(".png: 1") && gap.why.contains("others: 1"),
+        "{gap:?}"
+    );
+    assert!(!gap.why.contains("4711"), "{gap:?}");
+    // the text of the update history is no log
+    assert!(!a
+        .events
+        .iter()
+        .any(|e| e.file.ends_with("WindowsUpdates.txt")));
+    let tree = |n: &str| a.tree.iter().find(|t| t.path.ends_with(n)).unwrap().kind;
+    assert_eq!(
+        (tree("WindowsUpdates.txt"), tree(".log.1")),
+        ("data", "log")
+    );
+    let get = |k: &str| {
+        let c = a.coords.iter().find(|c| c.key == k);
+        c.map(|c| c.value.as_str()).unwrap_or_default()
+    };
+    for (k, v) in [
+        ("host", "PC-4711"),
+        ("os", "Microsoft Windows 11 Enterprise"),
+        ("build", "26100.4321 (24H2)"),
+        ("model", "Contoso Book 5"),
+        ("serial", "ZX81K4711"),
+        ("upn", "kim@contoso.example"),
+        ("join", "Entra joined"),
+        ("tenant", "Contoso Test"),
+    ] {
+        assert_eq!(get(k), v, "{k}");
+    }
+    let masked = format!("{:?}", crate::report::build(&a, true).coords);
+    for v in ["4711", "kim@", "Contoso Test"] {
+        assert!(!masked.contains(v), "{masked}");
+    }
+
+    // the same names from another tool are left alone
+    let a = run("rotated-other", "other");
+    assert!(a
+        .events
+        .iter()
+        .any(|e| e.file.ends_with("WindowsUpdates.txt")));
+    assert!(
+        !a.coords.iter().any(|c| c.key == "serial"),
+        "{:?}",
+        a.coords
+    );
 }
