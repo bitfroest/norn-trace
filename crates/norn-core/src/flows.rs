@@ -64,6 +64,7 @@ struct Re {
     psadt_exit: Regex,
     psadt_divider: Regex,
     psadt_user: Regex,
+    psadt_start: Regex,
     psadt_no_admin: Regex,
     policy: Regex,
 }
@@ -128,6 +129,8 @@ fn re() -> &'static Re {
             psadt_divider: r(r"(?:^|\s)(?:\*{20,}|-{20,})\s*$"),
             // 3.x and 4.x; "The active logged on user is" names somebody else
             psadt_user: r(r"\bCurrent User is \[([^\]]+)\]"),
+            // "[Vendor_App_1.0_x64_EN_01] setup started." (3.x), "install started." (4.x)
+            psadt_start: r(r"(?i)\[([^\[\]\r\n]+)\] (?:setup|install|uninstall|repair) started\."),
             psadt_no_admin: r(r"so as to require Administrator rights for the toolkit to function|the current user is not an Administrator, or PowerShell is not elevated"),
         }
     })
@@ -836,6 +839,7 @@ fn new_flow(id: &str, kind: &str) -> Flow {
     Flow {
         id: id.to_string(),
         name: None,
+        hint: None,
         kind: kind.to_string(),
         outcome: String::new(),
         last_exit_code: None,
@@ -846,6 +850,44 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         earlier: String::new(),
         steps: Vec::new(),
     }
+}
+
+/// What the logs of the packages (PSAppDeployToolkit) call their apps, per app
+/// id; the newest log wins. A log can hold the sessions of several apps: the
+/// name counts from the start of a session to its exit code.
+pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
+    #[derive(Default)]
+    struct Session {
+        name: Option<String>,
+        app: Option<String>,
+    }
+    let r = re();
+    let mut open: HashMap<(&str, &str), Session> = HashMap::new();
+    let mut out = BTreeMap::new();
+    for e in events.iter().filter(|e| e.source == "psadt") {
+        let key = (e.file.as_str(), e.thread.as_str());
+        let s = open.entry(key).or_default();
+        if let Some(c) = r.psadt_start.captures(&e.message) {
+            let lower = c[1].to_ascii_lowercase();
+            // the toolkit called without the data of an app
+            let own = ["psappdeploytoolkit", "ps_appdeploytoolkit"];
+            // lines before the start belong to it if no session was open
+            if s.name.is_some() {
+                s.app = None;
+            }
+            s.name = Some(c[1].trim().to_string())
+                .filter(|n| !n.is_empty() && !own.iter().any(|o| lower.starts_with(o)));
+        } else if r.psadt_exit.is_match(&e.message) {
+            *s = Session::default();
+        }
+        if let Some(c) = r.imecache.captures(&e.message) {
+            s.app = Some(c[1].to_lowercase());
+        }
+        if let (Some(n), Some(app)) = (&s.name, &s.app) {
+            out.insert(app.clone(), n.clone());
+        }
+    }
+    out
 }
 
 fn is_app(f: &Flow) -> bool {
@@ -1267,6 +1309,7 @@ mod tests {
         let mut f = Flow {
             id: "x".into(),
             name: None,
+            hint: None,
             kind: "win32".into(),
             outcome: String::new(),
             last_exit_code: None,

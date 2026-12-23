@@ -505,7 +505,7 @@ function renderFindings() {
   out.push(group(gErr, errs.length, errs.map(([f, i]) => findingCard(f, i)).join("")));
   const failed = report.flows.map((f, i) => [f, i]).filter(([f]) => failedOutcome(f.outcome));
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish", open: true, badge: "b" }, failed.length,
-    failed.map(([f, i]) => `<div class="line" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(f.name || f.id)}</b> <span class="muted">${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
+    failed.map(([f, i]) => `<div class="line" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> <span class="muted">${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   const warns = bySev("warning");
   out.push(group(gWarn, warns.length, warns.map(([f, i]) => findingCard(f, i)).join("")));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
@@ -556,6 +556,8 @@ function contextText(x) {
   const rights = x.elevated === "yes" && x.account !== "system" ? ", elevated" : x.elevated === "no" ? ", not elevated" : "";
   return (x.account === "unknown" && rights ? "unknown account" : x.account) + rights;
 }
+// a hint stands next to the id, never as the name
+const flowTitle = (f) => f.name || (f.hint ? `${f.hint.text} (from the ${f.hint.source}) · ${f.id}` : f.id);
 // nothing if nothing ran
 const flowContext = (f) => f.execution ? ` · context ${esc(contextText(f.execution))}` : "";
 const stagesHtml = (list) => (list || []).length ? `<div class="stages">${list.map((s) => `<div class="line"><b>${esc(s.name)}</b> ${esc(s.state)} <span class="muted">${esc(s.time || "")}</span></div>`).join("")}</div>` : "";
@@ -577,7 +579,7 @@ function attemptsHtml(f, key) {
 }
 function flowHtml(f, i) {
   return fold("fl:" + f.id, false,
-    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(f.name || f.id)}</b><span class="muted">${esc(f.kind)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
+    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(flowTitle(f))}</b><span class="muted">${esc(f.kind)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
     `<div class="steps">${attemptsHtml(f, "at:" + f.id)}<table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
       </tbody></table></div>`,

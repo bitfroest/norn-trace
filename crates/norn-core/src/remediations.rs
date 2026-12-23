@@ -267,6 +267,7 @@ struct Re {
     rotated: Regex,
     agent_arg: Regex,
     agent_id: Regex,
+    guid: Regex,
     agent_exit: Regex,
     agent_stderr: Regex,
     agent_output: Regex,
@@ -315,6 +316,7 @@ fn re() -> &'static Re {
             rotated: r(r"(?i)-\d{8}-\d{6}(\.log)$"),
             agent_arg: r(r"(?i)^\s*Adding argument (remediationScript|powershellDetection|powershell) with value (.*)"),
             agent_id: r(r"(?i)GUID_\d+(?:[\\/]|\.ps1)"),
+            guid: r("GUID"),
             agent_exit: r(r"(?i)^\s*Powershell exit code is (-?\d+)"),
             agent_output: r(r"(?is)^\s*write output done\. output =(.*)"),
             agent_stderr: r(r"(?i)error from script =\s*\S"),
@@ -384,6 +386,9 @@ fn account(v: &serde_json::Value) -> Option<&'static str> {
 struct AgentRun {
     /// policy or app the script belongs to
     id: Option<String>,
+    /// every id in the path of the script: the file of a platform script is
+    /// named after two of them, one is the script
+    ids: Vec<String>,
     /// GUID of the output files (remediation scripts)
     process: Option<String>,
     exit: Option<i64>,
@@ -415,6 +420,9 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
             open.insert(key, out.len());
             out.push(AgentRun {
                 id: r.agent_id.captures(&c[2]).map(|c| c[1].to_lowercase()),
+                ids: (r.guid.captures_iter(&c[2]))
+                    .map(|c| c[1].to_lowercase())
+                    .collect(),
                 unsure,
                 ..Default::default()
             });
@@ -461,6 +469,16 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
         }
     }
     out
+}
+
+/// Name of the transcript a platform script writes, per id in the path of the
+/// script (its own and another one); the newest one wins.
+pub fn script_logs(events: &[Event]) -> BTreeMap<String, String> {
+    let runs = agent_runs(events).into_iter();
+    runs.filter(|x| !x.unsure)
+        .filter_map(|x| Some((transcript_name(&x.output?)?, x.ids)))
+        .flat_map(|(name, ids)| ids.into_iter().map(move |id| (id, name.clone())))
+        .collect()
 }
 
 impl Run {

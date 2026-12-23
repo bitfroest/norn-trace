@@ -2334,6 +2334,164 @@ fn app_flows_name_the_account_of_the_last_attempt() {
     assert_eq!(sessions, ["user session", "machine session"]);
 }
 
+/// What the package tells about apps and platform scripts without a name (#82):
+/// a hint with its source in every report, never the name.
+#[test]
+fn apps_and_scripts_without_a_name_have_a_hint() {
+    let app = |n: u32| format!("44444444-aaaa-4bbb-8ccc-{n:012}");
+    let script = |n: u32| format!("55555555-aaaa-4bbb-8ccc-{n:012}");
+    let user = "33333333-aaaa-4bbb-8ccc-000000000001";
+    let mut i = 0;
+    let mut text = |lines: &[String]| -> Vec<u8> {
+        let mut o = String::new();
+        for m in lines {
+            i += 1;
+            o += &cm_record(m, i, 1);
+        }
+        o.into_bytes()
+    };
+    let stars = "*".repeat(79);
+    // 3.x starts with stars, 4.x with dashes and another word
+    let session = |package: &str, how: &str, app: &str| {
+        vec![
+            stars.clone(),
+            stars.clone(),
+            format!("[Initialization] :: [{package}] {how} started."),
+            stars.clone(),
+            format!("[Installation] :: Working in C:\\Windows\\IMECache\\{app}_1\\Files"),
+            if how == "setup" {
+                format!("{package} Installation completed with exit code [0].")
+            } else {
+                format!("[{package}] {how} completed in [3.2] seconds with exit code [0].")
+            },
+            "-".repeat(79),
+        ]
+    };
+    let start = |n: u32| {
+        format!(
+            "[PowerShell] Processing policy with id = {} for user {user}",
+            script(n)
+        )
+    };
+    let run = |n: u32, out: &str| {
+        vec![
+            format!("Adding argument powershell with value C:\\Program Files (x86)\\Microsoft Intune Management Extension\\Policies\\Scripts\\{user}_{}.ps1 to the named argument list.", script(n)),
+            "Powershell exit code is 0".into(),
+            format!("write output done. output = {out}\n, error = \n"),
+        ]
+    };
+    let transcript =
+        |file: &str| format!("Transcript started, output file is C:\\Logs\\{file}.log");
+    // the first log holds the sessions of two apps
+    let two = [
+        session("Contoso_Reader_1.0_x64_EN_01", "setup", &app(1)),
+        session("Contoso_Writer_2.0_x64_EN_01", "setup", &app(2)),
+    ]
+    .concat();
+    let files = [
+        ("Logs/A_PSAppDeployToolkit_Install.log", text(&two)),
+        // a later log of the first app
+        (
+            "Logs/B_PSAppDeployToolkit_Install.log",
+            text(&session("Contoso_Reader_1.1_x64_EN_01", "install", &app(1))),
+        ),
+        // the toolkit without the data of an app
+        (
+            "Logs/C_PSAppDeployToolkit_Install.log",
+            text(&session(
+                "PSAppDeployToolkit_4.1.0_EN_01",
+                "install",
+                &app(3),
+            )),
+        ),
+        (
+            "Logs/D_PSAppDeployToolkit_Install.log",
+            text(&session("Contoso_Named_1.0_x64_EN_01", "setup", &app(4))),
+        ),
+        (
+            "Logs/E_PSAppDeployToolkit_Install.log",
+            text(&session("kim.example_Tool_1.0", "setup", &app(5))),
+        ),
+        (
+            "Logs/IME/IntuneManagementExtension.log",
+            text(&[
+                start(1),
+                start(2),
+                start(3),
+                "opened C:\\Users\\kim.example\\Desktop".into(),
+            ]),
+        ),
+        (
+            "Logs/IME/AgentExecutor.log",
+            text(
+                &[
+                    run(1, &transcript("Contoso_Fonts")),
+                    run(2, "all fine"),
+                    run(3, &transcript("kim.example_Fix")),
+                ]
+                .concat(),
+            ),
+        ),
+    ];
+    let input = tmp("hints").join("d.zip");
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    a.apply_names(&[(app(4), "Named App".to_string())].into());
+    let flow = |id: &str| a.flows.iter().find(|f| f.id == id).unwrap();
+    let hint = |id: &str| {
+        flow(id)
+            .hint
+            .as_ref()
+            .map(|h| (h.text.as_str(), h.source.as_str()))
+    };
+    for (id, want) in [
+        (
+            app(1),
+            Some(("Contoso_Reader_1.1_x64_EN_01", "package log")),
+        ),
+        (app(3), None),
+        (script(1), Some(("Contoso_Fonts", "transcript"))),
+        (script(2), None),
+        (script(3), Some(("kim.example_Fix", "transcript"))),
+    ] {
+        assert_eq!(hint(&id), want, "{id}");
+        assert_eq!(flow(&id).name, None);
+    }
+    // the second session of one log is of another app
+    let names = crate::flows::package_names(&a.events);
+    assert_eq!(names[&app(2)], "Contoso_Writer_2.0_x64_EN_01");
+    assert_eq!(flow(&app(4)).title(), "Named App");
+    assert_eq!(flow(&app(3)).title(), "(name not in the logs)");
+    let label = a.subject_label(&app(1));
+    assert_eq!(
+        label,
+        format!("App 44444444 · Contoso_Reader_1.1_x64_EN_01 ({})", app(1))
+    );
+    assert!(a
+        .subject_label(&script(1))
+        .starts_with("Script 55555555 · Contoso_Fonts ("));
+    assert_eq!(a.subject_label(&app(3)), app(3));
+
+    let r = crate::report::build(&a, true);
+    let html = crate::render::html(&r);
+    assert!(html.contains("Contoso_Reader_1.1_x64_EN_01 (from the package log)"));
+    assert!(html.contains("Contoso_Fonts (from the transcript)"));
+    let all = [
+        html,
+        crate::render::markdown(&r),
+        crate::render::llm(&r),
+        crate::report::to_json(&r),
+    ];
+    for t in &all {
+        assert!(!t.contains("kim.example"));
+    }
+    assert!(!all[0].contains("Contoso_Named_1.0_x64_EN_01 (from"));
+}
+
 /// The agent says who runs a platform script and how it ended, in the thread of
 /// the run (#45). Wording from a log quoted on Microsoft Q&A (question 111103).
 #[test]

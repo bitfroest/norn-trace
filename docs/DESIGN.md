@@ -121,6 +121,11 @@ needs a reason in its pull request.
 - What was open ends with `[V3Processor] Processing subgraph with app ids: …`
   (the agent begins to process the app) and with a start of the agent. A second
   launch inside one handler (return code "Retry") is an attempt of its own.
+- Without a name a flow has a `hint`: platform scripts by the transcript in
+  `AgentExecutor.log`, apps by the start of a session in the log of
+  PSAppDeployToolkit (`[<package>] setup started.` in 3.x, `install started.` in
+  4.x) together with `IMECache\<app id>_<n>` in the same session. The newest wins;
+  a name from the logs or a names file stands in front.
 - `unknown` when a stage that has to be there is not in the logs: start of the
   installation, result of a download, exit code, detection after a successful
   exit code, or whether it was an uninstallation. The stage is named. A failed
