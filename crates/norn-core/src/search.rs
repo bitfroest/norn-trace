@@ -231,31 +231,26 @@ fn printable(b: u8) -> bool {
 
 /// Characters on each side of a raw hit that are searched for secrets.
 const CLEAN_CTX: usize = 4096;
+/// The same where the text goes on behind [`CLEAN_CTX`]: a longer value may have
+/// begun there, and one with blanks is told only from its name on.
+const LONG_CTX: usize = 64 * 1024;
 
 /// Text around a raw hit without secrets; `None` when the hit is inside one.
 /// Read from a wider part than shown: cut at the edge, the rest of a secret
-/// has no name in front of it any more. When the wider part was cut as well, in
-/// a run of characters that reaches into the shown part, the run may be the
-/// rest of a secret: the hit alone is shown then.
+/// has no name in front of it any more. When even [`LONG_CTX`] cuts the text,
+/// the shown part may be the rest of a secret: the hit alone is shown then.
 fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String> {
-    let (wide, pos, cut) = raw_context(d, at, len, utf16, CLEAN_CTX);
     let hit = raw_context(d, at, len, utf16, 0).0;
-    if is_key_line(&wide) {
+    let (mut wide, mut pos, mut cut) = raw_context(d, at, len, utf16, CLEAN_CTX);
+    if cut.0 || cut.1 {
+        (wide, pos, cut) = raw_context(d, at, len, utf16, LONG_CTX);
+    }
+    if cut.0 || cut.1 || is_key_line(&wide) {
         return Some(hit);
     }
     let (clean, hits) = crate::secrets::mask_text(&wide);
-    let show = |text: &str, pos: usize| {
-        let shown = around(text, pos, hit.len(), CTX);
-        let blank = |c: char| c.is_whitespace();
-        let head = text.find(blank).unwrap_or(text.len());
-        let tail = text.trim_end_matches(|c| !blank(c)).len();
-        if (cut.0 && head > shown.start) || (cut.1 && tail < shown.end) {
-            return hit.clone();
-        }
-        ctx_str(text, pos, hit.len())
-    };
     if hits.is_empty() {
-        return Some(show(&wide, pos));
+        return Some(ctx_str(&wide, pos, hit.len()));
     }
     // the same hit in the clean text: as many before it, or as many behind it
     let before = wide[..pos].matches(&hit).count();
@@ -271,7 +266,7 @@ fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String>
             .find(&wide[near.clone()])
             .map(|i| i + pos - near.start)?
     };
-    Some(show(&clean, pos))
+    Some(ctx_str(&clean, pos, hit.len()))
 }
 
 /// A line of nothing but base64, 32 characters or more: it may be one of a
@@ -596,7 +591,8 @@ mod tests {
     /// next to its end, or in it, shows the search term alone (#13).
     #[test]
     fn raw_context_at_the_end_of_a_very_long_value() {
-        let v = "Zk7vQ2pLm".repeat(560);
+        let v = "Zk7vQ2pLm".repeat(8_000);
+        let blanks = "Zk7vQ2 pLm".repeat(8_000);
         let fill = "word ".repeat(1_000);
         let name = "password";
         let show = |text: &str, term: &str, utf16: bool| {
@@ -617,14 +613,28 @@ mod tests {
                 format!("tool eyJ{v}.eyJ{v}.{v}"),
                 // the hit inside of it
                 format!("{name}={v}tool{v}"),
+                // blanks in it: its last word is no sign of where it ends
+                format!("{name}=\"{blanks}\" tool end"),
+                format!("tool {name}=\"{blanks}\""),
             ] {
                 let c = show(&text, "tool", utf16);
                 assert_eq!(c.as_deref(), Some("tool"), "{:.20}", text);
             }
-            // far enough away, or ordinary text up to the edge: as before
-            let far = "word ".repeat(30);
+            // longer than the first look, but whole in the second: masked
             for text in [
-                format!("{name}={v} {far}tool end"),
+                format!("{name}={} tool end", &v[..9_000]),
+                format!("{name}=\"{}\" tool end", &blanks[..9_000]),
+                format!("{name}='{}' a b tool end", &blanks[..60_000]),
+            ] {
+                let c = show(&text, "tool", utf16).unwrap();
+                assert!(
+                    c.contains("<redacted:password>") && c.ends_with("tool end"),
+                    "{c}"
+                );
+                assert!(!c.contains("pLm"), "{c}");
+            }
+            // ordinary text up to the edge of the first look: as before
+            for text in [
                 format!("{fill}tool {fill}"),
                 format!("\u{1}{}tool end", "x".repeat(300)),
             ] {

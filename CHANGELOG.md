@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- Raw search hits in binary files next to a value of more than 4 KB with blanks
+  in it no longer show its end: up to 64 KB on each side are scanned, and in a
+  longer text the search term stands alone (#13).
 - The unit tests give the same result on Windows machines that have the ETW
   providers of the test data installed (#53).
 
