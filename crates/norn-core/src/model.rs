@@ -422,13 +422,72 @@ pub struct Flow {
     /// the logs show.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Stage>,
+    /// Every attempt of an app in order, the last one at the end.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<AppAttempt>,
     /// Attempts that failed before a later success ("" if none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub earlier: String,
     pub steps: Vec<FlowStep>,
 }
 
-/// One stage of the last attempt of an app.
+/// How an attempt ended, as far as the logs show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttemptState {
+    /// The exit code is a success and the detection afterwards agrees.
+    Succeeded,
+    Failed,
+    /// A stage is not in the logs, see [`AppAttempt::missing`].
+    Unknown,
+}
+
+impl AttemptState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AttemptState::Succeeded => "succeeded",
+            AttemptState::Failed => "failed",
+            AttemptState::Unknown => "unknown",
+        }
+    }
+}
+
+/// One attempt to install or uninstall an app.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppAttempt {
+    pub state: AttemptState,
+    /// The stage that is not in the logs ("" unless the state is unknown).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub missing: String,
+    /// Install | Uninstall, "" if no line says it.
+    pub action: String,
+    /// Revision of the app, "" if no line says it.
+    pub revision: String,
+    /// Session the agent worked for: "device", "user <id>" or "" if not known.
+    pub session: String,
+    /// Who ran the installation; none if nothing ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecContext>,
+    /// Error code the agent reported for the attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<u32>,
+    /// The state stored in the registry that reports this attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoredState>,
+    /// First and last event.
+    pub first: usize,
+    pub last: usize,
+    pub stages: Vec<Stage>,
+}
+
+/// Enforcement state of the registry.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StoredState {
+    pub state: Option<i64>,
+    pub error: Option<u32>,
+}
+
+/// One stage of an attempt of an app.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Stage {
     pub name: String,

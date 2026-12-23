@@ -5,6 +5,7 @@
 pub mod analyze;
 pub mod areas;
 pub mod assess;
+pub mod attempts;
 pub mod cabx;
 pub mod codes;
 pub mod collector;

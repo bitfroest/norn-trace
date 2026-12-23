@@ -198,22 +198,13 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                     package: String::new(),
                     key: key.to_string(),
                     file: file.to_string(),
-                    context: ime_context(&c[1]),
+                    context: crate::flows::session_text(&c[1]),
                     log_state: String::new(),
                 });
             }
         }
     }
     out
-}
-
-/// User part of an IME registry key; the zero GUID is the device.
-fn ime_context(user: &str) -> String {
-    if user.bytes().all(|b| b == b'0' || b == b'-') {
-        "device".into()
-    } else {
-        format!("user {user}")
-    }
 }
 
 /// Product names by ProductCode from MsiInstaller events ("Product: NAME --"

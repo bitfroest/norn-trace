@@ -2,6 +2,7 @@
 //! and per PowerShell script / remediation. Attribution of lines without an id uses the
 //! last id seen on the same thread of the same file.
 
+use crate::attempts::{self, Noted, Signal};
 use crate::model::{Account, Elevated, Event, ExecContext, Flow, FlowStep, Stage};
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -42,6 +43,13 @@ struct Re {
     hs_post: Regex,
     ps_exit: Regex,
     agent_start: Regex,
+    session_start: Regex,
+    session_end: Regex,
+    subgraph: Regex,
+    guid: Regex,
+    revision: Regex,
+    intent: Regex,
+    error_code: Regex,
     psadt_exit: Regex,
     psadt_divider: Regex,
     psadt_user: Regex,
@@ -86,6 +94,13 @@ fn re() -> &'static Re {
             ps_exit: r(r"Powershell execution is done, exitCode = (-?\d+)"),
             policy: r(r#""Id":"GUID","Name":"[^"]*","Version":(\d+),"Intent":(\d+)"#),
             agent_start: r(r"Agent Started in OnStart|Agent StartWork"),
+            session_start: r(r"\bProcessing user session \d+, userId: GUID"),
+            session_end: r(r"\bCompleted user session \d+"),
+            subgraph: r(r"\[V3Processor\] Processing subgraph with app ids: "),
+            guid: r("GUID"),
+            revision: r(r"Handler invoked (?:with execution type: \w+ )?for policy with id: GUID and version: (\d+)|(?i:IMECache\\+GUID)_(\d+)"),
+            intent: r(r"===Step=== InstallBehavior \w+, Intent (\d+)"),
+            error_code: r(r#""EnforcementErrorCode":\{"OldValue":[^,]*,"NewValue":(-?\d+)|Set EnforcementStateMessage\.ErrorCode (-?\d+)"#),
             psadt_exit: r(r"(?i)\b(?:installation|uninstallation|repair|install|uninstall)\s+(?:failed|completed)(?:\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?\d+)\]"),
             // stars in 3.x, dashes in 4.1
             psadt_divider: r(r"(?:^|\s)(?:\*{20,}|-{20,})\s*$"),
@@ -204,6 +219,12 @@ fn is_app_source(src: &str) -> bool {
     )
 }
 
+/// Lines of one log and of its rotated files stand under one name.
+fn log_of(e: &Event) -> String {
+    let dir = e.file.rsplit_once(['/', '\\']).map_or("", |(d, _)| d);
+    format!("{dir}/{}", e.source)
+}
+
 /// `local_only`: no source states a time zone (see [`Event::time_text`]).
 pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     let r = re();
@@ -272,6 +293,10 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     }
 
     let mut packages: HashMap<(&str, &str), PackageLog> = HashMap::new();
+    // what the lines say about the attempts, per app
+    let mut noted: BTreeMap<String, Vec<Noted>> = BTreeMap::new();
+    // the session the agent works for, per thread
+    let mut sessions: HashMap<(String, String), String> = HashMap::new();
 
     for e in events {
         let m = e.first_line();
@@ -279,8 +304,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         if e.source == "intunemanagementextension" && r.agent_start.is_match(full) {
             agent_starts.push(e.idx);
             attempts.clear();
+            sessions.clear();
         }
-        let key = (e.file.clone(), e.thread.clone());
+        let key = (log_of(e), e.thread.clone());
         let src = e.source.as_str();
         let is_hs = src == "healthscripts";
         let is_ime = src == "intunemanagementextension";
@@ -292,6 +318,18 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 subject[e.idx] = Some(id.clone());
                 if let Some(c) = r.psadt_exit.captures(m) {
                     step(&mut flows, &id, "win32", e, "psadt-exit", &c[1], "");
+                    let what = c[0].to_lowercase();
+                    let action = match what.split_whitespace().next() {
+                        Some("uninstallation" | "uninstall") => "Uninstall",
+                        Some("installation" | "install") => "Install",
+                        _ => "",
+                    };
+                    noted.entry(id.clone()).or_default().push(Noted {
+                        event: e.idx,
+                        user: None,
+                        package: true,
+                        signal: Signal::Step("psadt-exit".into(), c[1].into(), action.into()),
+                    });
                     ran(&mut flows, &id, None);
                 }
                 if let (Some(f), Some(x)) = (flows.get_mut(&id), session) {
@@ -380,6 +418,27 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             continue;
         }
 
+        if let Some(c) = r.session_start.captures(m) {
+            sessions.insert(key.clone(), session_text(&c[1]));
+        } else if r.session_end.is_match(m) {
+            sessions.remove(&key);
+        }
+        let user = sessions.get(&key).cloned();
+        let mut note = |id: &str, signal: Signal| {
+            noted.entry(id.to_string()).or_default().push(Noted {
+                event: e.idx,
+                user: user.clone(),
+                package: false,
+                signal,
+            })
+        };
+        if let Some(x) = r.subgraph.find(m) {
+            for g in r.guid.find_iter(&m[x.end()..]) {
+                note(&g.as_str().to_lowercase(), Signal::Processing);
+            }
+            continue;
+        }
+
         // --- apps: establish id context
         let mut id: Option<String> = None;
         if let Some(c) = r.app_ctx.captures(m) {
@@ -396,6 +455,17 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             continue;
         };
         subject[e.idx] = Some(id.clone());
+        if let Some(c) = r.revision.captures(m) {
+            if let Some(v) = c.get(2).or(c.get(4)) {
+                note(&id, Signal::Revision(v.as_str().into()));
+            }
+        }
+        match r.intent.captures(m).as_ref().map(|c| &c[1]) {
+            Some("3") => note(&id, Signal::Action("Install")),
+            Some("4") => note(&id, Signal::Action("Uninstall")),
+            _ => {}
+        }
+        let before = flows.get(&id).map_or(0, |f| f.steps.len());
         if r.winget.is_match(m) {
             flows
                 .entry(id.clone())
@@ -455,7 +525,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             ran(
                 &mut flows,
                 &id,
-                launch.map(|_| match session {
+                launch.as_ref().map(|_| match session {
                     Some(s) => ExecContext::named(s, Some(e.idx)),
                     None => ExecContext::default(),
                 }),
@@ -506,10 +576,33 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 &format!("{}: {} → {}", &c[1], &c[3], &c[4]),
             );
         }
+        if let Some(s) = flows.get(&id).and_then(|f| f.steps.get(before)) {
+            let status = match launch.is_some() {
+                true => "launch".to_string(),
+                false => s.status.clone(),
+            };
+            note(&id, Signal::Step(s.kind.clone(), status, s.detail.clone()));
+        }
+        if let Some(c) = r.error_code.captures(m) {
+            let code = c.get(1).or(c.get(2));
+            if let Some(v) = code.and_then(|v| v.as_str().parse::<i64>().ok()) {
+                note(&id, Signal::Error(v as i32 as u32));
+            }
+        }
     }
 
     let mut out: Vec<Flow> = flows.into_values().collect();
     for f in out.iter_mut() {
+        if let Some(list) = noted.get_mut(&f.id).filter(|_| is_app(f)) {
+            list.extend(agent_starts.iter().map(|i| Noted {
+                event: *i,
+                user: None,
+                package: false,
+                signal: Signal::AgentStart,
+            }));
+            list.sort_by_key(|n| n.event);
+            f.attempts = attempts::build(list, events, local_only, &|e| accounts.get(e).cloned());
+        }
         f.name = names.get(&f.id).cloned();
         dedupe_steps(f);
         for s in f.steps.iter_mut() {
@@ -531,6 +624,14 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     }
 }
 
+/// User of a session of the agent; the zero GUID is the device.
+pub(crate) fn session_text(user: &str) -> String {
+    match user.bytes().all(|b| b == b'0' || b == b'-') {
+        true => "device".into(),
+        false => format!("user {}", user.to_lowercase()),
+    }
+}
+
 fn guid_in(re: &Regex, m: &str) -> Option<String> {
     re.captures(m).map(|c| c[1].to_lowercase())
 }
@@ -544,6 +645,7 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         last_exit_code: None,
         execution: None,
         history: Vec::new(),
+        attempts: Vec::new(),
         earlier: String::new(),
         steps: Vec::new(),
     }
@@ -563,7 +665,7 @@ fn intent_text(v: &str) -> String {
     }
 }
 
-fn exit_ok(code: &str) -> bool {
+pub(crate) fn exit_ok(code: &str) -> bool {
     matches!(code, "0" | "3010" | "1641")
 }
 
@@ -958,6 +1060,7 @@ mod tests {
             last_exit_code: None,
             execution: None,
             history: Vec::new(),
+            attempts: Vec::new(),
             earlier: String::new(),
             steps: vec![st("1603")],
         };
