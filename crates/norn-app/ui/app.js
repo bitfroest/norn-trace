@@ -499,7 +499,7 @@ function renderFindings() {
     report.clusters.map((c, k) => fold(`c:${k}`, false, `<b>${c.count}×</b> ${c.example && c.example.source ? srcBadge(c.example.source, false) : `<span class="muted">${esc(c.source)}</span>`} ${withCodes(c.pattern)}`,
       `<div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}`, "card")).join("")));
   out.push(group({ sev: "warning", key: "grp:gaps", title: "Gaps", note: "missing or undecoded sources: details in Sources & gaps", open: false, badge: "" }, report.gaps.length,
-    report.gaps.map((g) => `<div class="line"><b>${esc(g.what)}</b> <span class="muted">${esc(g.why)}</span></div>`).join("")));
+    report.gaps.map((g, i, l) => `${gapHead(g, l[i - 1])}<div class="line"><b>${esc(g.what)}</b> <span class="muted">${esc(g.why)}</span></div>`).join("")));
   const info = bySev("context");
   out.push(group(gInfo, info.length, info.map(([f, i]) => findingCard(f, i)).join("")));
   const noise = bySev("noise");
@@ -663,9 +663,12 @@ function renderTimeline() {
 }
 $("tl-search").addEventListener("input", renderTimeline);
 
+// Gaps come sorted by kind: a heading where the kind changes.
+const GAP_KINDS = { "missing": "Missing", "damaged": "Damaged or unreadable", "cut": "Cut off", "not-decoded": "Not decoded", "not-read": "Not read", "time": "Time", "collector": "Collector", "other": "Other" };
+const gapHead = (g, before) => before && before.kind === g.kind ? "" : `<div class="muted">${esc(GAP_KINDS[g.kind] || g.kind || "")}</div>`;
 function renderSources() {
   $("gap-cnt").textContent = report.gaps.length;
-  $("gap-list").innerHTML = report.gaps.map((g) => `<div class="card warning"><h3>${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>';
+  $("gap-list").innerHTML = report.gaps.map((g, i, l) => `${gapHead(g, l[i - 1])}<div class="card warning"><h3>${esc(g.what)}</h3><div>${esc(g.why)}</div><div class="muted">${esc(g.impact)}</div></div>`).join("") || '<p class="muted">No gaps detected.</p>';
   $("time-note").textContent = report.summary.time_note || "All sources carry a time zone.";
   $("dev-cnt").textContent = report.device.length;
   $("device-list").innerHTML = report.device.map(([k, v]) => `<div><span class="muted">${esc(k)}:</span> ${esc(v)}</div>`).join("") || '<p class="muted">No device data.</p>';

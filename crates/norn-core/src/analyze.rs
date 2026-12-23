@@ -5,7 +5,7 @@ use crate::codes;
 use crate::flows;
 use crate::input::{self, FileKind};
 use crate::mask::Masker;
-use crate::model::{Event, Flow, Gap, Level, Severity, SourceInfo};
+use crate::model::{Event, Flow, Gap, GapKind, Level, Severity, SourceInfo};
 use crate::parse::{self, dsreg};
 use crate::rules::{self, Rule};
 use crate::timeline::{self, TimeJump, TzReport};
@@ -260,6 +260,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             .and_then(|w| w.first_error.as_ref().map(|e| (w.errors, e)))
         {
             gaps.push(Gap {
+                kind: GapKind::Other,
+                sources: Vec::new(),
                 what: format!("{} files while writing to {label}", e.0),
                 why: format!("not writable (e.g. {})", e.1),
                 impact: "these files are missing from the Explorer view; the analysis itself is not affected".into(),
@@ -339,6 +341,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                     etl_note = e.clone();
                     sources.push(SourceInfo {
                         file: f.path.clone(),
+                        source: parse::source_name(&f.path, f.kind),
+                        first: None,
+                        last: None,
                         kind: "etl".into(),
                         events: 0,
                         note: format!("{} KB, not decoded", f.size / 1024),
@@ -350,6 +355,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
         if let Some(err) = &p.error {
             gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: vec![parse::source_name(&f.path, f.kind)],
                 what: f.path.clone(),
                 why: err.clone(),
                 impact: "content is missing from the analysis".into(),
@@ -357,6 +364,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
         if p.undecoded > 0 {
             gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: vec![parse::source_name(&f.path, f.kind)],
                 what: f.path.clone(),
                 why: format!("{} bytes not decodable", p.undecoded),
                 impact: "this part of the file is missing from the analysis".into(),
@@ -391,8 +400,25 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         os.extend(p.os.iter().cloned());
         inventory.extend(p.inventory.iter().cloned());
         jumps.extend(timeline::detect_jumps(&p.events));
+        if p.corrupt > 0 {
+            gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: vec![parse::source_name(&f.path, f.kind)],
+                what: f.path.clone(),
+                // a lower bound: a block that cannot be opened counts once
+                why: format!(
+                    "{} part{} of the event log cannot be read (each a record or a whole block of records)",
+                    p.corrupt,
+                    if p.corrupt == 1 { "" } else { "s" }
+                ),
+                impact: "at least as many entries are missing from the analysis".into(),
+            });
+        }
         sources.push(SourceInfo {
             file: f.path.clone(),
+            source: parse::source_name(&f.path, f.kind),
+            first: None,
+            last: None,
             kind: p.kind.clone(),
             events: p.events.len(),
             note: p.note.clone(),
@@ -421,6 +447,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             })
             .collect();
         gaps.push(Gap {
+            kind: GapKind::NotRead,
+            sources: Vec::new(),
             what: format!("{} file(s) of a kind that is not read", bundle.skipped),
             why: format!(
                 "neither a known log nor a known data format ({})",
@@ -447,6 +475,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::progress::report(&opts.progress, "time", 0, 1);
     if etl_count > 0 && !etl_note.is_empty() {
         gaps.push(Gap {
+            kind: GapKind::NotDecoded,
+            sources: Vec::new(),
             what: format!("{etl_count} ETL files (e.g. Windows Update, DiagnosticLogCSP)"),
             why: etl_note,
             impact: "Windows Update/ETW activity is missing from the timeline".into(),
@@ -463,6 +493,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             None => format!("collection reported 0x{code:08X}"),
         };
         gaps.push(Gap {
+            kind: GapKind::Missing,
+            sources: Vec::new(),
             what: what.clone(),
             why,
             impact: "This source is missing from the diagnostics package (not present on the device or not readable).".into(),
@@ -473,20 +505,37 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let unclear_dates = parse::msidate::resolve(&mut all, &bundle.mtimes);
     if !unclear_dates.is_empty() {
         gaps.push(Gap {
+            kind: GapKind::Time,
+            sources: Vec::new(),
             what: format!("Day and month of {} MSI log(s): {}", unclear_dates.len(), unclear_dates.join(", ")),
             why: "the start date can be read as month/day or day/month and nothing else in the package decides it; read as month/day".into(),
             impact: "these entries may be in the wrong place in the timeline".into(),
         });
     }
     let tz = timeline::resolve_utc(&mut all, opts.tz, &stated);
+    let mut period: HashMap<&str, (DateTime<Utc>, DateTime<Utc>)> = HashMap::new();
+    for (file, t) in all.iter().filter_map(|e| Some((e.file.as_str(), e.utc?))) {
+        let p = period.entry(file).or_insert((t, t));
+        *p = (p.0.min(t), p.1.max(t));
+    }
+    for s in sources.iter_mut() {
+        if let Some((first, last)) = period.get(s.file.as_str()) {
+            (s.first, s.last) = (Some(*first), Some(*last));
+        }
+    }
+    drop(period);
     if tz.local_only {
         gaps.push(Gap {
+            kind: GapKind::Time,
+            sources: Vec::new(),
             what: "Time zone of the logs".into(),
             why: "no source of the package states a time zone; all times are the local time of the device".into(),
             impact: "none within this package; to compare with other sources in UTC set --tz +01:00 or similar".into(),
         });
     } else if tz.unknown_events > 0 {
         gaps.push(Gap {
+            kind: GapKind::Time,
+            sources: Vec::new(),
             what: "Time zone of the text logs".into(),
             why: format!("{} entries without time zone and without a reference point in the package; treated as UTC", tz.unknown_events),
             impact: "offset to the event logs (UTC) may be off by hours; correct with --tz +01:00 or similar".into(),
@@ -642,12 +691,16 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     };
     if !src_has("intunemanagementextension") && !src_has("appworkload") {
         gaps.push(Gap {
+            kind: GapKind::Missing,
+            sources: vec!["intunemanagementextension".into(), "appworkload".into()],
             what: "IME-Logs (IntuneManagementExtension.log, AppWorkload.log)".into(),
             why: "not found in the package".into(),
             impact: "Win32/WinGet app flows and scripts cannot be reconstructed".into(),
         });
     } else if !src_has("appworkload") {
         gaps.push(Gap {
+            kind: GapKind::Missing,
+            sources: vec!["appworkload".into()],
             what: "AppWorkload.log".into(),
             why: "not found in the package (older IME versions write app flows to IntuneManagementExtension.log)".into(),
             impact: "app flows only from IntuneManagementExtension.log".into(),
@@ -655,6 +708,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     if !src_has("devicemanagement-enterprise-diagnostics-provider") {
         gaps.push(Gap {
+            kind: GapKind::Missing,
+            sources: vec![
+                "evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider".into(),
+            ],
             what: "Event log DeviceManagement-Enterprise-Diagnostics-Provider (Admin/Operational)"
                 .into(),
             why: "not found in the package (in Intune diagnostics usually inside mdmlogs-*.cab)"
@@ -664,6 +721,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     if !has(&|s: &SourceInfo| s.kind == "evtx" && s.file.to_ascii_lowercase().contains("system")) {
         gaps.push(Gap {
+            kind: GapKind::Missing,
+            sources: vec!["evtx:system".into()],
             what: "System event log".into(),
             why: "not found in the package".into(),
             impact: "restarts cannot be detected (rules REBOOT-PENDING-3010 and REBOOT-DURING-INSTALL only partially)".into(),
@@ -671,6 +730,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     if dsreg_state.is_none() {
         gaps.push(Gap {
+            kind: GapKind::Missing,
+            sources: vec!["dsregcmd".into()],
             what: "dsregcmd /status".into(),
             why: "not found in the package".into(),
             impact: "Entra join and PRT state unknown".into(),
@@ -712,7 +773,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         rules,
         hits,
         clusters,
-        gaps,
+        gaps: {
+            // one kind after the other; within a kind the order they were found in
+            gaps.sort_by_key(|g| g.kind);
+            gaps
+        },
         sources,
         device,
         coords,
@@ -831,6 +896,8 @@ impl EtlAggregate {
                 list.push(format!("and {} more providers", provs.len() - NAMED));
             }
             out.push(Gap {
+                kind: GapKind::NotDecoded,
+                sources: Vec::new(),
                 what: format!(
                     "{total} {kind} events from {} provider(s) in {files} ETL file(s), {} to {} — {}",
                     provs.len(),
@@ -849,6 +916,8 @@ impl EtlAggregate {
         if !self.raw.is_empty() {
             let total: usize = self.raw.values().sum();
             out.push(Gap {
+                kind: GapKind::NotDecoded,
+                sources: Vec::new(),
                 what: format!("{total} manifest events without schema in {} ETL file(s)", self.raw_files),
                 why: "no schema for these providers/event IDs, neither in the package nor in the built-in templates".into(),
                 impact: "only provider, event ID, level and raw fields (strings/numbers guessed) available".into(),
@@ -856,6 +925,8 @@ impl EtlAggregate {
         }
         for f in &self.compressed {
             out.push(Gap {
+                kind: GapKind::NotDecoded,
+                sources: vec![parse::source_name(f, FileKind::Etl)],
                 what: f.clone(),
                 why: "ETL with compressed buffers (compressed mode) is not decoded".into(),
                 impact: "events in these buffers are missing".into(),
@@ -993,6 +1064,8 @@ fn account_gaps(rules: &[Rule], unasked: &BTreeMap<usize, usize>) -> Vec<Gap> {
         .map(|(ri, n)| {
             let r = &rules[*ri];
             Gap {
+                kind: GapKind::Other,
+                sources: Vec::new(),
                 what: format!(
                     "{n} line{} of rule {}",
                     if *n == 1 { "" } else { "s" },

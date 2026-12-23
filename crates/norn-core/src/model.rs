@@ -235,8 +235,49 @@ pub struct SourceGroup {
     pub count: usize,
 }
 
+/// What kind of gap it is. The order is the order of the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GapKind {
+    /// A source that is expected is not in the package.
+    Missing,
+    /// A file, a part of it or an archive cannot be read.
+    Damaged,
+    /// A file holds only a part of what was on the device.
+    Cut,
+    /// Read, but the content cannot be decoded.
+    NotDecoded,
+    /// Left out: no known format, too large, nested too deep.
+    NotRead,
+    /// The time of entries is not certain.
+    Time,
+    /// What the collector of the package left out or could not do.
+    Collector,
+    Other,
+}
+
+impl GapKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            GapKind::Missing => "Missing",
+            GapKind::Damaged => "Damaged or unreadable",
+            GapKind::Cut => "Cut off",
+            GapKind::NotDecoded => "Not decoded",
+            GapKind::NotRead => "Not read",
+            GapKind::Time => "Time",
+            GapKind::Collector => "Collector",
+            GapKind::Other => "Other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Gap {
+    pub kind: GapKind,
+    /// Logical names of the sources it concerns (for a missing source the
+    /// name it would have, or the start of it); empty if it is not about
+    /// particular sources.
+    pub sources: Vec<String>,
     pub what: String,
     pub why: String,
     pub impact: String,
@@ -352,6 +393,12 @@ pub struct Stage {
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceInfo {
     pub file: String,
+    /// Logical name of the source (rotated files have the same).
+    pub source: String,
+    /// Time of the first and the last entry kept; none without entries or
+    /// without times.
+    pub first: Option<DateTime<Utc>>,
+    pub last: Option<DateTime<Utc>>,
     pub kind: String,
     pub events: usize,
     pub note: String,

@@ -5,7 +5,7 @@
 //! folder that is removed with the analysis; with `--keep-extracted DIR` all
 //! members are written to that folder instead.
 
-use crate::model::Gap;
+use crate::model::{Gap, GapKind};
 use crate::text::decode_name;
 use regex::Regex;
 use std::io::{Cursor, Read, Seek};
@@ -623,6 +623,8 @@ pub fn collect_into(
 fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         b.gaps.push(Gap {
+            kind: GapKind::Damaged,
+            sources: Vec::new(),
             what: dir.display().to_string(),
             why: "folder not readable".into(),
             impact: "content is missing from the analysis".into(),
@@ -725,6 +727,8 @@ fn add_member_ext(
 
 fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
     b.gaps.push(Gap {
+        kind: GapKind::Damaged,
+        sources: Vec::new(),
         what: what.to_string(),
         why: format!("unreadable: {err}"),
         impact: "content is missing from the analysis".into(),
@@ -733,6 +737,8 @@ fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
 
 fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
     b.gaps.push(Gap {
+        kind: GapKind::NotRead,
+        sources: Vec::new(),
         what: what.to_string(),
         why: format!(
             "file of {} MB exceeds the limit of {} MB",
@@ -746,6 +752,8 @@ fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
 fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usize) {
     if depth >= MAX_DEPTH {
         b.gaps.push(Gap {
+            kind: GapKind::NotRead,
+            sources: Vec::new(),
             what: logical.into(),
             why: format!("archive nested deeper than {MAX_DEPTH} levels"),
             impact: "content not analyzed".into(),
@@ -932,6 +940,8 @@ fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         match res {
             Ok(_) => add_member(b, &member, kind, buf, depth + 1),
             Err(e) => b.gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: Vec::new(),
                 what: member,
                 why: format!("CAB entry not extractable ({first_err}; fallback: {e})"),
                 impact: "content is missing from the analysis".into(),
@@ -945,6 +955,8 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         Ok(c) => c,
         Err(e) => {
             b.gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: Vec::new(),
                 what: logical.into(),
                 why: format!("CAB unreadable: {e}"),
                 impact: "archive content is missing from the analysis".into(),
@@ -992,6 +1004,8 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
         {
             Ok(_) => add_member(b, &member, kind, buf, depth + 1),
             Err(e) => b.gaps.push(Gap {
+                kind: GapKind::Damaged,
+                sources: Vec::new(),
                 what: member,
                 why: format!("CAB entry not extractable ({ctype}): {e}"),
                 impact: "content is missing from the analysis".into(),
