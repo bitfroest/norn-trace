@@ -138,6 +138,8 @@
   `REMEDIATION-SCRIPT-ERROR`, `REMEDIATION-FAILED` and, for output from before
   the good run, `REMEDIATION-FAILED-BEFORE` of the same policy. The error output
   stays there as evidence; the count is still the number of runs (#68).
+- A row of one sign outside ASCII (box drawing, bullets) among the first lines of
+  UTF-16 behind 8-bit text is read as what it is, not as `P%P%P%` (#7).
 - Text appended in another encoding: lines without Latin characters (Chinese,
   Japanese), short lines, a part that begins with another character or a byte
   order mark, and a row of one sign are read in their own encoding, and a first
