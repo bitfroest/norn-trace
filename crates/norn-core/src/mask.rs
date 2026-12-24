@@ -753,7 +753,8 @@ impl Words {
     }
 
     /// Replace the values as words: not inside a longer word or a placeholder.
-    /// Of several that fit at one place the longest counts.
+    /// Of several that fit at one place the longest counts. An escape in front
+    /// of a value (`\nPC-01`, `%20PC-01`) is no part of the word.
     fn replace(&self, s: &str) -> String {
         if self.map.is_empty() {
             return s.to_string();
@@ -775,13 +776,19 @@ impl Words {
         let (mut copied, mut i) = (0, 0);
         while i + 3 <= b.len() {
             if b[i] == b'<' {
-                if let Some(n) = crate::secrets::masked_len(&low[i..]) {
+                // as it is written: `<HOST-1>` is a name, `<host-1>` a placeholder
+                if let Some(n) = crate::secrets::masked_len(&s[pos(i)..]) {
                     i += n;
                     continue;
                 }
             }
-            let inside = i > 0 && (b[i - 1] == b'<' || joined(i));
-            match self.find(&low, i, &joined).filter(|_| !inside) {
+            let inside = joined(i) && !ends_with_escape(&text[..pos(i)]);
+            let found = self.find(&low, i, &joined).filter(|(len, _)| {
+                let (start, end) = (pos(i), pos(i + len));
+                let bracket = i > 0 && b[i - 1] == b'<';
+                !inside && !(bracket && begins_placeholder(&s[start..end], &text[end..]))
+            });
+            match found {
                 Some((len, ph)) => {
                     out.push_str(&s[copied..pos(i)]);
                     out.push_str(ph);
@@ -804,6 +811,32 @@ impl Words {
             let ph = self.map.get(low.get(i..i + len)?)?;
             (!joined(i + len)).then_some((len, ph.as_str()))
         })
+    }
+}
+
+/// Behind `<`: is `word`, a known name, the kind of a placeholder here? One of
+/// ours, also cut (`<host-`, `<redacted:`), or one of another program (`<token-1>`).
+fn begins_placeholder(word: &str, rest: &[u8]) -> bool {
+    if crate::secrets::is_placeholder_kind(word) && matches!(rest, [b'-' | b':', ..]) {
+        return true;
+    }
+    let digits = rest.iter().skip(1);
+    let digits = digits.take_while(|b| b.is_ascii_digit()).count();
+    word.bytes().all(|b| b.is_ascii_lowercase())
+        && rest.first() == Some(&b'-')
+        && (1..=5).contains(&digits)
+        && rest.get(digits + 1) == Some(&b'>')
+}
+
+/// Does the text end with an escape that is written out: `\n`, `\r`, `\t`,
+/// `\u003c`, `%20`?
+fn ends_with_escape(text: &[u8]) -> bool {
+    let hex = |d: &[u8]| d.iter().all(u8::is_ascii_hexdigit);
+    match text {
+        [.., b'\\', b'n' | b'r' | b't'] => true,
+        [.., b'\\', b'u', a, b, c, d] => hex(&[*a, *b, *c, *d]),
+        [.., b'%', x, y] => hex(&[*x, *y]),
+        _ => false,
     }
 }
 
@@ -1748,6 +1781,63 @@ mod tests {
             ("\u{39c}LAB1 \u{3bc}lab1", "<host-3> <host-3>"),
         ] {
             assert_eq!(m.mask_literals(text), want);
+        }
+    }
+
+    /// A bracket or an escape in front of a name is no part of it (#124).
+    #[test]
+    fn names_behind_a_bracket_or_an_escape() {
+        let lit = |v: &str, k: &str| (k.to_string(), v.to_string());
+        let m = Masker::build(
+            [],
+            &[
+                lit("PC-01", "host"),
+                lit("host", "org"),
+                lit("adia", "user"),
+                lit("nadia", "user"),
+            ],
+        );
+        let mut wrong = Vec::new();
+        for (text, want) in [
+            ("<PC-01>", "<<host-1>>"),
+            ("<pc-01 a=1></pc-01>", "<<host-1> a=1></<host-1>>"),
+            (
+                r"a\nPC-01\r\nPC-01\tPC-01",
+                r"a\n<host-1>\r\n<host-1>\t<host-1>",
+            ),
+            (
+                "x%20PC-01%3aPC-01%2FPC-01",
+                "x%20<host-1>%3a<host-1>%2F<host-1>",
+            ),
+            (r"\u003cPC-01\u003E", r"\u003c<host-1>\u003E"),
+            // a line feed as such
+            ("a\nPC-01", "a\n<host-1>"),
+            // the longer name counts, not the one behind an escape
+            (r"C:\nadia\x", r"C:\<user-2>\x"),
+            // a name that is also the kind of a placeholder, but none here
+            (
+                "<host> <host a-1> <HOST-1>",
+                "<<org-1>> <<org-1> a-1> <<org-1>-1>",
+            ),
+            // characters that change their length before the place
+            (r"İ\nPC-01 <PC-01>", r"İ\n<host-1> <<host-1>>"),
+        ] {
+            let once = m.mask(text);
+            if once != want {
+                wrong.push(format!("{text}: {once}"));
+            }
+            assert_eq!(m.mask(&once), once, "second run: {text}");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for text in [
+            // placeholders, also of another kind of value, and cut ones
+            "<user-3> <host-x01af> <redacted:host> <host-1",
+            "<host-",
+            // inside another word
+            "nPC-01 20PC-01 xPC-01 PC-012",
+            r"\NPC-01 \xPC-01 \u03cPC-01 %2PC-01 %2gPC-01 <xPC-01>",
+        ] {
+            assert_eq!(m.mask(text), text);
         }
     }
 

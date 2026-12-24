@@ -305,6 +305,11 @@ const IDENTITY_KINDS: &[&str] = &[
     "user",
 ];
 
+/// Is it the word a placeholder of either masking begins with?
+pub(crate) fn is_placeholder_kind(word: &str) -> bool {
+    word == "redacted" || IDENTITY_KINDS.contains(&word)
+}
+
 /// `user-3`, `host-x01af`: a name that was masked before.
 fn is_identity(inner: &str) -> bool {
     let Some((kind, n)) = inner.split_once('-') else {

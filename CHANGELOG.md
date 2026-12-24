@@ -65,6 +65,9 @@
   assessment names the action (#115).
 
 ### Fixed
+- A known name (host, user, company, ...) directly behind `<` or behind an escape
+  that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
+  readable there. Placeholders such as `<user-3>` stay as they are (#124).
 - "Unmatched errors" in the reports: groups that differ only in the error code
   changed places from run to run. The code decides now, so two reports of one
   package can be compared (#127).
