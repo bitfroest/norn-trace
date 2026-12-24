@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **Key events** (#71): a short timeline of what happened on the device:
+  restarts, app attempts with their result, remediation runs that changed
+  something, MDM syncs, update installations, first and last hit of each finding.
+  Repeats with the same result are one row with a count, a failure and its later
+  success name each other. A section in the Markdown and HTML report, a filter of
+  the timeline in the window. JSON: `key_events`, `key_events_left_out`. Which
+  entries of the event logs count is in `data/key-events.yaml`.
 - **Failed flows say when they failed last** (#113) and carry the standing of
   the findings: active, recurring, historical or unknown. The time is the one of
   the last failed attempt; a later check that only finds the app still missing
@@ -39,6 +46,16 @@
 - Rule **MSI-NEWER-VERSION** (#115): an installation that stops because a newer
   version is there has its own cause and advice. "Likely" from the name of the
   failed action alone, "confirmed" with the message of the installer beside it.
+- **Time zone rule of the collector** (#61): when `system.json` of norn-collect
+  has the section `timezone` (bitfroest/norn-collect#20), entries without a zone
+  get the offset of their own day instead of the one of the day of collection,
+  and the time note says so. Packages without it are read as before.
+- **The report checks itself** (#72): numbers in the head against the lists,
+  entries later than the end of the package or its collection, times without a
+  zone, findings and flows listed twice, one entry that is resolved for one
+  finding and open for another, "confirmed" without evidence, and tokens of the
+  masking that were cut. What contradicts the rest is listed under "Gaps" as
+  "Contradiction in this report".
 
 ### Changed
 - MSI-RETURN-VALUE-3 counts failed installations, not lines: the first action
@@ -52,6 +69,11 @@
   package was counted twice when two users installed at the same time, when the
   start was not in the log of the agent any more, and when the agent was
   restarted while the installer ran (#117).
+- A long line is no longer cut in the middle of a token of the masking
+  (`<redacted:passw`); the token goes as a whole (#72).
+- Successful update installations of the System event log (event 19) are read. They
+  were left out as mere information, so a failed update stayed open although it
+  was installed later (#71).
 - The assessment of a finding names its times in the same time zone as the head
   of the finding; it used UTC next to local times (#113).
 - "Return value 3" of an MSI action was explained as system error 3,

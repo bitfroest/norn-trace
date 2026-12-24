@@ -360,8 +360,7 @@ pub fn blocker_windows(
         let rows = inside
             .iter()
             .map(|e| {
-                let mut l: String = first_line(e.text(masked)).chars().take(400).collect();
-                l = l.replace('\t', " ");
+                let l = crate::model::cut(first_line(e.text(masked)), 400).replace('\t', " ");
                 format!(
                     "{} [{}] {}: {}",
                     e.utc

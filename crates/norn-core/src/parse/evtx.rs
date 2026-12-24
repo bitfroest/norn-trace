@@ -20,6 +20,24 @@ const KEEP_ALL: &[&str] = &[
 /// System events kept regardless of level (boot/shutdown markers).
 const SYSTEM_IDS: &[u64] = &[12, 13, 41, 109, 1074, 6005, 6006, 6008];
 
+/// "Installation successful" of Windows Update, level Information: without it a
+/// failed update stays open although it was installed later.
+const UPDATE_INSTALLED: u64 = 19;
+
+/// Does the analysis need this record?
+fn kept(provider: &str, channel: &str, event_id: u64, level: u64) -> bool {
+    let keep_all = KEEP_ALL
+        .iter()
+        .any(|k| provider.contains(k) || channel.contains(k));
+    let is_boot = (provider.contains("Kernel-General")
+        || provider.contains("Kernel-Power")
+        || provider.contains("EventLog")
+        || provider == "User32")
+        && SYSTEM_IDS.contains(&event_id);
+    let installed = provider.contains("WindowsUpdateClient") && event_id == UPDATE_INSTALLED;
+    keep_all || is_boot || installed || (1..=3).contains(&level)
+}
+
 pub struct EvtxResult {
     pub events: Vec<Event>,
     pub total: usize,
@@ -85,15 +103,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
             _ => 0,
         };
         let level_num = sys["Level"].as_u64().unwrap_or(4);
-        let keep_all = KEEP_ALL
-            .iter()
-            .any(|k| provider.contains(k) || channel.contains(k));
-        let is_boot = (provider.contains("Kernel-General")
-            || provider.contains("Kernel-Power")
-            || provider.contains("EventLog")
-            || provider == "User32")
-            && SYSTEM_IDS.contains(&event_id);
-        if !(all || keep_all || is_boot || (1..=3).contains(&level_num)) {
+        if !(all || kept(&provider, &channel, event_id, level_num)) {
             continue;
         }
         let mut msg = format!("[EventID {event_id}] {provider}");
@@ -224,6 +234,27 @@ fn flatten(v: &Value, prefix: &str, out: &mut Vec<Part>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What the analysis needs of the records that are mere information (#71).
+    #[test]
+    fn records_that_are_kept() {
+        const WU: &str = "Microsoft-Windows-WindowsUpdateClient";
+        const MDM: &str = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider";
+        for (provider, id, level, want) in [
+            // installed; the start of an installation is not needed
+            (WU, 19, 4, true),
+            (WU, 43, 4, false),
+            (WU, 20, 2, true),
+            (MDM, 209, 4, true),
+            ("Microsoft-Windows-Kernel-General", 12, 4, true),
+            ("Microsoft-Windows-Kernel-General", 19, 4, false),
+            ("Contoso Agent", 19, 4, false),
+            ("Contoso Agent", 19, 3, true),
+        ] {
+            let got = kept(provider, "System", id, level);
+            assert_eq!(got, want, "{provider} {id} {level}");
+        }
+    }
 
     /// Records as the event logs hold them: named fields, insertion strings,
     /// a command line, a script block, a value longer than what is kept.

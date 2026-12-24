@@ -1375,6 +1375,54 @@ fn time_note_names_both_sources() {
     assert!(!only.contains(logs) && only.contains(collector), "{only}");
 }
 
+/// The zone rule in the facts file of the collector gives entries from before a
+/// change of the clock their own offset; without it, or with one that does not
+/// fit the noted offset, all have the one of the day of collection (#61).
+#[test]
+fn zone_rule_of_the_collector() {
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let line = |day: &str| {
+        format!("<![LOG[entry]LOG]!><time=\"10:00:00.0000000\" date=\"{day}\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+    };
+    let run = |name: &str, system: Option<serde_json::Value>| {
+        let mut files = vec![
+            ("collector-log.json", log.to_string().into_bytes()),
+            (
+                "Logs/IME/IntuneManagementExtension.log",
+                (line("8-20-2026") + &line("12-19-2026")).into_bytes(),
+            ),
+        ];
+        files.extend(system.map(|s| ("system.json", s.to_string().into_bytes())));
+        let input = tmp(name).join("T1.zip");
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        let of = a.events.iter().filter(|e| e.message == "entry");
+        let hours: Vec<String> = of
+            .map(|e| e.utc.unwrap().format("%H:%M").to_string())
+            .collect();
+        (hours, crate::report::build(&a, true).summary.time_note)
+    };
+    let north = crate::zone::tests::north();
+    let (hours, note) = run("zone-rule", Some(north.clone()));
+    assert_eq!(hours, ["08:00", "09:00"]);
+    assert!(note.contains("by the time zone rule"), "{note}");
+    assert!(note.contains("UTC+01:00, UTC+02:00"), "{note}");
+    assert!(!note.contains("1 h"), "{note}");
+    let mut other = north;
+    other["timezone"]["bias"] = serde_json::json!(300);
+    for (name, system) in [("zone-none", None), ("zone-other", Some(other))] {
+        let (hours, note) = run(name, system);
+        assert_eq!(hours, ["09:00", "09:00"], "{name}");
+        assert!(note.contains("before a DST change are 1 h off"), "{note}");
+    }
+}
+
 /// Two packages in one run, from devices in different zones (#61).
 #[test]
 fn packages_of_two_devices_keep_their_offsets() {
@@ -4081,6 +4129,7 @@ fn times_of_the_report_name_their_zone() {
     };
 
     let r = run("zones", "T1.zip", true);
+    assert_eq!(crate::check::contradictions(&r), []);
     let md = crate::render::markdown(&r);
     assert!(
         md.contains("(2026-12-20 10:06:20 UTC+01:00)"),
@@ -4629,6 +4678,135 @@ fn reports_show_every_attempt() {
     assert!(md.contains("dependency: Fabrikam Runtime (installed first)"));
 }
 
+/// The short timeline of a package: repeats are one row, a failure and its later
+/// success name each other, and every report shows it (#71).
+#[test]
+fn key_events_tell_what_happened() {
+    let id = |n: u8| format!("11111111-aaaa-4bbb-8ccc-00000000000{n}");
+    let attempt = |n: u8, hour: u8, code: u32, state: &str| {
+        let means = if code == 0 { "Success" } else { "Failed" };
+        [
+            ("00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n))),
+            ("01:00", format!("[Win32App] lpExitCode {code}")),
+            ("01:10", format!("[Win32App] lpExitCode is defined as {means}")),
+            ("01:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: {state}.", id(n))),
+        ]
+        .iter()
+        .map(|(t, m)| ime_at(&format!("{hour:02}:{t}"), "AppWorkload", m))
+        .collect::<String>()
+    };
+    let apps = ime_at("00:30:00", "AppWorkload", "[Win32App] profile C:\\Users\\kimdoe\\AppData")
+        + &ime_at("00:31:00", "AppWorkload", &format!("Get policies = [{{\"Id\":\"{}\",\"Name\":\"Widget of kimdoe\",\"Version\":1,\"Intent\":3}}]", id(1)))
+        + &attempt(1, 1, 1603, "NotDetected")
+        + &attempt(1, 2, 1603, "NotDetected")
+        + &attempt(1, 3, 0, "Detected")
+        + &attempt(2, 6, 0, "NotDetected");
+    let run = |hour: u8, code: u8, after: &str| {
+        [
+            (0, format!("[HS] Processing policy with id = {}", id(8))),
+            (1, "[HS] exit code of the script is 1".into()),
+            (
+                2,
+                format!(
+                    "[HS] the pre-remdiation detection script compliance result for {} is False",
+                    id(8)
+                ),
+            ),
+            (5, format!("[HS] remediation script exit code is {code}")),
+            (
+                7,
+                format!(
+                    "[HS] the post detection script result for {} is {after}",
+                    id(8)
+                ),
+            ),
+        ]
+        .iter()
+        .map(|(s, m)| ime_at(&format!("{hour:02}:30:0{s}"), "HealthScripts", m))
+        .collect::<String>()
+    };
+    let health = run(4, 0, "False") + &run(5, 0, "True");
+    let input = tmp("key-events").join("d.zip");
+    let files = [
+        ("Logs/IME/AppWorkload.log", apps.into_bytes()),
+        ("Logs/IME/HealthScripts.log", health.into_bytes()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [true, false] {
+        let r = crate::report::build(&a, masked);
+        let at = |t: &str| format!("2026-12-20 {t} local");
+        let of = |kind: crate::keyevents::Kind| -> Vec<_> {
+            (r.key_events.iter().filter(|x| x.kind == kind))
+                .map(|x| {
+                    (
+                        x.time.clone().unwrap_or_default(),
+                        x.count,
+                        x.text.clone(),
+                        x.pair.clone(),
+                    )
+                })
+                .collect()
+        };
+        let row = |t: &str, n: usize, text: &str, pair: String| (at(t), n, text.to_string(), pair);
+        assert_eq!(
+            of(crate::keyevents::Kind::App),
+            [
+                row(
+                    "01:01:20",
+                    2,
+                    "Install failed (Exit code: 1603)",
+                    format!("succeeded later: {}", at("03:01:20"))
+                ),
+                row(
+                    "03:01:20",
+                    1,
+                    "Install succeeded (Exit code: 0)",
+                    format!("failed before: {}", at("02:01:20"))
+                ),
+                // a good exit code is not what failed
+                row(
+                    "06:01:20",
+                    1,
+                    "Install failed (Detection afterwards: NotDetected)",
+                    String::new()
+                ),
+            ]
+        );
+        let ran = of(crate::keyevents::Kind::Remediation);
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert!(
+            ran[0].3.starts_with("succeeded later: 2026-12-20 05:30:0"),
+            "{ran:?}"
+        );
+        assert!(
+            ran[1].3.starts_with("failed before: 2026-12-20 04:30:0"),
+            "{ran:?}"
+        );
+        assert!(!of(crate::keyevents::Kind::Finding).is_empty());
+        // oldest first, every row with its time
+        assert!(r.key_events.windows(2).all(|w| w[0].event <= w[1].event));
+        assert!(r.key_events.iter().all(|x| x.time.is_some()));
+        assert_eq!(r.key_events_left_out, 0);
+        for text in [crate::render::markdown(&r), crate::render::html(&r)] {
+            assert!(text.contains("Key events"), "{text}");
+            assert!(
+                text.contains(&format!("2× until {}", at("02:01:20"))),
+                "{text}"
+            );
+            assert_eq!(text.contains("kimdoe"), !masked);
+        }
+        assert_eq!(
+            times_without_zone(&serde_json::to_string(&r.key_events).unwrap()),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// A remediation without a name shows the query for its id and what tells it
 /// apart (#74): in the reports the ones that failed, in the data every one.
 #[test]
@@ -4813,6 +4991,7 @@ fn failed_flows_have_a_time_and_a_standing() {
     })
     .unwrap();
     let r = crate::report::build(&a, true);
+    assert_eq!(crate::check::contradictions(&r), []);
     let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
     let flows = json["flows"].as_array().unwrap();
     let mut wrong = Vec::new();
@@ -4901,4 +5080,75 @@ fn failed_flows_have_a_time_and_a_standing() {
     let html = crate::render::html(&r);
     assert!(html.contains("historical · last failed: 2026-11-10 01:01:10 local"));
     assert!(html.contains("3 of them historical"));
+}
+
+/// No section stands twice in a report (#72).
+#[test]
+fn every_section_of_a_report_stands_once() {
+    let dir = tmp("sections");
+    let p = dir.join("sample.zip");
+    crate::sample::generate(&p, 2).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let h2 = regex::Regex::new(r"(?m)^## (.+)$|<h2>(.*?)</h2>").unwrap();
+    for (name, text) in [
+        ("markdown", crate::render::markdown(&r)),
+        ("html", crate::render::html(&r)),
+        ("llm", crate::render::llm(&r)),
+    ] {
+        let mut seen = std::collections::HashSet::new();
+        for c in h2.captures_iter(&text) {
+            assert!(seen.insert(c[0].to_string()), "{name}: {} twice", &c[0]);
+        }
+        assert!(seen.len() > 2, "{name}: {seen:?}");
+    }
+    drop(a);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A log whose clock runs ahead of the collection is named with the gaps, in
+/// every report (#72).
+#[test]
+fn an_entry_after_the_collection_is_a_contradiction() {
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let run = |name: &str, time: &str| {
+        let input = tmp(name).join("T1.zip");
+        let ime = ime_at("10:00:00", "AppWorkload", "[Win32App] idle")
+            + &ime_at(time, "AppWorkload", "[Win32App] lpExitCode 1603");
+        let files = [
+            ("Logs/IME/AppWorkload.log", ime.into_bytes()),
+            ("collector-log.json", log.to_string().into_bytes()),
+        ];
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, true)
+    };
+    let r = run("clock-right", "11:10:00");
+    assert_eq!(crate::check::contradictions(&r), []);
+
+    let r = run("clock-ahead", "14:00:00");
+    let want = "last entry 2026-12-20 14:00:00 UTC+01:00, but the package was collected at 2026-12-20 10:00:00 UTC";
+    let found: Vec<_> = (r.gaps.iter())
+        .filter(|g| g.kind == crate::model::GapKind::Contradiction)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].why, want);
+    for text in [
+        crate::render::markdown(&r),
+        crate::render::html(&r),
+        crate::render::llm(&r),
+    ] {
+        assert!(text.contains("Contradiction in this report"), "{text}");
+        assert!(text.contains(want), "{text}");
+    }
 }

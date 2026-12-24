@@ -398,14 +398,14 @@ fn clip_to(s: &str, max: usize) -> String {
     if t.chars().count() <= max {
         t.to_string()
     } else {
-        let mut o: String = t.chars().take(max).collect();
+        let mut o = crate::model::cut(t, max);
         o.push_str(" …");
         o
     }
 }
 
 fn error_line(s: &str) -> String {
-    s.lines().next().unwrap_or("").chars().take(300).collect()
+    crate::model::cut(s.lines().next().unwrap_or(""), 300)
 }
 
 fn is_timeout(line: &str) -> bool {
@@ -985,7 +985,7 @@ pub fn build(
             add_version(rem, &c[1]);
         }
         if let Some(c) = r.schedule.captures(m) {
-            rem.schedule = Some(c[1].chars().take(200).collect());
+            rem.schedule = Some(crate::model::cut(&c[1], 200));
         }
         let Some(x) = rem.run_list.last_mut() else {
             continue;
@@ -1153,7 +1153,7 @@ pub fn build(
                         format!("{}{}{}", &c[1], if sub.is_empty() { "" } else { "\\" }, sub);
                     rem.registry.push((
                         format!("{label} · {}", v.name),
-                        v.value.chars().take(200).collect(),
+                        crate::model::cut(&v.value, 200),
                     ));
                 }
             }
@@ -1214,7 +1214,7 @@ fn script_file(path: &str, ver: &str, file: &str, data: &[u8]) -> ScriptFile {
         head: text
             .lines()
             .take(SCRIPT_HEAD_LINES)
-            .map(|l| l.trim_end().chars().take(200).collect())
+            .map(|l| crate::model::cut(l.trim_end(), 200))
             .collect(),
     }
 }

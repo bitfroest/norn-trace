@@ -7,6 +7,7 @@ pub mod areas;
 pub mod assess;
 pub mod attempts;
 pub mod cabx;
+pub mod check;
 pub mod codes;
 pub mod collector;
 pub mod coords;
@@ -18,6 +19,7 @@ pub mod flows;
 pub mod handoff;
 pub mod input;
 pub mod installs;
+pub mod keyevents;
 pub mod mask;
 pub mod model;
 pub mod msi;
@@ -36,6 +38,7 @@ pub mod state;
 pub mod text;
 pub mod timeline;
 pub mod update;
+pub mod zone;
 
 #[cfg(test)]
 mod e2e_tests;

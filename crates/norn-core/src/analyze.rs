@@ -498,6 +498,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 root: crate::collector::root(&f.path).to_string(),
                 local,
                 offset_min,
+                rule: None,
             }));
         }
     }
@@ -532,6 +533,13 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         {
             let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
             facts.extend(crate::coords::from_system(&text));
+            if let Some(rule) = crate::zone::ZoneRule::read(&text) {
+                let of = |s: &&mut timeline::Stated| crate::collector::is_system(&f.path, &s.root);
+                // a rule that contradicts the noted offset is not the one of the device
+                for s in stated.iter_mut().filter(of) {
+                    s.rule = (rule.offset(s.local).fits(s.offset_min)).then(|| rule.clone());
+                }
+            }
         }
     }
 
@@ -1741,7 +1749,7 @@ pub fn masked_cluster_pattern(line: &str) -> String {
         )
         .unwrap()
     });
-    let p: String = line.chars().take(240).collect();
+    let p = crate::model::cut(line, 240);
     re.replace_all(&p, |c: &regex::Captures| {
         let m = &c[0];
         if m.starts_with('<') {
@@ -1769,7 +1777,7 @@ fn error_clusters(
         .iter()
         .filter(|e| e.level == Level::Error && !noise.contains(&e.idx))
     {
-        let mut p: String = e.first_line().chars().take(240).collect();
+        let mut p = crate::model::cut(e.first_line(), 240);
         for (re, rep) in norm_re() {
             p = re.replace_all(&p, *rep).into_owned();
         }

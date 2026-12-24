@@ -174,6 +174,16 @@ pub fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
 }
 
+/// The first `max` characters. A token of the masking (`<redacted:password>`)
+/// stays whole or goes: half of one tells nobody that a value was replaced.
+pub fn cut(s: &str, max: usize) -> String {
+    let Some((end, _)) = s.char_indices().nth(max) else {
+        return s.to_string();
+    };
+    let split = |at: &usize| crate::secrets::masked_len(&s[*at..]).is_some_and(|n| at + n > end);
+    s[..s[..end].rfind('<').filter(split).unwrap_or(end)].to_string()
+}
+
 /// Origin of an evidence line or of a group of hits: file in the package,
 /// event log channel or ETW provider, line/record numbers and time span.
 ///
@@ -327,6 +337,8 @@ pub enum GapKind {
     Time,
     /// What the collector of the package left out or could not do.
     Collector,
+    /// The report contradicts itself, see [`crate::check`].
+    Contradiction,
     Other,
 }
 
@@ -341,6 +353,7 @@ impl GapKind {
             GapKind::NotRead => "Not read",
             GapKind::Time => "Time",
             GapKind::Collector => "Collector",
+            GapKind::Contradiction => "Contradiction in this report",
             GapKind::Other => "Other",
         }
     }
@@ -646,4 +659,30 @@ pub struct SourceInfo {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct DeviceState {
     pub items: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_leaves_tokens_whole() {
+        let s = "pwd=<redacted:password> für <user-1>";
+        for (max, want) in [
+            (3, "pwd"),
+            (4, "pwd="),
+            (5, "pwd="),
+            (22, "pwd="),
+            (23, "pwd=<redacted:password>"),
+            (26, "pwd=<redacted:password> fü"),
+            (35, "pwd=<redacted:password> für "),
+            (36, s),
+            (99, s),
+        ] {
+            assert_eq!(cut(s, max), want, "{max}");
+        }
+        // no token: cut where it was asked for
+        assert_eq!(cut("a <b c", 4), "a <b");
+        assert_eq!(cut("<<<<", 2), "<<");
+    }
 }

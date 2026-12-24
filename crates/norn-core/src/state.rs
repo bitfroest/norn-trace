@@ -342,7 +342,7 @@ pub fn kb_mentions(
         .map(|(k, (n, a, b))| {
             let ex = b
                 .and_then(|i| events.get(i))
-                .map(|e| e.first_line().chars().take(300).collect())
+                .map(|e| crate::model::cut(e.first_line(), 300))
                 .unwrap_or_default();
             (k, n, fmt(a), fmt(b), ex)
         })
