@@ -2413,6 +2413,17 @@ fn platform_scripts_name_their_account() {
     add(&start(12), 41);
     add(&run_as("System"), 42);
     add(&end(12, "Success"), 42);
+    // the line in the thread of script 13 is of script 14, whose result comes in
+    // a third thread: without a result of 13 nobody knows whose it was
+    add(&start(13), 51);
+    add(&start(14), 52);
+    add(&run_as("User"), 51);
+    add("Powershell execution is done, exitCode = 9", 51);
+    add(&end(14, "Failed"), 53);
+    // alone, the run of a cut-off log keeps its account
+    add("Agent Started in OnStart", 1);
+    add(&start(15), 61);
+    add(&run_as("System"), 61);
     // cut off
     add(&start(5), 11);
 
@@ -2438,6 +2449,9 @@ fn platform_scripts_name_their_account() {
         (10, "user", "Success"),
         (11, "unknown", "Started"),
         (12, "system", "Success"),
+        (13, "unknown", "Started"),
+        (14, "unknown", "Failed"),
+        (15, "system", "Started"),
     ] {
         let f = flow(n);
         let x = f.execution.as_ref().unwrap();

@@ -170,6 +170,9 @@ struct ScriptRun {
     /// The lines with its account and its exit code.
     lines: Vec<usize>,
     exit: Option<(usize, String)>,
+    /// Another run waited for its account when this one got it: only the own
+    /// result tells whose line it was.
+    doubtful: bool,
 }
 
 impl ScriptRun {
@@ -180,6 +183,14 @@ impl ScriptRun {
             user_id: None,
             lines: Vec::new(),
             exit: None,
+            doubtful: false,
+        }
+    }
+
+    /// The run is over without its result.
+    fn cut_off(&self, flows: &mut BTreeMap<String, Flow>) {
+        if self.doubtful {
+            self.take_back(flows);
         }
     }
 
@@ -409,7 +420,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             attempts.clear();
             // the numbers of the threads are given anew
             ctx.clear();
-            scripts.clear();
+            for (_, run) in scripts.drain() {
+                run.cut_off(&mut flows);
+            }
             sessions.clear();
             old.clear();
             unmet.clear();
@@ -508,7 +521,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                     user_id: c.get(2).map(|u| u.as_str().to_lowercase()),
                     ..ScriptRun::new(&mut accounts)
                 };
-                scripts.insert(key.clone(), run);
+                if let Some(before) = scripts.insert(key.clone(), run) {
+                    before.cut_off(&mut flows);
+                }
             }
             let named = r.ps_account.captures(m);
             // the run may go on in another thread than the one of its start: this
@@ -516,9 +531,19 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             if named.as_ref().is_some_and(|c| c.get(1).is_some()) {
                 let open = scripts.get(&key);
                 if open.is_none_or(|run| accounts.list[run.account].evidence.is_some()) {
-                    scripts.insert(key.clone(), ScriptRun::new(&mut accounts));
+                    let run = ScriptRun::new(&mut accounts);
+                    if let Some(before) = scripts.insert(key.clone(), run) {
+                        before.cut_off(&mut flows);
+                    }
                 }
             }
+            let waiting = named.is_some()
+                && scripts.iter().any(|(k, run)| {
+                    k.0 == key.0
+                        && *k != key
+                        && run.policy.is_some()
+                        && accounts.list[run.account].evidence.is_none()
+                });
             if let Some(run) = scripts.get_mut(&key).filter(|_| r.ps_line.is_match(m)) {
                 accounts.of.insert(e.idx, run.account);
                 if let Some(c) = named {
@@ -527,6 +552,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                     let x = &mut accounts.list[run.account];
                     // the decision and the start say the same: the first one stands
                     if x.evidence.is_none() {
+                        run.doubtful = waiting;
                         let named = c.get(1).or(c.get(2)).map_or("", |a| a.as_str());
                         *x = ExecContext::named(&named.to_lowercase(), Some(e.idx));
                         if x.account == Account::User {
@@ -888,6 +914,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 note(&id, Signal::Error(v as i32 as u32));
             }
         }
+    }
+    for run in scripts.values() {
+        run.cut_off(&mut flows);
     }
 
     let mut out: Vec<Flow> = flows.into_values().collect();
