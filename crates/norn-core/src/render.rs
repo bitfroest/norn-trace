@@ -1050,7 +1050,7 @@ pub fn llm(r: &Report) -> String {
         while !o.is_char_boundary(end) {
             end -= 1;
         }
-        o.truncate(end);
+        o = crate::model::cut(&o, o[..end].chars().count());
         o.push_str("\n\n[cut at the size limit of the LLM export]\n");
     }
     o

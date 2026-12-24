@@ -252,7 +252,8 @@ pub fn unmatched_errors(
                 while !example.is_char_boundary(end) {
                     end -= 1;
                 }
-                example.truncate(end);
+                let chars = example[..end].chars().count();
+                example = crate::model::cut(&example, chars);
                 example.push('…');
             }
             ErrGroup {

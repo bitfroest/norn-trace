@@ -87,7 +87,9 @@ pub fn gaps(r: &Report) -> Vec<Gap> {
 
 fn numbers(r: &Report) -> Vec<String> {
     let s = &r.summary;
-    let of = |sev: Severity| r.findings.iter().filter(move |f| f.severity == sev);
+    // the head counts main findings, the others belong to one of them
+    let main = || r.findings.iter().filter(|f| f.belongs_to.is_none());
+    let of = |sev: Severity| main().filter(move |f| f.severity == sev);
     let active = |sev| of(sev).filter(|f| f.standing.is_active()).count();
     let failed = || {
         r.flows
@@ -100,6 +102,11 @@ fn numbers(r: &Report) -> Vec<String> {
         ("warnings", s.warnings, of(Severity::Warning).count()),
         ("context", s.context, of(Severity::Context).count()),
         ("noise", s.noise, of(Severity::Noise).count()),
+        (
+            "findings that belong to another",
+            s.belonging,
+            r.findings.len() - main().count(),
+        ),
         (
             "active blockers",
             s.active_blockers,
@@ -459,6 +466,24 @@ mod tests {
                 (GapKind::Contradiction, want)
             );
         }
+    }
+
+    /// A finding that belongs to another one is not in the numbers of the head
+    /// (#118); its own number is checked as well.
+    #[test]
+    fn a_part_of_a_finding_is_not_counted_again() {
+        let mut r = sample(true);
+        let (main, mut part) = (r.findings[0].clone(), r.findings[0].clone());
+        part.rule_id = "PART".into();
+        part.belongs_to = Some(crate::model::BelongsTo {
+            finding: 0,
+            rule_id: main.rule_id,
+        });
+        r.findings[0].parts = vec![r.findings.len()];
+        r.findings.push(part);
+        assert_eq!(found(&r), ["Numbers that do not match the lists"]);
+        r.summary.belonging += 1;
+        assert_eq!(contradictions(&r), []);
     }
 
     /// Complete tokens, tags and signs that only look like one are none.
