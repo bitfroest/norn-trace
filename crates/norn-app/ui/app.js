@@ -616,6 +616,24 @@ function remRuns(x) {
   }).join("");
   return `<div><b>Runs</b> <span class="muted">last ${runs.length} of ${x.run_list.length}</span></div><table class="grid"><thead><tr><th>Start</th><th>Duration</th><th>Context</th><th>Detection</th><th>Remediation</th><th>Detection afterwards</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
+// how somebody with access to the tenant finds the name (remediations.rs, Lookup)
+const LOOKUP_OUTPUT = "First line of its detection output, not its name";
+function lookupHtml(x, i) {
+  const l = x.lookup;
+  if (!l) return "";
+  return `<div><b>Find this policy</b> <span class="muted">in Graph Explorer, permission ${esc(l.permission)}; the answer is its name. Load it with ⋯ → Load names.</span> <button class="rem-find" data-rem-i="${i}" title="Copy the query and what the package knows about this policy, as shown">⧉ copy</button><pre class="mono">${esc(l.query)}</pre><div class="muted">${esc(l.facts)}</div>${l.output ? `<div class="muted">${LOOKUP_OUTPUT}: <span class="mono">${esc(l.output)}</span></div>` : ""}</div>`;
+}
+function lookupText(x) {
+  const l = x.lookup;
+  return [`Remediation ${x.id}`, l.query, `Permission: ${l.permission}`, l.facts, l.output && `${LOOKUP_OUTPUT}: ${l.output}`].filter(Boolean).join("\n");
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest(".rem-find");
+  if (!b) return;
+  const ok = await copyText(lookupText(report.remediations[Number(b.dataset.remI)]));
+  b.textContent = ok ? "✓ copied" : "copy failed";
+  setTimeout(() => { b.textContent = "⧉ copy"; }, 1200);
+});
 function remHtml(x, i) {
   const label = x.name || `Remediation ${x.id.slice(0, 8)}${x.script_log ? " · " + x.script_log : ""}`;
   const [d, r, p] = remCells(x);
@@ -626,9 +644,10 @@ function remHtml(x, i) {
   const errs = (x.errors || []).map((e) => `<div class="mono bad">${withCodes(e)}</div>`).join("");
   const body = `<div class="steps">
     <div>${esc(x.reason)}</div>
-    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device (load a names file: ⋯ → Load names)"}${x.script_log ? " · transcript of its script: " + esc(x.script_log) : ""}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${" · context " + esc(contextText(x.execution))} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
+    <div class="muted">Policy <span class="mono">${esc(x.id)}</span>${x.name_source ? " · name from " + esc(x.name_source) : " · name not on the device"}${x.script_log ? " · transcript of its script: " + esc(x.script_log) : ""}${x.versions.length ? " · version " + esc(x.versions.join(", ")) : ""}${" · context " + esc(contextText(x.execution))} · ${x.runs} runs${x.first_run ? " · first " + esc(x.first_run) : ""}${x.schedule ? " · schedule " + esc(x.schedule) : ""}</div>
     <table class="grid"><tbody><tr><td>Last run with a result</td><td>${esc(x.result_run || "–")}${x.duration_s == null ? "" : ` · ${Math.round(x.duration_s)} s`}</td></tr><tr><td>Detection</td><td>${esc(d)}</td></tr><tr><td>Remediation</td><td>${esc(r)}</td></tr><tr><td>Detection afterwards</td><td>${esc(p)}</td></tr><tr><td>Problem still present</td><td>${remProblem(x)}</td></tr></tbody></table>
     <div class="muted">History: ${esc(remHistory(x))}</div>
+    ${lookupHtml(x, i)}
     ${remRuns(x)}
     ${texts}${errs}${scripts}${reg}
     <div><button class="rem-tl" data-rem-i="${i}" title="Show the timeline lines of this remediation">Timeline (${x.events.length} lines)</button>${x.last_event != null ? ` <button class="rem-log" data-event="${x.last_event}" title="Open the start of the last run in the Logs view">Last run in Logs</button>` : ""}</div>

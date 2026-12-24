@@ -210,6 +210,9 @@ What the client keeps, and what `remediations.rs` reads:
   of the transcript its script writes (`Start-Transcript` prints the path into
   the output). It depends on how the scripts are written, so it is shown next
   to the id and never as the name.
+- `lookup` is there without a name only: the query for this one id and the facts
+  to recognise it by. It is built from the masked texts; the id stays readable
+  with Mask on, or nobody could look it up.
 
 Sources: Microsoft Learn, "Use Remediations to detect and fix support issues"
 (<https://learn.microsoft.com/en-us/intune/device-management/tools/deploy-remediations>);

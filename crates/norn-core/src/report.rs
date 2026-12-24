@@ -870,7 +870,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .iter()
             .map(|x| {
                 let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
-                crate::remediations::Remediation {
+                let mut r = crate::remediations::Remediation {
                     name: mo(&x.name),
                     script_log: x.script_log.as_ref().map(|v| ms(v)),
                     execution: ExecContext {
@@ -919,7 +919,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                         })
                         .collect(),
                     ..x.clone()
-                }
+                };
+                // from the masked texts
+                r.lookup = r.find_policy();
+                r
             })
             .collect(),
         pmpc: a.pmpc.for_report(&|i| fmt_time(a, i), &m, &mv, &mp),

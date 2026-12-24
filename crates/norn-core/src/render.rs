@@ -259,6 +259,13 @@ pub fn remediation_summary(list: &[crate::remediations::Remediation]) -> String 
     t.join(", ")
 }
 
+/// How to find the name of a remediation: in the reports only for the ones that
+/// have to be repaired. The window shows it at each one.
+fn lookup_shown(x: &crate::remediations::Remediation) -> Option<&crate::remediations::Lookup> {
+    let failed = crate::remediations::is_failed(&x.state);
+    x.lookup.as_ref().filter(|_| failed)
+}
+
 /// Output/error texts of one remediation: (label, text).
 pub fn remediation_texts(x: &crate::remediations::Remediation) -> Vec<(&'static str, &str)> {
     [
@@ -677,6 +684,21 @@ fn md_remediations(o: &mut String, r: &Report) {
             "- History: {}",
             md_text(&crate::remediations::history_text(x))
         );
+        if let Some(l) = lookup_shown(x) {
+            let _ = writeln!(
+                o,
+                "- Find this policy: `{}` in Graph Explorer (permission `{}`); the answer is its name",
+                l.query, l.permission
+            );
+            let _ = writeln!(o, "- Known about it: {}", md_text(&l.facts));
+            if let Some(t) = &l.output {
+                let _ = writeln!(
+                    o,
+                    "- First line of its detection output, not its name: `{}`",
+                    md_code(t)
+                );
+            }
+        }
         for (k, v) in remediation_texts(x) {
             let _ = writeln!(o, "- {k}: `{}`", md_code(v));
         }
@@ -1689,6 +1711,23 @@ fn html_remediations(o: &mut String, r: &Report) {
             problem_text(x),
             esc(&crate::remediations::history_text(x))
         );
+        if let Some(l) = lookup_shown(x) {
+            let _ = write!(
+                more,
+                "<div><b>Find this policy</b> <span class=\"muted\">in Graph Explorer, permission {}; the answer is its name</span><pre class=\"mono\">{}</pre><div class=\"muted\">{}</div>",
+                esc(&l.permission),
+                esc(&l.query),
+                esc(&l.facts)
+            );
+            if let Some(t) = &l.output {
+                let _ = write!(
+                    more,
+                    "<div class=\"muted\">First line of its detection output, not its name: <span class=\"mono\">{}</span></div>",
+                    esc(t)
+                );
+            }
+            let _ = write!(more, "</div>");
+        }
         let from = x.run_list.len().saturating_sub(MAX_RUNS_SHOWN);
         if !x.run_list.is_empty() {
             let _ = write!(

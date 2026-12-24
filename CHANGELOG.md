@@ -27,6 +27,10 @@
 - Agents before `AppWorkload.log` (steps in `IntuneManagementExtension.log`,
   no handler lines) give the same stages, including the detection afterwards
   (#39).
+- **Find this policy** (#74): a remediation without a name shows the Graph query
+  for its id, its context, runs, last state and exit codes, and the first line of
+  its detection output. In the reports at the ones that failed, in the window at
+  each one, with a copy button. JSON: `lookup`.
 - **Remediations without a name say what they are about** (#74). The client does
   not know the display name, but many scripts write a transcript named after
   them. The name of that file stands next to the short id in the reports and in

@@ -242,6 +242,10 @@ Sources: `HealthScripts.log`, `AgentExecutor.log`, the registry key
 The device does not store the display name of a remediation, only its GUID.
 When its script writes a transcript, the name of that file is shown next to the
 GUID as a hint (`Remediation 1a2b3c4d · Contoso_CleanCacheV1`).
+Without a name, "Find this policy" gives the Graph query for exactly this GUID
+and what the package knows about it, for somebody with access to the tenant: in
+the reports at the ones that failed, in the window at each one with a copy
+button. norn-trace itself sends nothing.
 To see names, export them once and pass the file with `--names FILE` (window:
 "⋯ → Load names (CSV/JSON)…"):
 

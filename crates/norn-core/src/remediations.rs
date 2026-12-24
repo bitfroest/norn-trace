@@ -128,6 +128,22 @@ pub struct Remediation {
     /// Further registry values (`Reports`/`Execution` keys, `Result` fields).
     pub registry: Vec<(String, String)>,
     pub scripts: Vec<ScriptFile>,
+    /// How to find its name, if it has none here (filled by the report).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<Lookup>,
+}
+
+/// What somebody with access to the tenant needs to find a policy whose name is
+/// not in the package.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Lookup {
+    /// Graph query for exactly this policy; the answer is its name.
+    pub query: String,
+    pub permission: String,
+    /// What the package knows about it, to recognise it in a list.
+    pub facts: String,
+    /// First line of the detection output: no name.
+    pub output: Option<String>,
 }
 
 /// How often a state occurred over all runs.
@@ -225,6 +241,38 @@ impl Remediation {
             (None, Some(l)) => format!("Remediation {} · {l}", short(&self.id)),
             (None, None) => format!("Remediation {}", short(&self.id)),
         }
+    }
+
+    /// The query for its name and what tells it apart; None if it has a name.
+    pub fn find_policy(&self) -> Option<Lookup> {
+        if self.name.is_some() {
+            return None;
+        }
+        let mut facts = vec![
+            format!("context {}", self.execution.label()),
+            format!("{} run{}", self.runs, if self.runs == 1 { "" } else { "s" }),
+            format!("last state: {}", self.state),
+        ];
+        let exits = [
+            ("detection", self.detect_exit),
+            ("remediation", self.remediate_exit),
+            ("detection afterwards", self.post_exit),
+        ];
+        facts.extend(
+            exits
+                .iter()
+                .filter_map(|(k, c)| Some(format!("{k} exit {}", (*c)?))),
+        );
+        let lines = self.detect_output.iter().flat_map(|t| t.lines());
+        Some(Lookup {
+            query: format!(
+                "GET https://graph.microsoft.com/beta/deviceManagement/deviceHealthScripts/{}?$select=id,displayName",
+                self.id
+            ),
+            permission: "DeviceManagementScripts.Read.All".into(),
+            facts: facts.join(" · "),
+            output: lines.map(str::trim).find(|l| !l.is_empty()).map(clip),
+        })
     }
 }
 
