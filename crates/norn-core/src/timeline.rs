@@ -277,8 +277,11 @@ fn infer(
             let t = open(e)?;
             Some(by_rule(rule, nearest(points, t)?, t))
         }));
-        let ruled = rule.map(|r| set_back_by_rule(r, file));
-        for (before, behind) in ruled.as_ref().unwrap_or(ends) {
+        // the step of the rule for the entries the rule decides, the one between
+        // two reference points for the others
+        let by_rule = rule.map_or(Vec::new(), |r| set_back_by_rule(r, file));
+        let steps = (ends.iter().map(|s| (s, false))).chain(by_rule.iter().map(|s| (s, true)));
+        for ((before, behind), ruled) in steps {
             let Some(step) = step_back(file, before, behind) else {
                 continue;
             };
@@ -286,10 +289,13 @@ fn infer(
             let near = Duration::hours(3);
             for (i, e) in file.iter().enumerate() {
                 let Some(t) = open(e) else { continue };
+                if out[from + i].is_some_and(|x| x.1 != ruled) {
+                    continue;
+                }
                 if i < step && to_utc(t, before.1) > utc_of(before) - near {
-                    out[from + i] = Some((*before, rule.is_some()));
+                    out[from + i] = Some((*before, ruled));
                 } else if i >= step && to_utc(t, behind.1) < utc_of(behind) + near {
-                    out[from + i] = Some((*behind, rule.is_some()));
+                    out[from + i] = Some((*behind, ruled));
                 }
             }
         }
@@ -673,6 +679,11 @@ mod tests {
         let (got, rep) = run(away, &["08-01 12:30", "12-19 12:00"], &winter);
         assert_eq!(got, ["17:30", "11:00"]);
         assert_eq!((rep.inferred_events, rep.ruled_events), (2, 1));
+        // also in the night of the change, when its file goes back an hour
+        let away = vec![ev("psadt.log", "2026-10-25 01:00:00", Some(-300))];
+        let (got, rep) = run(away, &["10-25 02:50", "10-25 02:05"], &winter);
+        assert_eq!(got, ["07:50", "07:05"]);
+        assert_eq!((rep.inferred_events, rep.ruled_events), (2, 0));
         // two packages: each file has the rule of its own, a file outside none
         let both = [
             with("A.zip/", "2026-12-20 11:00:00", 60),
