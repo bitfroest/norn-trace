@@ -34,19 +34,29 @@ const KEYS: &str = r"client[_\- ]?secret|password|passwd|passphrase|passwort|ken
 /// "Second pass: 12 files"), see `is_secret_name` and `is_short_secret`.
 const SHORT: &str = "pass|pw";
 
+/// What a merge module of the Windows Installer puts behind the names of its
+/// properties: a dot and its id, a GUID with underscores
+/// (`NAME.1A2B3C4D_0001_4AAA_8BBB_0123456789AB`). Any other text behind a dot
+/// says something about the name (`password.length`, `password.txt`).
+const ID: &str = r"\.[a-z0-9]{8}(?:_[a-z0-9]{4}){3}_[a-z0-9]{12}";
+
 struct Pats {
     key_begin: Regex,
     key_tail: Regex,
     jwt: Regex,
     bearer: Regex,
     kv: Regex,
+    id: Regex,
+    kv_id: Regex,
     kv_here: Regex,
     name_here: Regex,
     switch: Regex,
     pair: Regex,
+    pair_id: Regex,
     field_name: Regex,
     name_start: Regex,
     name_end: Regex,
+    property_end: Regex,
     told_end: Regex,
     next_field: Regex,
     log_line: Regex,
@@ -60,10 +70,19 @@ struct Pats {
 
 /// A name with its separator and the opening quote of the value. The second
 /// separator is a URL-encoded one: `password%3Dx`, `%22password%22%3A%22x`.
-fn kv_form() -> String {
+/// `id`: what has to stand behind the name.
+fn kv_form(id: &str) -> String {
     format!(
-        r#"(?i)({KEYS}|{SHORT})\d{{0,2}}((?:\\*["'])?\s*(?:=>|[:=])\s*|(?:%(?:25)*22)?%(?:25)*3[AD](?:%(?:25)*2[02])*)(\\*["'])?"#
+        r#"(?i)({KEYS}|{SHORT})\d{{0,2}}{id}((?:\\*["'])?\s*(?:=>|[:=])\s*|(?:%(?:25)*22)?%(?:25)*3[AD](?:%(?:25)*2[02])*)(\\*["'])?"#
     )
+}
+
+/// `<add key="DbPassword" value="x"/>`
+fn pair(id: &str) -> Regex {
+    Regex::new(&format!(
+        r#"(?i)\b(?:key|name)\s*=\s*["'][^"'<>]*?({KEYS}){id}["'](\s+value\s*=\s*)(["'])"#
+    ))
+    .unwrap()
 }
 
 fn pats() -> &'static Pats {
@@ -79,20 +98,19 @@ fn pats() -> &'static Pats {
         jwt: Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
             .unwrap(),
         bearer: Regex::new(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{16,})").unwrap(),
-        kv: Regex::new(&kv_form()).unwrap(),
-        kv_here: Regex::new(&format!(r"^(?:{})", kv_form())).unwrap(),
+        kv: Regex::new(&kv_form("")).unwrap(),
+        id: Regex::new(&format!("(?i){ID}")).unwrap(),
+        kv_id: Regex::new(&kv_form(ID)).unwrap(),
+        kv_here: Regex::new(&format!(r"^(?:{})", kv_form(""))).unwrap(),
         name_here: Regex::new(&format!(r"(?i)^(?:{KEYS}|{SHORT})")).unwrap(),
         // "--password x", "/password x", "-AdminPassword x", ConvertTo-SecureString "x"
         switch: Regex::new(&format!(
             r#"(?i)(?:(?:^|[\s"'`(,;])(?:--?|/)[\w-]*?({KEYS}|{SHORT})|\bConvertTo-(Secure)String(?:\s+-String)?)([ \t]+)(\\*["'])?"#
         ))
         .unwrap(),
-        // <add key="DbPassword" value="x"/>
-        pair: Regex::new(&format!(
-            r#"(?i)\b(?:key|name)\s*=\s*["'][^"'<>]*?({KEYS})["'](\s+value\s*=\s*)(["'])"#
-        ))
-        .unwrap(),
-        field_name: Regex::new(&format!(r"(?i)({KEYS})\d{{0,2}}$")).unwrap(),
+        pair: pair(""),
+        pair_id: pair(ID),
+        field_name: Regex::new(&format!(r"(?i)({KEYS})\d{{0,2}}(?:{ID})?$")).unwrap(),
         name_start: Regex::new(&format!(
             r#"(?i)^(?:(?:--?|/)[\w-]*?|\\*["'][a-z_]{{0,30}}?)?(?:{KEYS}|{SHORT})"#
         ))
@@ -102,6 +120,7 @@ fn pats() -> &'static Pats {
             r#"(?i)(?:(?:^|[\s"'`(,;])((?:--?|/)[\w-]*?({KEYS}))|({KEYS}))\d{{0,2}}[ \t]+(?:(?:is|was|ist|lautet):?[ \t]+)?$"#
         ))
         .unwrap(),
+        property_end: Regex::new(&format!(r"(?i)({KEYS}|{SHORT})\d{{0,2}}(?:{ID})?$")).unwrap(),
         name_end: Regex::new(&format!(r"(?i)({KEYS}|{SHORT})\d{{0,2}}$")).unwrap(),
         next_field: Regex::new(r"^[\w.-]{1,40}(?: [\w.-]{1,40}){0,2}\s?[=:]").unwrap(),
         log_line: Regex::new(r"^(?:\d{1,4}[-./]\d{1,2}[-./]|\d{1,2}:\d{2}|\[|<!?\[|[\w.-]{1,40}(?: [\w.-]{1,40}){0,2}\s?[=:]\s*[^\s=])").unwrap(),
@@ -1051,6 +1070,14 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
         } else {
             value_len(s, start, quote)
         };
+        // the quote that ends it opens the value of another name of this kind
+        if let Some(q) = quote.filter(|_| here.is_none() && std::ptr::eq(re, &pats().kv_id)) {
+            let to = s.len().min(start + len + q.len());
+            let last = re.find_iter(&s[start..to]).last();
+            if let Some(m) = last.filter(|m| m.end() > len) {
+                len = before_name(&s[start..], m.start());
+            }
+        }
         if s[start..].starts_with('<') && s[start + len..].starts_with('>') {
             len += 1; // `<abc>` as a value
         }
@@ -1451,6 +1478,13 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
         step!(replaced(
             re.replace_all(&out, |c: &Captures| put(kind, &c[0]))
         ));
+    }
+    // Names with the id of a merge module come last. What is replaced here is
+    // text the steps above left readable, and none of them loses a name to it.
+    if p.id.is_match(&out) {
+        step!(mask_values(&out, &p.pair_id, put));
+        step!(mask_values(&out, &p.kv_id, put));
+        step!(forms::mask_with_id(&out, put));
     }
     out
 }
