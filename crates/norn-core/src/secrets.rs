@@ -745,8 +745,13 @@ fn before_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize>
     let p = pats();
     let from = near_end(v);
     let Some(field) = p.field_before.find(&v[from..]) else {
-        // glued to the value (`"x#y="5"`): no telling where the name begins
-        let glued = v.trim_end().ends_with(['=', ':']);
+        // glued to the value (`"x#y="5"`): no telling where the name begins,
+        // unless that value was replaced before and what is left reads like a
+        // name; with a digit in it, it may be the rest of the value
+        let text = v.trim_end();
+        let rest = masked_len(text).map(|n| text[n..].trim_end_matches(['=', ':', ' ', '\t']));
+        let is_name = rest.is_some_and(|r| r.chars().all(|c| is_name_char(c) && !c.is_numeric()));
+        let glued = text.ends_with(['=', ':']) && !is_name;
         return (glued || p.quoted_field.is_match(after)).then_some(end);
     };
     let name = field

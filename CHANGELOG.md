@@ -25,6 +25,8 @@
 - Rules can set the limits of these series with `repeat:`.
 
 ### Fixed
+- The name of a field that sticks to a value replaced before
+  (`"<redacted:password>status="5"`) stays readable (#114).
 - An installation that stands in the log of the agent and in the log of the
   package was counted twice when two users installed at the same time, when the
   start was not in the log of the agent any more, and when the agent was

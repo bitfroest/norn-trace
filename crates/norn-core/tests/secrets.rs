@@ -2625,6 +2625,15 @@ fn an_open_value_by_position_ends_before_a_field() {
             let glued = format!("{command}\"{v}\"5\" and more");
             becomes(&glued, &format!("{command}\"{r}\"5\" and more"));
         }
+        // glued to a value that was replaced: what is left is that name
+        for name in ["status=", "exit-code: ", "Status.Code ="] {
+            same(&format!("{command}\"{r}{name}\"5\""));
+        }
+        // not only a name: it may be the rest of the value
+        for rest in [S, "Zk9q", "#status"] {
+            let glued = format!("{command}\"{r}{rest}=\"5\"");
+            becomes(&glued, &format!("{command}\"{r}\"5\""));
+        }
         // a secret of its own behind that field
         let two = format!("{command}\"{S} status=\"5\" pwd=\"{S}\"");
         becomes(&two, &format!("{command}\"{r} status=\"5\" pwd=\"{r}\""));
@@ -2645,4 +2654,8 @@ fn a_closing_quote_behind_a_command_begins_no_value() {
 fn open_values_by_position_before_a_field_take_linear_time() {
     takes_linear_time("", "net user b \"a c=\"5\" ", "");
     takes_linear_time("net user b \"", "a c=", "\"5\"");
+    takes_linear_time("", "net user b 'a ", "' x");
+    takes_linear_time("", "net user b \"a ", "");
+    takes_linear_time("", &format!("net user b \"{S} c=\"5\" "), "");
+    takes_linear_time("", "net user b \"<redacted:password>c=\"5\" ", "");
 }
