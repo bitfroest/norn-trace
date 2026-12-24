@@ -3122,6 +3122,109 @@ fn agent_executor_lines_take_the_account_of_their_run() {
     );
 }
 
+/// A log file between two others can be missing, and two processes can begin at
+/// the same time: no line takes the account of another run (#45).
+#[test]
+fn agent_executor_lines_of_another_process_take_no_account() {
+    let id = |n: u32| format!("88888888-aaaa-4bbb-8ccc-{n:012}");
+    let path = |n: u32| {
+        format!(
+            "C:\\Windows\\IMECache\\HealthScripts\\{}_1\\99999999-aaaa-4bbb-8ccc-{n:012}_PreDetectScript.output",
+            id(n)
+        )
+    };
+    // run 1 as system, run 2 as user
+    let hs: Vec<String> = [(1, "System"), (2, "User")]
+        .iter()
+        .flat_map(|(n, account)| {
+            [
+                format!("[HS] Processing policy with id = {}", id(*n)),
+                format!("[HS] The policy needs be run as {account}"),
+                format!(
+                    "\"agentexecutor.exe\"  -remediationScript  \"\"x\\detect.ps1\"\" \"\"{}\"\"",
+                    path(*n)
+                ),
+                format!(
+                    "[HS] the pre-remdiation detection script compliance result for {} is False",
+                    id(*n)
+                ),
+            ]
+        })
+        .collect();
+    let begin = || vec!["ExecutorLog AgentExecutor gets invoked".to_string()];
+    let argument = |n: u32| {
+        vec![format!("Adding argument remediationScript with value C:\\Windows\\IMECache\\HealthScripts\\{}_1\\detect.ps1 to the named argument list.", id(n))]
+    };
+    let names = |n: u32| vec![path(n)];
+    let end = |n: u32| {
+        vec![
+            format!("[Executor] created powershell with process id {n}"),
+            "Powershell exit code is 1".into(),
+            "Revert Wow64FsRedirection".into(),
+        ]
+    };
+    let whole = |n: u32| [begin(), argument(n), names(n), end(n)].concat();
+    // the account of every line: s(ystem), u(ser) or -
+    let accounts = |name: &str, files: &[Vec<String>]| -> String {
+        let mut i = 0;
+        let mut text = |l: &[String]| -> Vec<u8> {
+            let l: String = l
+                .iter()
+                .map(|m| {
+                    i += 1;
+                    cm_record(m, i, 1)
+                })
+                .collect();
+            l.into_bytes()
+        };
+        let mut entries = vec![("Logs/IME/HealthScripts.log", text(&hs))];
+        let names = [
+            "Logs/IME/AgentExecutor-20261220-100030.log",
+            "Logs/IME/AgentExecutor.log",
+        ];
+        for (n, l) in names.iter().zip(files) {
+            entries.push((n, text(l)));
+        }
+        let input = tmp(name).join("d.zip");
+        std::fs::write(&input, zip_with(&entries)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        let runs = || a.remediations.iter().flat_map(|r| &r.run_list);
+        (a.events.iter().filter(|e| e.source == "agentexecutor"))
+            .map(|e| {
+                runs()
+                    .find(|x| x.lines.contains(&e.idx))
+                    .and_then(|x| x.context.as_ref()?.chars().next())
+                    .unwrap_or('-')
+            })
+            .collect()
+    };
+    // the second file begins in the middle of run 2
+    let rest = [names(2), end(2)].concat();
+    assert_eq!(
+        accounts("ae-hole-done", &[whole(1), rest.clone()]),
+        "-".repeat(10)
+    );
+    assert_eq!(
+        accounts(
+            "ae-hole-open",
+            &[[begin(), argument(1), names(1)].concat(), end(2)]
+        ),
+        "sss---"
+    );
+    assert_eq!(
+        accounts("ae-hole-unnamed", &[[begin(), argument(1)].concat(), rest]),
+        "------"
+    );
+    // both begin before the first one names its script
+    let both = [begin(), whole(1), argument(2), names(2), end(2)].concat();
+    assert_eq!(accounts("ae-two", &[both]), "-".repeat(12));
+    assert_eq!(accounts("ae-plain", &[whole(1), whole(2)]), "ssssssuuuuuu");
+}
+
 /// A rule can ask who ran it: only lines of an attempt or a run whose account
 /// the log states count, the others are told as a gap.
 #[test]

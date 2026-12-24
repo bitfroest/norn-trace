@@ -452,7 +452,10 @@ struct AgentRun {
     /// lines of another process in between: which line belongs to which
     /// process is not certain
     unsure: bool,
-    /// its lines; empty when another process wrote between them
+    /// the log file it began in: whether what the next file begins with is
+    /// still of it is not certain, a file between them can be missing
+    file: String,
+    /// its lines in that file; empty when another process wrote between them
     lines: Vec<usize>,
 }
 
@@ -461,7 +464,7 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
     let mut out: Vec<AgentRun> = Vec::new();
     // log -> open process
     let mut open: HashMap<(String, String), usize> = HashMap::new();
-    // log -> lines of a process that has not named its script yet, and whether
+    // file -> lines of a process that has not named its script yet, and whether
     // one of them is not from its start
     let mut starting: HashMap<(String, String), (Vec<usize>, bool)> = HashMap::new();
     // processes whose lines are mixed with those of another one
@@ -470,14 +473,17 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
         let line = e.first_line();
         let key = log_key(e);
         let names_script = r.agent_arg.is_match(line);
+        let in_file = (e.file.clone(), e.thread.clone());
         if r.agent_start.is_match(line) {
-            starting.insert(key.clone(), Default::default());
+            starting.insert(in_file.clone(), Default::default());
         }
-        if let Some((l, other)) = starting.get_mut(&key) {
+        if let Some((l, other)) = starting.get_mut(&in_file) {
             l.push(e.idx);
             *other |= !r.agent_start.is_match(line) && !r.agent_args.is_match(line);
         } else if let Some(&i) = open.get(&key).filter(|_| !names_script) {
-            out[i].lines.push(e.idx);
+            if out[i].file == e.file {
+                out[i].lines.push(e.idx);
+            }
         }
         if let Some(c) = r.agent_arg.captures(line) {
             let unsure = match open.get(&key) {
@@ -487,9 +493,12 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
                 }
                 _ => false,
             };
-            let (lines, other) = starting
-                .remove(&key)
-                .unwrap_or_else(|| (vec![e.idx], false));
+            // a second script without a start of its own: two processes began at
+            // the same time
+            let (lines, other) = starting.remove(&in_file).unwrap_or_else(|| {
+                let two = open.get(&key).is_some_and(|&i| out[i].file == e.file);
+                (vec![e.idx], two)
+            });
             if other {
                 // the process before was still writing. Without a script behind
                 // it such a line is from another kind of call (WinGet).
@@ -503,6 +512,7 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
                     .map(|c| c[1].to_lowercase())
                     .collect(),
                 unsure,
+                file: e.file.clone(),
                 lines,
                 ..Default::default()
             });
@@ -533,7 +543,10 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
             // a call without a known argument line
             _ => {
                 open.insert(key, out.len());
-                out.push(AgentRun::default());
+                out.push(AgentRun {
+                    file: e.file.clone(),
+                    ..Default::default()
+                });
                 out.len() - 1
             }
         };
@@ -541,7 +554,11 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
         if let Some(c) = exit {
             a.exit = c[1].parse().ok();
         } else if let Some(c) = process {
-            a.process = Some(c[1].to_lowercase());
+            let id = c[1].to_lowercase();
+            if a.file != e.file || a.process.as_ref().is_some_and(|p| *p != id) {
+                mixed.insert(i);
+            }
+            a.process = Some(id);
         } else if stderr {
             a.stderr = Some(e.idx);
         } else if timeout {
