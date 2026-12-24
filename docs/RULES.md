@@ -35,8 +35,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   confidence: probable        # confirmed | probable | possible: how well a hit supports the cause
   repeat: { count: 5, days: 7 } # for the detectors of series: from how many on; days is not used for
                                #   remediations, they count runs in a row
-  installation: exit-code     # optional: reports a failed installation: action | exit-code | result, how exactly
-                               #   it says why; per attempt the most exact finding is the main one, the others
+  installation: exit-code     # optional: reports a failed installation: action | exit-code | toolkit |
+                               #   agent, how exactly it says why; per attempt the most exact finding is the main one, the others
                                #   stand under it
   restart: true               # optional: say whether Windows was restarted afterwards
   network: true               # optional: name the proxy settings found in the package
@@ -245,7 +245,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **PSAppDeployToolkit: error in the deploy script (60001)**
 
 - Match: `(?i)(exit code \[60001\]|lpExitCode[: ]+60001\b|lpExitCode: 60001 of app)`
-- Failed installation: result
+- Failed installation: toolkit
 - Cause: PSADT exit code 60001: 'An error occurred in Invoke-AppDeployToolkit.ps1. Check your script syntax use.' The deploy script aborted with an exception.
 - Fix: Open the app's PSADT log (…_PSAppDeployToolkit_Install.log in the IME log folder or C:\Windows\Logs\Software) and read the last error message before the abort.
 - Ref: <https://psappdeploytoolkit.com/docs/reference/exit-codes>
@@ -256,7 +256,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 - Match: `(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]`
 - Not: `(?i)exit code \[(3010|1641|60001)\]`
-- Failed installation: result
+- Failed installation: toolkit
 - Cause: The PSADT package exited with an error code.
 - Fix: In the PSADT log, read the lines before 'exit code'; look up the code (norn-trace codes <code>).
 - Ref: <https://psappdeploytoolkit.com/docs/reference/exit-codes>
@@ -317,7 +317,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Unmapped exit code: Intune treats the installation as failed**
 
 - Match: `(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)`
-- Failed installation: result
+- Failed installation: agent
 - Cause: The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping).
 - Fix: Look up the exit code (norn-trace codes <code>). If it is a legitimate vendor success code, add it under Return codes in Intune; otherwise look for the cause in the installer log (MSI/PSADT).
 - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32>

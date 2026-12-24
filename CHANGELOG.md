@@ -26,7 +26,7 @@
 - **Findings of one failed installation stand together** (#118): one main finding
   per failed attempt, the others under it with their evidence. The main one is the
   most exact: the failed action of the Windows Installer, then the exit code, then
-  the message of the toolkit or the agent. Joined only within the same attempt of
+  the message of the toolkit, then the one of the agent. Joined only within the same attempt of
   the same app, never by the time alone; when in doubt they stay apart. Attempts
   with different main findings part a finding, each part is judged by its own
   lines. The numbers in the head count main findings and say how many more belong

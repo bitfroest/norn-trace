@@ -159,8 +159,10 @@ pub enum Exactness {
     Action,
     /// The exit code of the installer.
     ExitCode,
-    /// That it failed: the toolkit around the installer, or the agent.
-    Result,
+    /// The toolkit around the installer: that its script failed.
+    Toolkit,
+    /// The agent: that it takes the attempt for a failed one.
+    Agent,
 }
 
 #[derive(Debug, Deserialize, Clone)]

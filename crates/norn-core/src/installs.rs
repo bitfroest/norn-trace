@@ -503,7 +503,22 @@ mod tests {
         ]);
         let of = |id: &str| r.iter().find(|x| x.rule == id).unwrap().main.clone();
         assert_eq!(of("WIN32-EXIT-1618"), None);
-        assert_eq!(of(TOOLKIT), Some(AGENT.into()));
-        assert_eq!(of(AGENT), None);
+        assert_eq!(of(TOOLKIT), None);
+        assert_eq!(of(AGENT), Some(TOOLKIT.into()));
+    }
+
+    /// The agent only says that it does not know the code; it parts no series of
+    /// the toolkit, which says what failed.
+    #[test]
+    fn the_message_of_the_agent_is_the_least_exact() {
+        let r = rows(vec![
+            toolkit(1, 16, "a.log", 60001),
+            agent_start(1, 18),
+            toolkit(1, 18, "a.log", 60001),
+            agent_end(18, 60001, "Failed"),
+        ]);
+        let script = "PSADT-EXIT-60001";
+        assert_eq!(short(&r)[0], (script, 4, None));
+        assert_eq!(short(&r)[1..], [(AGENT, 1, Some(script))]);
     }
 }
