@@ -160,6 +160,9 @@
   and the sentences of a Windows Installer log, on a command line and in the
   other places a name is read. A word behind the dot (`password.length`) stays
   (#106).
+- Masking: a password by position (`net use`, `net user`) whose quote is never
+  closed is masked up to the name of the field behind it when that field has its
+  value in quotes (#107).
 - One broken remediation is one finding: `SCRIPT-STDERR` yields to
   `REMEDIATION-SCRIPT-ERROR`, `REMEDIATION-FAILED` and, for output from before
   the good run, `REMEDIATION-FAILED-BEFORE` of the same policy. The error output

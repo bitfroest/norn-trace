@@ -59,6 +59,8 @@ struct Pats {
     property_end: Regex,
     told_end: Regex,
     next_field: Regex,
+    field_before: Regex,
+    quoted_field: Regex,
     log_line: Regex,
     entry: Regex,
     aws: Regex,
@@ -123,6 +125,9 @@ fn pats() -> &'static Pats {
         property_end: Regex::new(&format!(r"(?i)({KEYS}|{SHORT})\d{{0,2}}(?:{ID})?$")).unwrap(),
         name_end: Regex::new(&format!(r"(?i)({KEYS}|{SHORT})\d{{0,2}}$")).unwrap(),
         next_field: Regex::new(r"^[\w.-]{1,40}(?: [\w.-]{1,40}){0,2}\s?[=:]").unwrap(),
+        // `PublicKeyToken="`: the quote behind it opens the value of a field
+        field_before: Regex::new(r#"(?:^|[\s,;&|({\["'])[\w.-]+(?:\\*["'])?\s*[=:]\s*$"#).unwrap(),
+        quoted_field: Regex::new(r#"^([\w .$-]{1,40})\\*["']\s*[=:]"#).unwrap(),
         log_line: Regex::new(r"^(?:\d{1,4}[-./]\d{1,2}[-./]|\d{1,2}:\d{2}|\[|<!?\[|[\w.-]{1,40}(?: [\w.-]{1,40}){0,2}\s?[=:]\s*[^\s=])").unwrap(),
         // a line that begins an entry or a section of its own: a date, a time,
         // `[Section]`, `[12-18-2026 10:00:00.000]`, a CMTrace record
@@ -725,6 +730,35 @@ fn quoted(rest: &str, quote: &str) -> Quoted {
         slashes = if c == '\\' { slashes + 1 } else { 0 };
     }
     found
+}
+
+/// Up to where a value in quotes goes that was never closed and ends at a quote
+/// of the field behind it (`"x status="5"`, `"x {"id": 5}`): the name of that
+/// field. `end`: where the quote stands. None when the quote is no such one, and
+/// when the value begins at a quote that closes something: what follows is the
+/// text behind that one then, with names whose values must be found.
+fn before_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize> {
+    let (v, after) = (&s[start..end], s[end..].strip_prefix(quote)?);
+    if v.contains('\n') || !opens_value(after) || is_closing(s, start, quote) {
+        return None;
+    }
+    let p = pats();
+    let from = near_end(v);
+    let Some(field) = p.field_before.find(&v[from..]) else {
+        // glued to the value (`"x#y="5"`): no telling where the name begins
+        let glued = v.trim_end().ends_with(['=', ':']);
+        return (glued || p.quoted_field.is_match(after)).then_some(end);
+    };
+    let name = field
+        .as_str()
+        .trim_start_matches(|c: char| !is_name_char(c));
+    let to = before_name(v, from + field.end() - name.len());
+    // nothing before it: the text may as well be a value that ends with `=`
+    Some(if to == 0 { end } else { start + to })
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '-')
 }
 
 /// Start of the name of a secret that ends `text` together with its separator
@@ -1486,6 +1520,7 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
         step!(mask_values(&out, &p.kv_id, put));
         step!(forms::mask_with_id(&out, put));
     }
+    step!(forms::mask_open_positional(&out, put));
     out
 }
 
