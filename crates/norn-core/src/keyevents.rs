@@ -8,6 +8,7 @@
 
 use crate::analyze::Analysis;
 use crate::model::{AttemptState, Event, Severity, Stage};
+use crate::remediations::Run;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -283,29 +284,42 @@ fn attempts(a: &Analysis, out: &mut Vec<Happened>) {
     }
 }
 
-/// Runs whose remediation script ran, and the first good run after a failed one.
+/// Runs whose remediation script ran, and the first good run after a failed one:
+/// entry, run, how it ended.
+fn ran(list: &[Run]) -> Vec<(usize, &Run, Outcome)> {
+    let mut out = Vec::new();
+    let mut failed = false;
+    for x in list {
+        let Some(event) = x.evidence.or(x.event) else {
+            continue;
+        };
+        let good = matches!(x.state.as_str(), "remediated" | "compliant");
+        if !(x.remediation_ran || failed && good) {
+            continue;
+        }
+        let outcome = match x.state.as_str() {
+            _ if good => Outcome::Succeeded,
+            "unknown" => Outcome::Unrated,
+            _ => Outcome::Failed,
+        };
+        // a run without a result ends no failure
+        if outcome != Outcome::Unrated {
+            failed = outcome == Outcome::Failed;
+        }
+        out.push((event, x, outcome));
+    }
+    out
+}
+
 fn remediations(a: &Analysis, out: &mut Vec<Happened>) {
     for r in &a.remediations {
-        let mut failed = false;
-        for x in &r.run_list {
-            let Some(event) = x.evidence.or(x.event) else {
-                continue;
-            };
-            let good = matches!(x.state.as_str(), "remediated" | "compliant");
-            if !(x.remediation_ran || failed && good) {
-                continue;
-            }
-            failed = !good && x.state != "unknown";
+        for (event, x, outcome) in ran(&r.run_list) {
             out.push(Happened {
                 kind: Kind::Remediation,
                 event,
                 key: Some(r.id.clone()),
                 subject: Some(a.subject_label(&r.id)),
-                outcome: match (good, failed) {
-                    (true, _) => Outcome::Succeeded,
-                    (_, true) => Outcome::Failed,
-                    _ => Outcome::Unrated,
-                },
+                outcome,
                 text: match x.state.as_str() {
                     "unknown" => "Remediation ran, result not known".into(),
                     state => format!("Run: {state}"),
@@ -455,6 +469,32 @@ mod tests {
                 (5, 5, 1, None, None),
             ]
         );
+    }
+
+    /// A failed remediation stays open over a run without a result: the next good
+    /// run closes it, also when nothing had to be remediated then.
+    #[test]
+    fn a_failed_remediation_waits_for_a_good_run() {
+        let run = |event: usize, state: &str, script: bool| {
+            let mut x = Run::default();
+            (x.event, x.state, x.remediation_ran) = (Some(event), state.into(), script);
+            x
+        };
+        let list = [
+            run(0, "compliant", false),
+            run(1, "failed", true),
+            run(2, "unknown", true),
+            run(3, "compliant", false),
+            // nothing is open any more
+            run(4, "compliant", false),
+        ];
+        let got = ran(&list);
+        let short: Vec<_> = got.iter().map(|(e, _, o)| (*e, *o)).collect();
+        assert_eq!(short, [(1, Failed), (2, Unrated), (3, Succeeded)]);
+        let list = short
+            .iter()
+            .map(|(e, o)| happened(*e, "a", *o, &e.to_string()));
+        assert_eq!(rows(list.collect())[0].later, Some(3));
     }
 
     fn system(n: usize, provider: &str, id: &str, minute: i64, text: &str) -> Event {
