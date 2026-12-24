@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+In short: every attempt of an app is listed for itself, the report says who ran
+something and how complete the package is, remediations and scripts without a
+name say what they are about, and more forms of secrets are masked.
+
+Known limit: in rare forms with an open or nested quote a value can stay
+readable that a second pass would mask (#97). Look at a report before you pass
+it on.
+
 ### Added
 - **Hits per day** (#50): every finding shows a small bar over the period of the
   package, at most its last 60 days. A day that none of its logs covers is
