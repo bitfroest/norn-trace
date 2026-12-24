@@ -155,6 +155,11 @@
 - Masking: the values in the sentences of a verbose Windows Installer log about
   an added, modified or deleted property (`PROPERTY CHANGE: ...`) are masked
   when the property is named like a secret (#105).
+- Masking: properties of a merge module, whose names carry the id of the module
+  behind a dot, are masked like the same name without it: in the property list
+  and the sentences of a Windows Installer log, on a command line and in the
+  other places a name is read. A word behind the dot (`password.length`) stays
+  (#106).
 - One broken remediation is one finding: `SCRIPT-STDERR` yields to
   `REMEDIATION-SCRIPT-ERROR`, `REMEDIATION-FAILED` and, for output from before
   the good run, `REMEDIATION-FAILED-BEFORE` of the same policy. The error output

@@ -2471,3 +2471,119 @@ fn changed_properties_take_linear_time() {
     takes_linear_time(open, "x\n", "");
     takes_linear_time("", " property. Its value is '", "");
 }
+
+// ---- #106: names of properties with the id of a merge module
+
+/// Made up, in the form of the Windows Installer: a GUID with underscores.
+const MODULE: &str = "1A2B3C4D_0001_4AAA_8BBB_0123456789AB";
+
+/// The value goes in every place such a name is written.
+#[test]
+fn a_property_with_the_id_of_a_merge_module() {
+    for (name, kind) in [
+        ("PASSWORD", "password"),
+        ("SERVICE_PASSWORD2", "password"),
+        ("DbPwd", "password"),
+        ("PW", "password"),
+        ("CLIENT_SECRET", "clientsecret"),
+        (
+            "A_LONG_NAME_OF_A_SERVICE_ACCOUNT_AND_ITS_PASSWORD",
+            "password",
+        ),
+    ] {
+        for id in [MODULE.to_string(), MODULE.to_lowercase()] {
+            let name = format!("{name}.{id}");
+            let r = format!("<redacted:{kind}>");
+            let lines = |v: &str| {
+                let mut all = property_changes(&name, v).to_vec();
+                all.push(format!("Property(S): {name} = {v}"));
+                all.push(format!("msiexec /i x.msi {name}={v} /qn"));
+                all.push(format!("msiexec /i x.msi {name}=\"{v}\" /qn"));
+                all.push(format!("{{\"{name}\": \"{v}\", \"n\": 1}}"));
+                all
+            };
+            for (text, want) in lines(S).iter().zip(lines(&r)) {
+                becomes(text, &want);
+            }
+            let two = format!("msiexec {name}=\"{S} and more\" /qn");
+            becomes(&two, &format!("msiexec {name}=\"{r}\" /qn"));
+        }
+    }
+    // names of more than one letter case and the forms without `name=value`
+    let name = format!("DbPassword.{MODULE}");
+    let r = "<redacted:password>";
+    for form in [
+        format!("    {name}    REG_SZ    @"),
+        format!("<add key=\"{name}\" value=\"@\"/>"),
+        format!("<Data Name='{name}'>@</Data>"),
+        format!("the {name} is '@' now"),
+    ] {
+        becomes(&form.replace('@', S), &form.replace('@', r));
+    }
+    let field = |n: &str| mask_field(n, S);
+    assert_eq!(field(&name).as_deref(), Some(r));
+    assert_eq!(field(&format!("INSTALLDIR.{MODULE}")), None);
+}
+
+/// Next to other values such a name counts like the same one without the id.
+#[test]
+fn a_name_with_the_id_of_a_merge_module_next_to_other_values() {
+    let id = format!(".{MODULE}");
+    for name in ["PASSWORD", "DB_PASSWORD", "Token", "PW"] {
+        for form in [
+            "pwd=\"@\" §=\"@\" /qn",
+            "§=\"@\" pwd=\"@\" /qn",
+            "§=@ pwd=@ /qn",
+            "§=\"@ §=\"@\" /qn",
+            "{\"a_pwd\": \"@\", \"§\": \"@\"}",
+            "{\"§\": \"@\", \"a_pwd\": \"@\"}",
+            "§=\n  @\nnext",
+            "net user bob \"@\" /add; §='@'",
+            "§=**********",
+            "§=",
+        ] {
+            let text = form.replace('@', S);
+            let (with, _) = mask_secrets(&text.replace('§', &format!("{name}{id}")));
+            let (without, _) = mask_secrets(&text.replace('§', name));
+            assert!(!with.contains(S), "{with}");
+            assert_eq!(with.replace(&id, ""), without, "{name}: {form}");
+        }
+    }
+}
+
+/// A word behind the dot is no id: the name says something about the secret.
+#[test]
+fn a_name_with_a_word_behind_a_dot_stays() {
+    for name in [
+        "password.length",
+        "token.type",
+        "password.txt",
+        "token.lifetime_in_minutes_2026",
+        "secret.version2",
+    ] {
+        stays(&format!("{name}=Zk7vQ2pLm"));
+        stays(&format!("{name}: \"Zk7vQ2pLm\""));
+        stays(&format!("Property(S): {name} = Zk7vQ2pLm"));
+        property_changes(name, S).iter().for_each(|t| same(t));
+        assert_eq!(mask_field(name, S), None);
+    }
+    for name in ["INSTALLDIR", "BYPASS", "PublicKeyToken", "PASSWORDPOLICY"] {
+        let name = format!("{name}.{MODULE}");
+        stays(&format!("{name}=Zk7vQ2pLm"));
+        property_changes(&name, S).iter().for_each(|t| same(t));
+    }
+    stays(&format!("Copying file password.txt.{MODULE}, 12 bytes"));
+}
+
+#[test]
+fn names_with_the_id_of_a_merge_module_take_linear_time() {
+    let name = format!("PASSWORD.{MODULE}");
+    for form in [
+        format!("{name} "),
+        format!("{name}="),
+        format!("{name}=\""),
+        "PASSWORD.1A2B3C4D_0001_".to_string(),
+    ] {
+        takes_linear_time("", &form, "");
+    }
+}

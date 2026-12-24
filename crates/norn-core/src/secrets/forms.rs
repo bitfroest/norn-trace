@@ -5,7 +5,7 @@
 
 use super::{
     at_record_end, cut_at_name, ends_at_name, error_code, harmless, is_masked_name, is_secret_name,
-    kind_of, line_len, quoted, value_len, word_len, Put, KEYS, LINE_END, SHORT,
+    kind_of, line_len, quoted, value_len, word_len, Put, ID, KEYS, LINE_END, SHORT,
 };
 use regex::Regex;
 use std::sync::OnceLock;
@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 struct Forms {
     tag: Regex,
     named_tag: Regex,
+    named_tag_id: Regex,
     cookie: Regex,
     authorization: Regex,
     parameter: Regex,
@@ -21,17 +22,31 @@ struct Forms {
     url_token: Regex,
     host_cred: Regex,
     registry: Regex,
+    registry_id: Regex,
     net: Regex,
     user_switch: Regex,
     p_switch: Regex,
     prose: Regex,
+    prose_id: Regex,
     prose_here: Regex,
     property: Regex,
     prefixed: Regex,
 }
 
-fn prose_form() -> String {
-    format!(r#"(?i)({KEYS})(?:[ \t]+(?:is|was|ist|lautet):?[ \t]+|([ \t]+))(\\*["'])?"#)
+/// `<setting name="Password" …><value>x</value>`, `<Data Name='Password'>x</Data>`;
+/// `id`: what has to stand behind the name.
+fn named_tag(id: &str) -> String {
+    format!(
+        r#"(?i)<[\w:.-]+\s[^<>]*?\b(?:name|key)\s*=\s*["'][^"'<>]*?({KEYS}){id}["'](?:[^<>]*[^<>/])?>\s*(?:<value>\s*)?(<!\[CDATA\[)?"#
+    )
+}
+
+fn registry(id: &str) -> String {
+    format!(r"(?i)({KEYS})\d{{0,2}}{id}[ \t]+REG_(?:(?:EXPAND_|MULTI_)?SZ|BINARY)[ \t]+")
+}
+
+fn prose_form(id: &str) -> String {
+    format!(r#"(?i)({KEYS}){id}(?:[ \t]+(?:is|was|ist|lautet):?[ \t]+|([ \t]+))(\\*["'])?"#)
 }
 
 fn forms() -> &'static Forms {
@@ -42,10 +57,8 @@ fn forms() -> &'static Forms {
         tag: re(&format!(
             r"(?i)<(?:\w+:)?\w*?({KEYS}|keymaterial)(?:\s[^<>]*)?>\s*(?:<value>\s*)?(<!\[CDATA\[)?"
         )),
-        // <setting name="Password" …><value>x</value>, <Data Name='Password'>x</Data>
-        named_tag: re(&format!(
-            r#"(?i)<[\w:.-]+\s[^<>]*?\b(?:name|key)\s*=\s*["'][^"'<>]*?({KEYS})["'](?:[^<>]*[^<>/])?>\s*(?:<value>\s*)?(<!\[CDATA\[)?"#
-        )),
+        named_tag: re(&named_tag("")),
+        named_tag_id: re(&named_tag(ID)),
         cookie: re(
             r#"(?i)\b(?:(set-cookie2?)|cookies?)(?:\\*["'])?[ \t]*[:=][ \t]*(?:\\*["'])?"#,
         ),
@@ -68,9 +81,8 @@ fn forms() -> &'static Forms {
         host_cred: re(
             r#"(?:^|[\s"'=;,(])([\w.%+\\-]+):([^\s"',;<>]+)@[\w.-]*\w(:\d{2,5}\b)?"#,
         ),
-        registry: re(&format!(
-            r"(?i)({KEYS})\d{{0,2}}[ \t]+REG_(?:(?:EXPAND_|MULTI_)?SZ|BINARY)[ \t]+"
-        )),
+        registry: re(&registry("")),
+        registry_id: re(&registry(ID)),
         // net use [X:] \\server\share [/option …] <password>, net user <name> <password>
         net: re(concat!(
             r#"(?i)\bnet1?(?:\.exe)?["']?[ \t]+(?:"#,
@@ -81,8 +93,9 @@ fn forms() -> &'static Forms {
             r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)(?:u|usr|user|user-?name|login)(?:[ \t]|[:=])"#,
         ),
         p_switch: re(r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)p(?:[ \t]+|[:=])(\\*["'])?"#),
-        prose: re(&prose_form()),
-        prose_here: re(&format!("^(?:{})", prose_form())),
+        prose: re(&prose_form("")),
+        prose_id: re(&prose_form(ID)),
+        prose_here: re(&format!("^(?:{})", prose_form(""))),
         // a verbose installer log: `PROPERTY CHANGE: Adding NAME property. Its value is '`
         property: re(r#"(?i)([^\s"']+) property\. Its (?:current )?value is '"#),
         // access tokens whose issuer marks them with a prefix
@@ -631,9 +644,13 @@ pub(super) fn mask_host_creds(s: &str, proxy: bool, put: Put) -> Option<String> 
 
 /// `DefaultPassword    REG_SZ    <value>`: the value ends with the line.
 pub(super) fn mask_registry(s: &str, put: Put) -> Option<String> {
+    mask_registry_values(s, &forms().registry, put)
+}
+
+fn mask_registry_values(s: &str, re: &Regex, put: Put) -> Option<String> {
     let mut out = Out::new(s, put);
     let mut pos = 0;
-    while let Some(c) = forms().registry.captures_at(s, pos) {
+    while let Some(c) = re.captures_at(s, pos) {
         let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
             break;
         };
@@ -772,9 +789,23 @@ fn mask_p_switch(s: &str, put: Put) -> Option<String> {
 
 /// `password is <value>`, `password<TAB><value>`, `Using token '<value>'`.
 pub(super) fn mask_prose(s: &str, put: Put) -> Option<String> {
+    mask_told(s, &forms().prose, put)
+}
+
+/// The forms without `name=value` for a name with the id of a merge module.
+pub(super) fn mask_with_id(s: &str, put: Put) -> Option<String> {
+    let f = forms();
+    let tags = mask_tag(s, &f.named_tag_id, 4, &mut *put);
+    let s = tags.as_deref().unwrap_or(s);
+    let registry = mask_registry_values(s, &f.registry_id, &mut *put);
+    let s = registry.as_deref().unwrap_or(s);
+    mask_told(s, &f.prose_id, put).or(registry).or(tags)
+}
+
+fn mask_told(s: &str, re: &Regex, put: Put) -> Option<String> {
     let mut out = Out::new(s, put);
     let mut pos = 0;
-    while let Some(c) = forms().prose.captures_at(s, pos) {
+    while let Some(c) = re.captures_at(s, pos) {
         let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
             break;
         };
@@ -894,7 +925,10 @@ pub(super) fn mask_property_changes(s: &str, put: Put) -> Option<String> {
             continue;
         };
         let near = &property.as_str()[super::near_end(property.as_str())..];
-        let name = super::pats().name_end.captures(near).and_then(|c| c.get(1));
+        let name = super::pats()
+            .property_end
+            .captures(near)
+            .and_then(|c| c.get(1));
         let Some(name) = name.filter(|n| is_secret_name(near, n.start(), n.as_str())) else {
             continue;
         };
