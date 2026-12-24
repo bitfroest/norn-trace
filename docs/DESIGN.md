@@ -118,6 +118,11 @@ needs a reason in its pull request.
   comes from the handler lines or the `IMECache\<app>_<revision>` folder. A
   thread keeps app and session over the rotation of its log, but not over a
   restart of the agent.
+- Platform scripts (`[PowerShell]` lines) are followed per thread as well, but a
+  run may change it: `Processing policy with id` in one thread, `The policy
+  needs be run as ...` up to `policy result = ...` in another. The second line
+  opens a run where none waits for its account; the result line names the script
+  and corrects a run that was taken for another one. Without it nothing is said.
 - What was open ends with `[V3Processor] Processing subgraph with app ids: …`
   (the agent begins to process the app) and with a start of the agent. A second
   launch inside one handler (return code "Retry") is an attempt of its own.

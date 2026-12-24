@@ -2387,6 +2387,32 @@ fn platform_scripts_name_their_account() {
     add(&start(6), 11);
     add("Powershell execution is done, exitCode = 0", 11);
     add(&end(6, "Failed"), 11);
+    // the run goes on in another thread, where script 6 ran before
+    add(&start(7), 21);
+    add("[PowerShell] Decryption is done.", 21);
+    add(&run_as("System"), 11);
+    add("Launch powershell executor in machine session", 11);
+    add("Powershell execution is done, exitCode = 0", 11);
+    add(&end(7, "Success"), 11);
+    // now in the thread where script 7 began
+    add(&start(8), 11);
+    add(&run_as("User"), 21);
+    add("Powershell execution is done, exitCode = 5", 21);
+    add(&end(8, "Failed"), 21);
+    // two that swap their threads
+    add(&start(9), 31);
+    add(&start(10), 32);
+    add(&run_as("System"), 32);
+    add(&run_as("User"), 31);
+    add("Powershell execution is done, exitCode = 3", 32);
+    add(&end(9, "Failed"), 32);
+    add(&end(10, "Success"), 31);
+    // a run without its result says nothing about the next one
+    add(&start(11), 41);
+    add(&run_as("User"), 42);
+    add(&start(12), 41);
+    add(&run_as("System"), 42);
+    add(&end(12, "Success"), 42);
     // cut off
     add(&start(5), 11);
 
@@ -2406,6 +2432,12 @@ fn platform_scripts_name_their_account() {
         (4, "system", "Success"),
         (5, "unknown", "Started"),
         (6, "unknown", "Failed"),
+        (7, "system", "Success"),
+        (8, "user", "Exit 5"),
+        (9, "system", "Exit 3"),
+        (10, "user", "Success"),
+        (11, "unknown", "Started"),
+        (12, "system", "Success"),
     ] {
         let f = flow(n);
         let x = f.execution.as_ref().unwrap();
@@ -2426,6 +2458,9 @@ fn platform_scripts_name_their_account() {
             .collect::<Vec<_>>()
     };
     assert_eq!(steps(1), ["start", "result"]);
+    assert_eq!(steps(7), ["start", "exit", "result"]);
+    assert_eq!(steps(9), ["start", "exit", "result"]);
+    assert_eq!(steps(10), ["start", "result"]);
     assert_eq!(steps(4), ["start", "result", "start", "result"]);
     let r = crate::report::build(&a, true);
     let json = crate::report::to_json(&r);
