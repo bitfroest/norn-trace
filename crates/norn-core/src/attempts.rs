@@ -95,6 +95,8 @@ struct Open {
     result: Verdict,
     /// The result comes from the log of the package alone.
     package: bool,
+    /// No line of the agent is part of it.
+    package_only: bool,
     /// Detected afterwards; none if it was not or could not be checked.
     after: Option<bool>,
     /// A detection between download and installation. It belongs to the next
@@ -119,6 +121,7 @@ impl Open {
             complete: false,
             result: Verdict::Open,
             package: false,
+            package_only: n.package,
             after: None,
             recheck: None,
         }
@@ -172,6 +175,8 @@ fn done(o: Open, events: &[Event], local_only: bool, who: Who) -> Option<AppAtte
     let (state, missing) = o.judge();
     let ran = |s: &&(&str, String, usize)| matches!(s.0, INSTALLATION | EXIT_CODE | RESULT);
     let execution = o.stages.iter().find(ran).map(|s| who(s.2));
+    // the exit code or result, else the start
+    let ran_at = o.stages.iter().rev().find(ran).map(|s| s.2);
     Some(AppAttempt {
         state,
         missing: missing.into(),
@@ -183,6 +188,8 @@ fn done(o: Open, events: &[Event], local_only: bool, who: Who) -> Option<AppAtte
         stored: None,
         first: o.first,
         last: o.last,
+        ran: ran_at,
+        by_agent: !o.package_only,
         stages: o
             .stages
             .into_iter()
@@ -199,13 +206,83 @@ fn done(o: Open, events: &[Event], local_only: bool, who: Who) -> Option<AppAtte
 /// without exactly one running installation.
 type Slot = (Option<String>, bool);
 
+/// The agent and the package write the exit code of one run at most this far apart.
+const SAME_EXIT_SECONDS: i64 = 60;
+/// The agent gives an installer an hour unless the app says otherwise.
+const LONGEST_RUN_MINUTES: i64 = 60;
+
 #[derive(Default)]
-struct Machine {
+struct Machine<'a> {
+    events: &'a [Event],
     open: BTreeMap<Slot, Open>,
     out: Vec<Open>,
+    /// Index into `out` of installations that ran when the agent was started
+    /// anew: only the log of the package can still tell how they ended.
+    cut: Vec<usize>,
 }
 
-impl Machine {
+impl Machine<'_> {
+    /// Time from one event to a later one; none if a time is not known.
+    fn between(&self, from: usize, to: usize) -> Option<chrono::Duration> {
+        Some(self.events.get(to)?.utc? - self.events.get(from)?.utc?)
+    }
+
+    /// An exit code of the package that no running installation of the agent
+    /// can take: the installation the agent lost by its restart, if there is
+    /// exactly one.
+    fn end_cut(&mut self, n: &Noted, code: &str) -> bool {
+        let [i] = self.cut[..] else {
+            return false;
+        };
+        let longest = chrono::Duration::minutes(LONGEST_RUN_MINUTES);
+        if !self
+            .between(self.out[i].last, n.event)
+            .is_some_and(|d| d <= longest)
+        {
+            return false;
+        }
+        self.cut.clear();
+        let o = &mut self.out[i];
+        o.at = At::Result;
+        o.package = true;
+        o.result = by_code(code);
+        o.put(EXIT_CODE, code, n.event);
+        true
+    }
+
+    /// The agent tells an exit code of an installation whose start is not in its
+    /// log. The package may have told the same one just before.
+    fn adopt(&mut self, slot: &Slot, n: &Noted, code: &str) {
+        let known = self.open.get(slot);
+        if slot.1 || known.is_some_and(|o| o.at > At::Check) {
+            return;
+        }
+        let from: Slot = (None, true);
+        let same = self.open.get(&from).is_some_and(|o| {
+            let limit = chrono::Duration::seconds(SAME_EXIT_SECONDS);
+            o.at == At::Result
+                && o.stages.iter().any(|s| s.0 == EXIT_CODE && s.1 == code)
+                && self.between(o.last, n.event).is_some_and(|d| d <= limit)
+        });
+        if !same {
+            return;
+        }
+        let before = self.open.remove(slot);
+        if let Some(mut o) = self.open.remove(&from) {
+            o.user = n.user.clone();
+            o.package_only = false;
+            if let Some(b) = before {
+                o.first = o.first.min(b.first);
+                o.revision = o.revision.or(b.revision);
+                if o.action.is_empty() {
+                    o.action = b.action;
+                }
+                o.stages.splice(0..0, b.stages);
+            }
+            self.open.insert(slot.clone(), o);
+        }
+    }
+
     fn close(&mut self, slot: &Slot) -> Option<Open> {
         let o = self.open.remove(slot)?;
         if o.at != At::Check {
@@ -244,15 +321,29 @@ impl Machine {
                 .filter(|(k, o)| !k.1 && matches!(o.at, At::Installation | At::Result))
                 .map(|(k, _)| k)
                 .collect();
-            if let [one] = running[..] {
-                slot = one.clone();
+            match running[..] {
+                [one] => slot = one.clone(),
+                [] => {
+                    if let Signal::Step(kind, code, _) = &n.signal {
+                        if kind == "psadt-exit" && self.end_cut(n, code) {
+                            return;
+                        }
+                    }
+                }
+                // it is one of them; the agent tells its exit code itself
+                _ => return,
             }
         }
         match &n.signal {
             Signal::AgentStart => {
                 let all: Vec<Slot> = self.open.keys().cloned().collect();
+                self.cut.clear();
                 for s in all {
-                    self.close(&s);
+                    if let Some(o) = self.close(&s) {
+                        if o.at == At::Installation && o.started {
+                            self.cut.push(self.out.len() - 1);
+                        }
+                    }
                 }
             }
             Signal::Processing => {
@@ -369,6 +460,7 @@ impl Machine {
                 }
             }
             "exit-code" => {
+                self.adopt(slot, n, status);
                 // the package may have told its exit code before the agent did
                 if !self
                     .open
@@ -505,7 +597,10 @@ fn by_code(code: &str) -> Verdict {
 
 /// The attempts of one app in the order they began.
 pub fn build(noted: &[Noted], events: &[Event], local_only: bool, who: Who) -> Vec<AppAttempt> {
-    let mut m = Machine::default();
+    let mut m = Machine {
+        events,
+        ..Default::default()
+    };
     for n in noted {
         m.feed(n);
     }
@@ -971,6 +1066,85 @@ mod tests {
         let f = flow(package(0, bad));
         assert_eq!(states(&f), [(Failed, "")]);
         assert_eq!(names(&f.attempts[0])[0], "Installation=Package log");
+    }
+
+    /// One installation is one attempt, whichever logs it stands in (#117).
+    #[test]
+    fn an_installation_in_two_logs_counts_once() {
+        let lines = |thread: u32, l: Vec<String>| -> Vec<(u32, String)> {
+            l.into_iter().map(|l| (thread, l)).collect()
+        };
+        let work =
+            |from: usize, l: &[(u32, String)]| log("appworkload", "Logs/AppWorkload.log", from, l);
+        let package = |from: usize, code: i64| {
+            log(
+                "psadt",
+                "Logs/Contoso_Install.log",
+                from,
+                &lines(
+                    77,
+                    vec![
+                        format!("The folder is C:\\Windows\\IMECache\\{APP}_2"),
+                        format!("Installation completed in [4] seconds with exit code [{code}]."),
+                    ],
+                ),
+            )
+        };
+        let result = |code: i64, meaning: &str, status: &str, found: &str| {
+            cat(&[exit(code, meaning), end(status), vec![detection(found)]])
+        };
+        let restart = |from: usize| {
+            log(
+                "intunemanagementextension",
+                "Logs/IntuneManagementExtension.log",
+                from,
+                &[(1, "Agent Started in OnStart".into())],
+            )
+        };
+
+        // two users at the same time: the agent tells whose result it is
+        let run = |user: &str| cat(&[session(user), check(), start("Install")]);
+        let both = [
+            work(0, &lines(5, run(KIM))),
+            work(20, &lines(6, run(LEE))),
+            package(40, 0),
+            work(50, &lines(5, result(0, "Success", "Success", "Detected"))),
+            package(60, 1603),
+            work(
+                70,
+                &lines(6, result(1603, "Failed", "Failed", "NotDetected")),
+            ),
+        ];
+        assert_eq!(
+            states(&flow(both.concat())),
+            [(Succeeded, ""), (Failed, "")]
+        );
+
+        // the start is not in the log of the agent any more
+        let tail = |code, meaning: &str, status: &str| {
+            let head = format!("[Win32App] SetCurrentDirectory: C:\\Windows\\IMECache\\{APP}_2");
+            let l = cat(&[vec![head], result(code, meaning, status, "Detected")]);
+            work(10, &lines(5, l))
+        };
+        let f = flow([package(8, 0), tail(0, "Success", "Success")].concat());
+        assert_eq!(states(&f), [(Succeeded, "")]);
+        assert_eq!(f.attempts[0].revision, "2");
+        // another code is another installation
+        let f = flow([package(8, 1603), tail(0, "Success", "Success")].concat());
+        assert_eq!(f.attempts.len(), 2);
+
+        // the agent was restarted while the installer went on
+        let cut = work(0, &lines(5, cat(&[check(), start("Install")])));
+        let f = flow([cut.clone(), restart(20), package(60, 1603)].concat());
+        assert_eq!(states(&f), [(Failed, "")]);
+        assert_eq!(f.attempts[0].revision, "2");
+        let f = flow([cut.clone(), restart(20), package(60, 0)].concat());
+        assert_eq!(states(&f), [(Unknown, AFTERWARDS)]);
+        // only its own one: the second, or one much later, stands for itself
+        let two = [cut.clone(), restart(20), package(60, 0), package(90, 0)];
+        assert_eq!(flow(two.concat()).attempts.len(), 2);
+        let late = [cut, restart(20), package(3 * 3600, 0)];
+        assert_eq!(flow(late.concat()).attempts.len(), 2);
     }
 
     #[test]

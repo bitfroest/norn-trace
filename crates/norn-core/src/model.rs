@@ -571,6 +571,13 @@ pub struct AppAttempt {
     /// First and last event.
     pub first: usize,
     pub last: usize,
+    /// Event of the exit code or the result, else of the start of the
+    /// installation; none if nothing ran.
+    #[serde(skip)]
+    pub ran: Option<usize>,
+    /// Known from the log of the agent, not from the log of the package alone.
+    #[serde(skip)]
+    pub by_agent: bool,
     pub stages: Vec<Stage>,
 }
 
