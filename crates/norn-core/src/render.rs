@@ -614,7 +614,11 @@ fn md_failed_flows(o: &mut String, r: &Report) {
                 o,
                 "| {} | {} | {} | {} | {} | {} |",
                 f.kind,
-                md_text(&f.name.clone().unwrap_or_else(|| f.id.clone())),
+                md_text(&match (&f.name, &f.hint) {
+                    (Some(n), _) => n.clone(),
+                    (None, Some(_)) => format!("{} {}", f.title(), f.id),
+                    (None, None) => f.id.clone(),
+                }),
                 flow_context(f),
                 md_text(&f.outcome),
                 f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
@@ -1171,7 +1175,7 @@ fn md_attempts(o: &mut String, r: &Report) {
         let _ = writeln!(
             o,
             "- **{}** `{}`: {}",
-            md_text(f.name.as_deref().unwrap_or("(name not in the logs)")),
+            md_text(&f.title()),
             f.id,
             md_text(&f.outcome)
         );
@@ -1509,7 +1513,7 @@ pub fn html(r: &Report) -> String {
             o,
             "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td>{}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
             esc(&f.kind),
-            esc(f.name.as_deref().unwrap_or("(name not in the logs)")),
+            esc(&f.title()),
             esc(&f.id),
             flow_context(f),
             if bad { "bad" } else { "" },

@@ -37,6 +37,10 @@
   the window ("Remediation 1a2b3c4d · Contoso_CleanCacheV1"). It is a hint, not
   the name: a name from the logs, the registry or a names file replaces it.
   JSON: `script_log` per remediation.
+- **Apps and platform scripts without a name say what they are about** (#82): an
+  app by the name its package writes into the log of PSAppDeployToolkit, a script
+  by the file of its transcript. The hint stands next to the id with its source,
+  never as the name, also in the flows of remediations. JSON: `hint` per flow.
 - **Completeness of the package per area** (#44): apps and scripts, enrollment,
   updates, sign-in and restarts are `complete`, `partly` or `missing`, with the
   source that decides it. The head names the areas that are not complete, the

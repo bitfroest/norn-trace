@@ -515,6 +515,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         .map(|f| {
             let mut f = f.clone();
             f.name = f.name.map(|n| m(&n));
+            if let Some(h) = f.hint.as_mut() {
+                h.text = ms(&h.text);
+            }
             if let Some(x) = f.execution.as_mut() {
                 x.user_id = x.user_id.as_ref().map(|v| m(v));
             }

@@ -207,7 +207,17 @@ impl Analysis {
             Some(n) => format!("{n} ({id})"),
             None => match self.remediations.iter().find(|r| r.id == id) {
                 Some(r) => format!("{} ({id})", r.label()),
-                None => id.to_string(),
+                None => {
+                    let flow = self.flows.iter().find(|f| f.id == id);
+                    match flow.and_then(|f| Some((f, f.hint.as_ref()?))) {
+                        Some((f, h)) => {
+                            let kind = if f.kind == "script" { "Script" } else { "App" };
+                            let short = crate::remediations::short(id);
+                            format!("{kind} {short} · {} ({id})", h.text)
+                        }
+                        None => id.to_string(),
+                    }
+                }
             },
         }
     }
@@ -242,6 +252,30 @@ fn phase(label: &str, t: &mut Instant) {
         eprintln!("[timing] {label}: {} ms", t.elapsed().as_millis());
     }
     *t = Instant::now();
+}
+
+/// What the package tells about apps and scripts whose name it does not have.
+fn add_hints(
+    flows: &mut [crate::model::Flow],
+    events: &[Event],
+    remediations: &[crate::remediations::Remediation],
+) {
+    let packages = flows::package_names(events);
+    let scripts = crate::remediations::script_logs(events);
+    for f in flows.iter_mut() {
+        let (text, source) = match f.kind.as_str() {
+            "remediation" => {
+                let x = remediations.iter().find(|x| x.id == f.id);
+                (x.and_then(|x| x.script_log.as_ref()), "transcript")
+            }
+            "script" => (scripts.get(&f.id), "transcript"),
+            _ => (packages.get(&f.id), "package log"),
+        };
+        f.hint = text.map(|t| crate::model::Hint {
+            text: t.clone(),
+            source: source.into(),
+        });
+    }
 }
 
 pub fn run(opts: &Options) -> Result<Analysis, String> {
@@ -661,6 +695,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // before the rules: they can ask who ran a script
     let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
     flows::add_remediation_accounts(&mut fr.flows, &remediations);
+    add_hints(&mut fr.flows, &events, &remediations);
     fr.accounts.add_remediations(&remediations);
     let (mut hits, unasked) = apply_rules(&rules, &events, &fr);
     gaps.extend(account_gaps(&rules, &unasked));

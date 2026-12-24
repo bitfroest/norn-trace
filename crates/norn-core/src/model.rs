@@ -449,6 +449,9 @@ pub struct FlowStep {
 pub struct Flow {
     pub id: String,
     pub name: Option<String>,
+    /// What the package tells about an app or script without a name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<Hint>,
     /// win32 | winget | remediation | script
     pub kind: String,
     pub outcome: String,
@@ -471,6 +474,26 @@ pub struct Flow {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub earlier: String,
     pub steps: Vec<FlowStep>,
+}
+
+/// Something readable next to an id. It depends on how a package or a script was
+/// written, so it is never shown as the display name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hint {
+    pub text: String,
+    /// package log | transcript
+    pub source: String,
+}
+
+impl Flow {
+    /// The name, or what is known instead of it.
+    pub fn title(&self) -> String {
+        match (&self.name, &self.hint) {
+            (Some(n), _) => n.clone(),
+            (None, Some(h)) => format!("{} (from the {})", h.text, h.source),
+            (None, None) => "(name not in the logs)".into(),
+        }
+    }
 }
 
 /// How an attempt ended, as far as the logs show it.
