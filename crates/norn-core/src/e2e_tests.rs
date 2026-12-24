@@ -2940,6 +2940,135 @@ fn psadt_sessions_are_not_mixed() {
     }
 }
 
+/// AgentExecutor.log names no account. The output files of a remediation script
+/// carry a GUID of the process that the agent log names, too: its lines take
+/// the account of that run, all others stay unknown (#45).
+#[test]
+fn agent_executor_lines_take_the_account_of_their_run() {
+    let id = |n: u32| format!("88888888-aaaa-4bbb-8ccc-{n:012}");
+    let process = |n: u32| format!("99999999-aaaa-4bbb-8ccc-{n:012}");
+    let out = |n: u32, p: u32| {
+        format!(
+            "C:\\Windows\\IMECache\\HealthScripts\\{}_1\\{}_PreDetectScript",
+            id(n),
+            process(p)
+        )
+    };
+    let text = |lines: &[String]| -> Vec<u8> {
+        let l: String = (lines.iter().enumerate())
+            .map(|(i, m)| cm_record(m, i, 1))
+            .collect();
+        l.into_bytes()
+    };
+    // policy 1 as system, 2 as user, then 1 again; process = number of the run
+    let hs: Vec<String> = [(1, "System", 1), (2, "User", 2), (1, "System", 3), (2, "User", 4), (1, "System", 5), (2, "User", 6)]
+        .iter()
+        .flat_map(|(n, account, p)| {
+            [
+                format!("[HS] ProcessScript PolicyId: {} PolicyType: 6", id(*n)),
+                format!("[HS] Processing policy with id = {}", id(*n)),
+                format!("[HS] The policy needs be run as {account}"),
+                format!("\"agentexecutor.exe\"  -remediationScript  \"\"x\\detect.ps1\"\" \"\"{}.output\"\"", out(*n, *p)),
+                "[HS] exit code of the script is 1".into(),
+                format!("[HS] the pre-remdiation detection script compliance result for {} is False", id(*n)),
+            ]
+        })
+        .collect();
+    let start = || {
+        vec![
+            "ExecutorLog AgentExecutor gets invoked".to_string(),
+            "Creating command line parser, name delimiter is - and value separator is  .".into(),
+        ]
+    };
+    let argument = |n: u32, p: u32| {
+        vec![
+            format!("Adding argument remediationScript with value C:\\Windows\\IMECache\\HealthScripts\\{}_1\\detect.ps1 to the named argument list.", id(n)),
+            format!("{}.output", out(n, p)),
+        ]
+    };
+    let end = || {
+        vec![
+            "Powershell exit code is 1".to_string(),
+            "Agent executor completed.".into(),
+        ]
+    };
+    let mut ae: Vec<String> = Vec::new();
+    for (n, p) in [(1, 1), (2, 2)] {
+        ae.extend([start(), argument(n, p), end()].concat());
+    }
+    // the detection script of an app, and a run the agent log does not have
+    ae.extend(start());
+    ae.push(format!("Adding argument powershellDetection with value C:\\x\\Content\\DetectionScripts\\{}_1.ps1 to the named argument list.", id(3)));
+    ae.extend(end());
+    ae.extend([start(), argument(2, 9), end()].concat());
+    // a call of another kind right behind a run changes nothing for it
+    ae.extend([start(), argument(2, 6), end(), start()].concat());
+    ae.push("[Package Manager] Install progress - BytesRequired: 1".into());
+    // two processes at the same time: which line is whose is not certain
+    ae.extend(
+        [
+            start(),
+            argument(1, 3),
+            start(),
+            end(),
+            argument(2, 4),
+            end(),
+        ]
+        .concat(),
+    );
+    ae.extend([start(), argument(1, 5), end()].concat());
+
+    let dir = tmp("agent-executor-account");
+    let rules = dir.join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    let rule = |context: &str, name: &str, regex: &str| {
+        format!("- id: ASK-{name}\n  severity: warning\n  title: T\n  cause: C\n  fix: F\n  match:\n    source: '^agentexecutor$'\n    regex: '{regex}'\n    context: {context}\n")
+    };
+    std::fs::write(
+        rules.join("x.yaml"),
+        [
+            rule("system", "SYSTEM-START", "gets invoked"),
+            rule("system", "SYSTEM-END", "Agent executor completed"),
+            rule("user", "USER-START", "gets invoked"),
+            rule("user", "USER-END", "Agent executor completed"),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let input = dir.join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/IME/HealthScripts.log", text(&hs)),
+            ("Logs/IME/AgentExecutor.log", text(&ae)),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        rules_dir: Some(rules),
+        ..Default::default()
+    })
+    .unwrap();
+    let hits = |rule: &str| -> usize {
+        a.hits
+            .iter()
+            .filter(|h| a.rules[h.rule].def.id == rule)
+            .map(|h| h.count)
+            .sum()
+    };
+    assert_eq!(
+        [
+            "ASK-SYSTEM-START",
+            "ASK-SYSTEM-END",
+            "ASK-USER-START",
+            "ASK-USER-END"
+        ]
+        .map(hits),
+        [2, 2, 2, 2]
+    );
+}
+
 /// A rule can ask who ran it: only lines of an attempt or a run whose account
 /// the log states count, the others are told as a gap.
 #[test]
