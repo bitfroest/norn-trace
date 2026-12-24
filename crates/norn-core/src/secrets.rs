@@ -1446,6 +1446,7 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
             break;
         }
     }
+    step!(forms::mask_property_changes(&out, put));
     for (re, kind) in [(&p.aws, "cloud-key"), (&p.bitlocker, "recovery-password")] {
         step!(replaced(
             re.replace_all(&out, |c: &Captures| put(kind, &c[0]))

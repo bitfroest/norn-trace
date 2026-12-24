@@ -149,6 +149,9 @@
 - Masking: the name of a secret glued to a replaced token stays when its value
   stands behind a blank and a quote that is never closed, so that the value is
   masked once a later value on the line is (#64).
+- Masking: the values in the sentences of a verbose Windows Installer log about
+  an added, modified or deleted property (`PROPERTY CHANGE: ...`) are masked
+  when the property is named like a secret (#105).
 - One broken remediation is one finding: `SCRIPT-STDERR` yields to
   `REMEDIATION-SCRIPT-ERROR`, `REMEDIATION-FAILED` and, for output from before
   the good run, `REMEDIATION-FAILED-BEFORE` of the same policy. The error output
