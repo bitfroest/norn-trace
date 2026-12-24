@@ -578,6 +578,10 @@ pub struct AppAttempt {
     /// Known from the log of the agent, not from the log of the package alone.
     #[serde(skip)]
     pub by_agent: bool,
+    /// Whether the installer succeeded, whatever the detection says; none if the
+    /// logs do not show it.
+    #[serde(skip)]
+    pub result_ok: Option<bool>,
     pub stages: Vec<Stage>,
 }
 

@@ -991,6 +991,21 @@ fn new_flow(id: &str, kind: &str) -> Flow {
 /// id; the newest log wins. A log can hold the sessions of several apps: the
 /// name counts from the start of a session to its exit code.
 pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
+    package_sessions(events).0
+}
+
+/// The name of the package per event with the exit code of a session.
+pub fn package_runs(events: &[Event]) -> BTreeMap<usize, String> {
+    package_sessions(events).1
+}
+
+/// The user a line of a package log names as the one it runs as.
+pub(crate) fn package_user(e: &Event) -> Option<String> {
+    let c = re().psadt_user.captures(e.first_line())?;
+    Some(c[1].to_lowercase())
+}
+
+fn package_sessions(events: &[Event]) -> (BTreeMap<String, String>, BTreeMap<usize, String>) {
     #[derive(Default)]
     struct Session {
         name: Option<String>,
@@ -999,6 +1014,7 @@ pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
     let r = re();
     let mut open: HashMap<(&str, &str), Session> = HashMap::new();
     let mut out = BTreeMap::new();
+    let mut runs = BTreeMap::new();
     for e in events.iter().filter(|e| e.source == "psadt") {
         let key = (e.file.as_str(), e.thread.as_str());
         let s = open.entry(key).or_default();
@@ -1013,6 +1029,9 @@ pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
             s.name = Some(c[1].trim().to_string())
                 .filter(|n| !n.is_empty() && !own.iter().any(|o| lower.starts_with(o)));
         } else if r.psadt_exit.is_match(&e.message) {
+            if let Some(n) = s.name.take() {
+                runs.insert(e.idx, n);
+            }
             *s = Session::default();
         }
         // the first folder is its own; a later one can be of another app
@@ -1023,7 +1042,7 @@ pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
             out.insert(app.clone(), n.clone());
         }
     }
-    out
+    (out, runs)
 }
 
 fn is_app(f: &Flow) -> bool {

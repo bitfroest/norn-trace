@@ -1158,6 +1158,41 @@
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes
 
+- id: APP-REPEATED-INSTALL
+  severity: context
+  reason: "Installed several times in a short time. That is no error by itself, but worth a look: normally one installation is enough."
+  detector: app_repeated_install
+  repeat: { count: 5, days: 7 }
+  confidence: possible
+  title: "App is installed again and again"
+  cause: "The installer ran several times within a few days for the same revision and the same session. Usual reasons: the app is removed or replaced in between (an updater, a second assignment, a user), the detection does not always find it, or somebody starts it again in the Company Portal. The package does not prove which one."
+  fix: "Look at the attempts of the app (section Apps): what does the detection before each installation say? Then compare the detection rule with the installed version and check for other assignments of the same product."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/apps/apps-win32-troubleshoot
+
+- id: APP-REPEATED-INSTALL-NOT-DETECTED
+  severity: warning
+  detector: app_repeated_not_detected
+  repeat: { count: 5, days: 7 }
+  resolved_by: { app: true }
+  title: "App is installed again and again and never detected afterwards"
+  cause: "Every installation ended with success, and the detection right after it did not find the app. Intune therefore installs it again. Usually the detection rule does not fit what the installer does."
+  fix: "Compare the detection rule with the result of the installation on the device: path, version, registry view (32/64-bit), user or system context."
+  refs:
+    - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes
+
+- id: APP-REPEATED-INSTALL-FAILURE
+  severity: warning
+  detector: app_repeated_failure
+  repeat: { count: 5, days: 7 }
+  resolved_by: { app: true }
+  confidence: confirmed
+  title: "App installation fails again and again with the same error"
+  cause: "Every installation of the series ended with the same error. Another attempt alone will not change that."
+  fix: "Look up the exit code in the documentation of the installer and read its log. Until the reason is found, consider taking the assignment back: every attempt downloads and starts the installer again."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/apps/apps-win32-troubleshoot
+
 - id: TIME-JUMP
   severity: warning
   detector: time_jump

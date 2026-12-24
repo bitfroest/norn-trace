@@ -2,7 +2,7 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. This page lists the rule texts as they ship.
 
-78 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+81 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
@@ -312,6 +312,24 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Fix: Check the app's install behavior (System/User) or the script's 'Run this script using the logged on credentials' setting; review AppLocker/WDAC events in the timeline.
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 
+### APP-REPEATED-INSTALL-FAILURE — warning
+
+**App installation fails again and again with the same error**
+
+- Detector: `app_repeated_failure`
+- Cause: Every installation of the series ended with the same error. Another attempt alone will not change that.
+- Fix: Look up the exit code in the documentation of the installer and read its log. Until the reason is found, consider taking the assignment back: every attempt downloads and starts the installer again.
+- Ref: <https://learn.microsoft.com/en-us/intune/intune-service/apps/apps-win32-troubleshoot>
+
+### APP-REPEATED-INSTALL-NOT-DETECTED — warning
+
+**App is installed again and again and never detected afterwards**
+
+- Detector: `app_repeated_not_detected`
+- Cause: Every installation ended with success, and the detection right after it did not find the app. Intune therefore installs it again. Usually the detection rule does not fit what the installer does.
+- Fix: Compare the detection rule with the result of the installation on the device: path, version, registry view (32/64-bit), user or system context.
+- Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>
+
 ### DETECTION-ERROR — warning
 
 **Detection failed (state could not be determined)**
@@ -552,6 +570,16 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: Windows Update recorded that an update was not installed; the code says at which point. The title of the update stands in each line.
 - Fix: Compare with the update history of the device; if the same update fails again, look up the code and read the Windows Update ETL of that time.
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+
+### APP-REPEATED-INSTALL — context
+
+**App is installed again and again**
+
+- Severity reason: Installed several times in a short time. That is no error by itself, but worth a look: normally one installation is enough.
+- Detector: `app_repeated_install`
+- Cause: The installer ran several times within a few days for the same revision and the same session. Usual reasons: the app is removed or replaced in between (an updater, a second assignment, a user), the detection does not always find it, or somebody starts it again in the Company Portal. The package does not prove which one.
+- Fix: Look at the attempts of the app (section Apps): what does the detection before each installation say? Then compare the detection rule with the installed version and check for other assignments of the same product.
+- Ref: <https://learn.microsoft.com/en-us/intune/intune-service/apps/apps-win32-troubleshoot>
 
 ### CODE-87D13B9F — context
 

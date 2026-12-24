@@ -144,6 +144,16 @@ pub struct RuleDef {
     /// `system-log`): without one the finding is rated a level lower.
     #[serde(default)]
     pub needs_sources: Vec<String>,
+    /// From how many repetitions on the detectors for series report one.
+    pub repeat: Option<Repeat>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Repeat {
+    pub count: usize,
+    /// Within how many days; remediations count runs in a row instead.
+    #[serde(default = "default_days")]
+    pub days: i64,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -199,6 +209,9 @@ fn default_before() -> i64 {
 fn default_after() -> i64 {
     15
 }
+fn default_days() -> i64 {
+    7
+}
 fn default_within() -> i64 {
     180
 }
@@ -233,7 +246,15 @@ pub const DETECTORS: &[&str] = &[
     "remediation_failed_before",
     "script_stderr",
     "script_stderr_exit_0",
+    "app_repeated_install",
+    "app_repeated_not_detected",
+    "app_repeated_failure",
 ];
+
+/// Detectors that need `repeat`.
+fn counts_repeats(detector: &str) -> bool {
+    detector.contains("_repeated")
+}
 
 impl Rule {
     pub fn compile(def: RuleDef) -> Result<Rule, String> {
@@ -253,6 +274,13 @@ impl Rule {
         if let Some(d) = &def.detector {
             if !DETECTORS.contains(&d.as_str()) {
                 return Err(format!("rule {}: unknown detector {d}", def.id));
+            }
+            let enough = |r: &Repeat| r.count >= 2 && r.days >= 1;
+            if counts_repeats(d) && !def.repeat.as_ref().is_some_and(enough) {
+                return Err(format!(
+                    "rule {}: {d} needs repeat with a count of 2 or more",
+                    def.id
+                ));
             }
         }
         let m = def.matcher.clone().unwrap_or_default();

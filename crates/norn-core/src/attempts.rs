@@ -190,6 +190,10 @@ fn done(o: Open, events: &[Event], local_only: bool, who: Who) -> Option<AppAtte
         last: o.last,
         ran: ran_at,
         by_agent: !o.package_only,
+        result_ok: match o.result {
+            Verdict::Open => None,
+            v => Some(v == Verdict::Good),
+        },
         stages: o
             .stages
             .into_iter()

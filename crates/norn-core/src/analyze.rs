@@ -709,6 +709,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         dsreg_out.last().map(|d| &d.1),
         &mut hits,
     );
+    crate::repeats::hits(&rules, &events, &fr.flows, tz.local_only, &mut hits);
     let pmpc = crate::pmpc::build(&events, &unclear_dates);
     pmpc_failures(&rules, &events, &pmpc, tz.local_only, &mut hits);
     phase("detectors", &mut t);
@@ -1544,6 +1545,7 @@ pub(crate) fn judged(
     let fr = flows::build(&events, false);
     let (mut hits, _) = apply_rules(&rules, &events, &fr);
     detectors(&rules, &events, &fr, &[], ds, &mut hits);
+    crate::repeats::hits(&rules, &events, &fr.flows, false, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);

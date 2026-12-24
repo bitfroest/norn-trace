@@ -24,6 +24,7 @@ pub mod pmpc;
 pub mod progress;
 pub mod remediations;
 pub mod render;
+pub mod repeats;
 pub mod report;
 pub mod rules;
 pub mod sample;
