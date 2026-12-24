@@ -54,7 +54,7 @@ fn re() -> &'static Re {
             // without its action, as MSI-RETURN-VALUE-3 reads it, too
             bare: r(r"(?i)^return value 3\b"),
             started: r(r"^(?:Action start|Aktion gestartet)[^:]{0,20}\d{1,2}:\d{2}:\d{2}: (.+?)\.?\s*$"),
-            newer_name: r(r"(?i)newer_?(?:version|product|found|installed)|(?:later|higher)_?version|downgrad"),
+            newer_name: r(r"(?i)newer_?(?:version|product|found|installed)|(?:later|higher)_?version|older_?over_?newer|downgrad"),
             not_blocking: r(r"(?i)^(?:remove|uninstall|backup)|allow_?downgrad"),
             newer_text: r(concat!(
                 r"(?i)\b(?:(?:newer|later|higher|more recent) version\b(.{0,200}?)\b(?:installed|present|exists|found)\b",
@@ -426,6 +426,14 @@ mod tests {
                 assert_eq!((f.0.as_str(), f.2), (FAILED_ACTION, Confidence::Probable), "{log}");
             }
         }
+        // the older over the newer one stops, the newer over the older does not
+        let f = one("Action ended 7:33:32: StopOlderOverNewer. Return value 3.\n");
+        assert_eq!(
+            (f.0.as_str(), f.2),
+            ("MSI-NEWER-VERSION", Confidence::Probable)
+        );
+        let f = one("Action ended 7:33:32: StopNewerOverOlder. Return value 3.\n");
+        assert_eq!(f.0, FAILED_ACTION);
         // an action that removes the newer version does not stop because of it
         let f = one("Action ended 7:33:32: RemoveNewerVersion. Return value 3.\n");
         assert_eq!(f.0, FAILED_ACTION);
