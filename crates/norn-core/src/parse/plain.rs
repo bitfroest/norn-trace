@@ -30,7 +30,10 @@ fn re_msi_line() -> &'static Regex {
 fn re_level() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)\b(error|fatal|failed|failure|exception)\b|return value 3\b").unwrap()
+        Regex::new(
+            r"(?i)\b(error|fatal|failed|failure|exception)\b|(?:return value|rückgabewert) 3\b",
+        )
+        .unwrap()
     })
 }
 fn re_warn() -> &'static Regex {
@@ -198,7 +201,7 @@ pub fn parse_msi(text: &str, source: &str, file: &str) -> Vec<Event> {
         if let (Some(d), Some(t)) = (date, last_time) {
             ev.local = Some(NaiveDateTime::new(d, t));
         }
-        ev.level = if line.contains("Return value 3") || line.contains("Installation failed") {
+        ev.level = if crate::msi::is_failure(line) || line.contains("Installation failed") {
             Level::Error
         } else {
             level_of(line).min(Level::Warning)
@@ -215,7 +218,7 @@ fn re_msi_key() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"^=== (Verbose logging|Logging st)|Product: |Windows Installer (installed|reconfigured|removed|requires)|MainEngineThread is returning|Installation success or error status|Note: 1: |Return value 3|exit code|Calling custom action|CommandLine: ",
+            r"^=== (Verbose logging|Logging st)|Product: |Windows Installer (installed|reconfigured|removed|requires)|MainEngineThread is returning|Installation success or error status|Note: 1: |Return value 3|Rückgabewert 3|exit code|Calling custom action|CommandLine: ",
         )
         .unwrap()
     })
@@ -232,7 +235,7 @@ pub fn msi_keep(events: Vec<Event>) -> Vec<Event> {
         if e.level >= Level::Warning || re_msi_key().is_match(&e.message) {
             keep[i] = true;
         }
-        if e.message.contains("Return value 3") {
+        if crate::msi::is_failure(&e.message) {
             for k in keep.iter_mut().take(i).skip(i.saturating_sub(MSI_CONTEXT)) {
                 *k = true;
             }
@@ -308,6 +311,19 @@ mod tests {
             .iter()
             .any(|e| e.message.contains("Doing action 10\n") || e.message.ends_with("action 10")));
         assert!(kept.iter().any(|e| e.message.contains("Product: Contoso")));
+    }
+
+    /// The log is written in the language of the system.
+    #[test]
+    fn a_failed_action_of_a_german_log_is_kept_with_its_context() {
+        let mut t = String::new();
+        for i in 0..100 {
+            t.push_str(&format!("MSI (s) (AA:BB) [10:00:01:000]: Schritt {i}\n"));
+        }
+        t.push_str("Aktion beendet um 10:00:02: InstallFiles. Rückgabewert 3.\n");
+        let kept = msi_keep(parse_msi(&t, "msi", "x.log"));
+        assert_eq!(kept.len(), MSI_CONTEXT + 1);
+        assert_eq!(kept.last().map(|e| e.level), Some(Level::Error));
     }
 
     #[test]

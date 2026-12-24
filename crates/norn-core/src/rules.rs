@@ -251,6 +251,7 @@ pub const DETECTORS: &[&str] = &[
     "app_repeated_failure",
     "remediation_repeated_set_back",
     "remediation_repeated_unknown",
+    crate::msi::NEWER_VERSION,
 ];
 
 /// Detectors that need `repeat`.

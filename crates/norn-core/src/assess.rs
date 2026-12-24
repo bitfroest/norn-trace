@@ -99,7 +99,7 @@ pub fn confidence(r: &Rule, h: &Hit) -> (Confidence, String) {
     if !h.unsure.is_empty() {
         return (Confidence::Insufficient, h.unsure.clone());
     }
-    let base = r.def.confidence.unwrap_or_default();
+    let base = h.confidence.or(r.def.confidence).unwrap_or_default();
     if h.standing == Standing::Unknown && base != Confidence::Insufficient {
         return (
             Confidence::Possible,
@@ -472,7 +472,8 @@ fn split_resolved(
         .filter(|&i| events[i].utc.is_some())
         .max_by_key(|&i| events[i].utc);
     // hits of a detector carry several events per case; the last one decides
-    let per_case = r.is_detector();
+    // (a failed MSI action is one line, each a case of its own)
+    let per_case = r.is_detector() && r.def.detector.as_deref() != Some(crate::msi::NEWER_VERSION);
     let judge: Vec<usize> = if per_case {
         h.events.iter().copied().max().into_iter().collect()
     } else {

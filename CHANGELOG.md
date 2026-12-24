@@ -23,6 +23,14 @@
   missing detection never counts as a failed one. A series that ended is resolved
   or historical.
 - Rules can set the limits of these series with `repeat:`.
+- Rule **MSI-NEWER-VERSION** (#115): an installation that stops because a newer
+  version is there has its own cause and advice. "Likely" from the name of the
+  failed action alone, "confirmed" with the message of the installer beside it.
+
+### Changed
+- MSI-RETURN-VALUE-3 counts failed installations, not lines: the first action
+  that fails counts, `ExecuteAction` and `INSTALL` behind it are evidence. The
+  assessment names the action (#115).
 
 ### Fixed
 - The name of a field that sticks to a password replaced before
@@ -33,6 +41,10 @@
   restarted while the installer ran (#117).
 - The assessment of a finding names its times in the same time zone as the head
   of the finding; it used UTC next to local times (#113).
+- "Return value 3" of an MSI action was explained as system error 3,
+  `ERROR_PATH_NOT_FOUND`. It is the result of the action (failed) and no longer
+  looked up; exit codes are explained as before (#115).
+- Failed actions in German MSI logs ("Rückgabewert 3") are found (#115).
 
 ## [0.8.0] - 2026-12-24
 

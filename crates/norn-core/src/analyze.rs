@@ -96,6 +96,9 @@ pub struct Hit {
     pub last_success: Option<usize>,
     /// The event that resolved it.
     pub proof: Option<usize>,
+    /// How well this package supports the cause, where the lines decide it and
+    /// not the rule.
+    pub confidence: Option<crate::assess::Confidence>,
     /// Lines of a vaguer rule about the same thing: evidence, not counted.
     pub also: Vec<usize>,
 }
@@ -113,6 +116,7 @@ impl Hit {
             unsure: String::new(),
             last_success: None,
             proof: None,
+            confidence: None,
             also: Vec::new(),
         }
     }
@@ -698,6 +702,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     add_hints(&mut fr.flows, &events, &remediations);
     fr.accounts.add_remediations(&remediations);
     let (mut hits, unasked) = apply_rules(&rules, &events, &fr);
+    crate::msi::split(&rules, &events, &mut hits);
     gaps.extend(account_gaps(&rules, &unasked));
     phase("rules", &mut t);
     crate::progress::report(&opts.progress, "rules", 2, 3);
@@ -724,6 +729,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         tz.local_only,
         &mut hits,
     );
+    crate::msi::name_actions(&rules, &events, &mut hits);
     hits.sort_by_key(|h| {
         let d = &rules[h.rule].def;
         (
@@ -1545,11 +1551,13 @@ pub(crate) fn judged(
     let rules = crate::rules::load(None).unwrap();
     let fr = flows::build(&events, false);
     let (mut hits, _) = apply_rules(&rules, &events, &fr);
+    crate::msi::split(&rules, &events, &mut hits);
     detectors(&rules, &events, &fr, &[], ds, &mut hits);
     crate::repeats::hits(&rules, &events, &fr.flows, false, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
+    crate::msi::name_actions(&rules, &events, &mut hits);
     (rules, events, hits)
 }
 
