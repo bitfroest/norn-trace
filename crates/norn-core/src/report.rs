@@ -90,6 +90,10 @@ pub struct Report {
     pub archives: Vec<(String, String, usize)>,
     pub timeline: Vec<TimelineRow>,
     pub timeline_truncated: bool,
+    /// The short timeline: what happened on the device, oldest first.
+    pub key_events: Vec<crate::keyevents::KeyEvent>,
+    /// Older rows of it that are not shown.
+    pub key_events_left_out: usize,
     /// Event-log errors no rule covers (grouped, nearest to a blocker first).
     pub unmatched_errors: crate::handoff::Unmatched,
     /// App deployment state (MDM EnterpriseDesktopAppManagement, IME Win32Apps).
@@ -639,6 +643,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         });
     }
 
+    let (key_events, key_events_left_out) = crate::keyevents::build(a, &m);
+
     let blockers = findings
         .iter()
         .filter(|f| f.severity == Severity::Blocker)
@@ -836,6 +842,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .collect(),
         timeline: rows,
         timeline_truncated: truncated,
+        key_events,
+        key_events_left_out,
         unmatched_errors: {
             let covered: std::collections::HashSet<usize> = a
                 .hits

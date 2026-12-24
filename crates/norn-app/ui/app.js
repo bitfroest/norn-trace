@@ -687,6 +687,7 @@ document.addEventListener("click", (e) => {
   if (!b) return;
   const x = report.remediations[Number(b.dataset.remI)];
   $("tl-search").value = x.id;
+  $("tl-kind").value = "all";
   renderTimeline();
   show("timeline");
 });
@@ -731,13 +732,27 @@ function openFlow(i) {
   el.scrollIntoView({ block: "start" });
 }
 
+const KEY_KINDS = { restart: "Restart", app: "App", remediation: "Remediation", sync: "MDM sync", update: "Update", finding: "Finding" };
+const KEY_CLS = { succeeded: "o", failed: "b" };
+// The short timeline: few rows, a failure and its later success name each other.
+function renderKeyEvents(q) {
+  const list = report.key_events || [];
+  const note = (x) => [x.count > 1 && `${x.count}× until ${x.last}`, x.pair].filter(Boolean).join(" · ");
+  const text = (x) => [KEY_KINDS[x.kind], x.subject, x.text, x.rule, note(x)].filter(Boolean).join(" ").toLowerCase();
+  const rows = list.filter((x) => !q || text(x).includes(q));
+  $("tl-note").textContent = report.key_events_left_out ? `${report.key_events_left_out} older rows not listed.` : (list.length ? "" : "No key events with a time in this package.");
+  $("tl-body").innerHTML = rows.map((x) => `<tr class="click" data-event="${x.event}"><td>${esc(x.time || "")}</td><td><span class="badge ${KEY_CLS[x.outcome] || ""}">${esc(KEY_KINDS[x.kind] || x.kind)}</span></td><td>${esc(x.rule || "")}</td><td>${esc(x.subject || "")}</td><td>${withCodes(x.text)}<div class="muted">${esc(note(x))}</div></td></tr>`).join("");
+}
+
 function renderTimeline() {
   const q = $("tl-search").value.toLowerCase();
+  if ($("tl-kind").value === "key") return renderKeyEvents(q);
   const rows = report.timeline.filter((r) => !q || (r.text + " " + r.source + " " + (r.subject || "")).toLowerCase().includes(q));
   $("tl-note").textContent = report.timeline_truncated ? "Timeline shortened; complete in the Logs view." : "";
   $("tl-body").innerHTML = rows.slice(0, 3000).map((r) => `<tr class="click" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span></td><td>${esc(r.source)}</td><td>${esc(r.subject || "")}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
 }
 $("tl-search").addEventListener("input", renderTimeline);
+$("tl-kind").addEventListener("change", renderTimeline);
 
 // Gaps come sorted by kind: a heading where the kind changes.
 const GAP_KINDS = { "missing": "Missing", "damaged": "Damaged or unreadable", "cut": "Cut off", "period": "Period not covered", "not-decoded": "Not decoded", "not-read": "Not read", "time": "Time", "collector": "Collector", "contradiction": "Contradiction in this report", "other": "Other" };

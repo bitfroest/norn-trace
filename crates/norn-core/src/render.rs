@@ -1,6 +1,7 @@
 //! Markdown and self-contained HTML output.
 
 use crate::assess::Standing;
+use crate::keyevents::{KeyEvent, Outcome};
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
 use crate::report::Report;
 use std::fmt::Write;
@@ -137,6 +138,7 @@ pub fn markdown(r: &Report) -> String {
         }
         let _ = writeln!(o);
     }
+    md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
@@ -599,6 +601,81 @@ fn html_pmpc(o: &mut String, r: &Report) {
             pmpc_others(p, &esc)
         );
     }
+}
+
+/// What the short timeline holds, above its table.
+const KEY_EVENTS: &str = "What happened on the device, oldest first: restarts, app attempts, remediation runs that changed something, MDM syncs, update installations, first and last hit of each finding. Repeats with the same result are one row.";
+
+/// "12× until 2026-12-20 10:00:00 UTC+01:00" of a row that stands for several.
+fn key_repeats(x: &KeyEvent) -> String {
+    match &x.last {
+        Some(last) => format!("{}× until {last}", x.count),
+        None => String::new(),
+    }
+}
+
+fn md_key_events(o: &mut String, r: &Report) {
+    if r.key_events.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## Key events\n\n{KEY_EVENTS}\n");
+    if r.key_events_left_out > 0 {
+        let _ = writeln!(o, "{} older rows not listed.\n", r.key_events_left_out);
+    }
+    let _ = writeln!(
+        o,
+        "| Time | Kind | What | Subject | Repeats | Pair |\n|---|---|---|---|---|---|"
+    );
+    for x in &r.key_events {
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} | {} | {} |",
+            x.time.as_deref().unwrap_or(""),
+            x.kind.label(),
+            md_text(&x.text),
+            md_text(x.subject.as_deref().unwrap_or("")),
+            key_repeats(x),
+            x.pair
+        );
+    }
+    let _ = writeln!(o);
+}
+
+fn html_key_events(o: &mut String, r: &Report) {
+    if r.key_events.is_empty() {
+        return;
+    }
+    let _ = write!(
+        o,
+        "<h2>Key events</h2><p class=\"muted\">{}</p>",
+        esc(KEY_EVENTS)
+    );
+    if r.key_events_left_out > 0 {
+        let _ = write!(
+            o,
+            "<p class=\"muted\">{} older rows not listed.</p>",
+            r.key_events_left_out
+        );
+    }
+    let _ = write!(o, "<table><tr><th>Time</th><th>Kind</th><th>What</th><th>Subject</th><th>Repeats</th><th>Pair</th></tr>");
+    for x in &r.key_events {
+        let class = match x.outcome {
+            Outcome::Succeeded => "good",
+            Outcome::Failed => "bad",
+            Outcome::Unrated => "",
+        };
+        let _ = write!(
+            o,
+            "<tr><td class=\"muted\">{}</td><td>{}</td><td class=\"{class}\">{}</td><td>{}</td><td class=\"muted\">{}</td><td class=\"muted\">{}</td></tr>",
+            esc(x.time.as_deref().unwrap_or("")),
+            x.kind.label(),
+            esc(&x.text),
+            esc(x.subject.as_deref().unwrap_or("")),
+            esc(&key_repeats(x)),
+            esc(&x.pair)
+        );
+    }
+    let _ = write!(o, "</table>");
 }
 
 /// Number of the failed flows, and how many of them are historical.
@@ -1435,6 +1512,8 @@ pub fn html(r: &Report) -> String {
         }
         let _ = write!(o, "</details>");
     }
+
+    html_key_events(&mut o, r);
 
     if !r.clusters.is_empty() {
         let _ = write!(o, "<h2>Repeated error lines</h2><table><tr><th>Count</th><th>Pattern</th><th>Source</th><th>Period</th><th>Code</th></tr>");

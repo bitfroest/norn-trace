@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **Key events** (#71): a short timeline of what happened on the device:
+  restarts, app attempts with their result, remediation runs that changed
+  something, MDM syncs, update installations, first and last hit of each finding.
+  Repeats with the same result are one row with a count, a failure and its later
+  success name each other. A section in the Markdown and HTML report, a filter of
+  the timeline in the window. JSON: `key_events`, `key_events_left_out`. Which
+  entries of the event logs count is in `data/key-events.yaml`.
 - **Failed flows say when they failed last** (#113) and carry the standing of
   the findings: active, recurring, historical or unknown. The time is the one of
   the last failed attempt; a later check that only finds the app still missing
@@ -21,6 +28,9 @@
 ### Fixed
 - A long line is no longer cut in the middle of a token of the masking
   (`<redacted:passw`); the token goes as a whole (#72).
+- Successful update installations of the System event log (event 19) are read. They
+  were left out as mere information, so a failed update stayed open although it
+  was installed later (#71).
 - The assessment of a finding names its times in the same time zone as the head
   of the finding; it used UTC next to local times (#113).
 

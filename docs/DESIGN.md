@@ -9,7 +9,8 @@ needs a reason in its pull request.
    ticket) is a test case, never the shape of the code. Knowledge about one
    failure (a provider, an event ID, a code, a known issue) lives in data:
    `rules/builtin.yaml`, `data/error-codes.yaml`, `data/areas.yaml` (sources
-   a package is expected to hold, areas that need them), the ETW schema and map
+   a package is expected to hold, areas that need them), `data/key-events.yaml`
+   (event-log entries of the short timeline), the ETW schema and map
    tables. Rust code only implements mechanisms that every rule can use.
 2. **Correlation is a rule field, not code.** The mechanisms are:
    - `subject`: a capture group that names the affected thing (process, app,
