@@ -364,6 +364,12 @@ pub fn extract_codes(msg: &str) -> Vec<u32> {
         }
     }
     for c in re_exit().captures_iter(msg) {
+        // the result of an MSI action: 3 is "failed", not "path not found"
+        if c.get(0)
+            .is_some_and(|m| crate::msi::is_action_result(msg, m.start()))
+        {
+            continue;
+        }
         if let Ok(v) = c[1].parse::<i64>() {
             if v != 0 && v >= i32::MIN as i64 && v <= u32::MAX as i64 {
                 let u = if v < 0 { v as i32 as u32 } else { v as u32 };
@@ -477,6 +483,29 @@ mod tests {
         assert!(extract_codes("lpExitCode 0").is_empty());
         let v = extract_codes("Installation completed with exit code [3010].");
         assert_eq!(v, vec![3010]);
+        // the result of an MSI action is no error code, at the start of a
+        // record or in a line of it
+        for n in 1..=3 {
+            let line = format!("Action ended 7:33:32: NewerVersionInstalled. Return value {n}.");
+            assert!(extract_codes(&line).is_empty(), "{line}");
+            assert_eq!(
+                extract_codes(&format!("exit code 5\n{line}\nexit code 3")),
+                [5, 3]
+            );
+        }
+        assert!(extract_codes("Return value 3.").is_empty());
+        assert_eq!(
+            extract_codes("Action ended 7:33:32: X. Return value 3. exit code 1603"),
+            [1603]
+        );
+        // these are
+        assert_eq!(extract_codes("Installer ended with exit code 3"), [3]);
+        assert_eq!(extract_codes("lpExitCode 3"), [3]);
+        assert_eq!(extract_codes("return value: 1603"), [1603]);
+        assert_eq!(
+            extract_codes("CustomAction X returned actual error code 1603 (exit code 1603)"),
+            [1603]
+        );
     }
 
     #[test]

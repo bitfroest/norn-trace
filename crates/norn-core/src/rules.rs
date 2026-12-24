@@ -233,6 +233,7 @@ pub const DETECTORS: &[&str] = &[
     "remediation_failed_before",
     "script_stderr",
     "script_stderr_exit_0",
+    crate::msi::NEWER_VERSION,
 ];
 
 impl Rule {

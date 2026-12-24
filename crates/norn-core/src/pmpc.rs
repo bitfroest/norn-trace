@@ -758,7 +758,7 @@ pub fn build(events: &[Event], unclear_dates: &[String]) -> Pmpc {
             ins.status = c[1].parse().ok();
             ins.event = Some(e.idx);
             status_events.push((e.idx, e.file.clone()));
-        } else if m.contains("Return value 3") && ins.status.is_none() {
+        } else if crate::msi::is_failure(m) && ins.status.is_none() {
             ins.event = Some(e.idx);
         }
     }

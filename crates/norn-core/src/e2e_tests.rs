@@ -1189,6 +1189,45 @@ fn a_finding_shows_its_hits_per_day() {
     assert!(!crate::render::html(&r).contains("<svg class=\"days\""));
 }
 
+/// "Return value 3" is the result of an MSI action: the finding names the
+/// action, and nothing in the report explains the 3 as "path not found" (#115).
+#[test]
+fn a_failed_msi_action_is_no_error_code() {
+    let msi = |action: &str| {
+        format!("=== Verbose logging started: 12/16/2026  7:33:30  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nMSI (s) (A8:BC) [07:33:31:000]: Doing action: {action}\r\nAction ended 7:33:32: {action}. Return value 3.\r\nAction ended 7:33:32: INSTALL. Return value 3.\r\n")
+    };
+    let input = tmp("msi-action").join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/a.log", msi("NewerVersionInstalled").into_bytes()),
+            ("Logs/b.log", msi("CA_WriteLicense").into_bytes()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    for (id, action) in [
+        ("MSI-NEWER-VERSION", "NewerVersionInstalled"),
+        ("MSI-RETURN-VALUE-3", "CA_WriteLicense"),
+    ] {
+        let f = r.findings.iter().find(|f| f.rule_id == id).unwrap();
+        assert_eq!(f.count, 1, "{id}");
+        assert!(f.codes.is_empty(), "{id}: {:?}", f.codes);
+        assert!(f.assessment.contains(action), "{}", f.assessment);
+        assert_eq!(f.cause_label, "Likely cause");
+    }
+    let json = crate::report::to_json(&r);
+    let html = crate::render::html(&r);
+    for text in [&json, &html] {
+        assert!(!text.contains("ERROR_PATH_NOT_FOUND"));
+    }
+}
+
 /// The time note names every source an offset was taken from (#61).
 #[test]
 fn time_note_names_both_sources() {

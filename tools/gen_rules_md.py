@@ -56,7 +56,7 @@ out = ["# Rules", "",
        "  cause: \"...\"", "  fix: \"...\"", "  refs: [https://...]",
        "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }", "```", "",
        "Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, "
-       "`time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`.", "", "## Built-in rules", ""]
+       "`time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`, `msi_newer_version`.", "", "## Built-in rules", ""]
 for r in rules:
     out.append(f"### {r['id']} — {r['severity']}")
     out.append("")
