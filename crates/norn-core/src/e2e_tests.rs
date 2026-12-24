@@ -22,6 +22,90 @@ fn tmp(name: &str) -> PathBuf {
     p
 }
 
+/// The report as every test here wants it: without a contradiction (#126). Only
+/// a test that provokes one calls `report::build` itself.
+fn checked_report(a: &analyze::Analysis, masked: bool) -> crate::report::Report {
+    let r = crate::report::build(a, masked);
+    assert_eq!(crate::check::contradictions(&r), [], "masked: {masked}");
+    assert_eq!(unnamed_results(&r), Vec::<String>::new());
+    r
+}
+
+const REMEDIATION_FAILED: &str =
+    r"remediation script exit code is [1-9]|post detection script result for \S+ is False";
+
+/// How an entry names the result a rule calls confirmed. Written down apart from
+/// the pattern of the rule, which may ask for less.
+const RESULTS: &[(&str, &str)] = &[
+    ("WIN32-EXIT-1618", r"\b1618\b"),
+    ("WIN32-EXIT-1638", r"\b1638\b"),
+    ("WIN32-EXIT-3010", r"\b3010\b"),
+    ("WIN32-EXIT-1641", r"\b1641\b"),
+    (
+        "DISK-FULL",
+        r"(?i)0x80070070|-2147024784|DISK_FULL|(not enough|insufficient) (disk )?space",
+    ),
+    (
+        "DOWNLOAD-HASH-MISMATCH",
+        r"(?i)\bhash\b.*(fail|did not pass|mismatch|match)|failed to verify (the )?hash",
+    ),
+    ("ENROLL-DEVICE-NOT-SUPPORTED", r"(?i)80180014|-2145910764"),
+    (
+        "ENROLL-ALREADY-ENROLLED",
+        r"(?i)0x8018000A|-2145910774|0x8007064C|-2147023284",
+    ),
+    ("ESP-POLICY-PROVIDERS-TIMEOUT", r"TimedOut|Timed out"),
+    (
+        "WU-EVENT-INSTALL-FAILED",
+        r"\[EventID 20\] .*errorCode=0x[0-9a-fA-F]{8}\b",
+    ),
+    ("WU-EVENT-APP-IN-USE", r"(?i)errorCode=0x80073d02"),
+    (
+        "HOTPATCH-MSI-C0000099",
+        r"(?is)Hotpatching failed.*0xc0000099",
+    ),
+    (
+        "MSI-NEWER-VERSION",
+        r"(?i)newer version .*already installed",
+    ),
+    ("REMEDIATION-FAILED", REMEDIATION_FAILED),
+    (
+        "REMEDIATION-SCRIPT-ERROR",
+        r"ParserError|failed to get exitcode",
+    ),
+    ("REMEDIATION-FAILED-BEFORE", REMEDIATION_FAILED),
+    ("APP-REPEATED-INSTALL-FAILURE", r"lpExitCode 1603\b"),
+    (
+        "PMPC-INSTALL-FAILED",
+        r"(?i)exit(ing with)? code( is)?: [1-9]",
+    ),
+    (
+        "PMPC-INSTALL-FAILED-RESOLVED",
+        r"(?i)exit(ing with)? code( is)?: [1-9]",
+    ),
+];
+
+fn result_of(rule: &str) -> regex::Regex {
+    let (_, re) = (RESULTS.iter().find(|(id, _)| *id == rule))
+        .unwrap_or_else(|| panic!("{rule} is confirmed: which words name its result?"));
+    regex::Regex::new(re).unwrap()
+}
+
+/// Confirmed findings without a line of evidence that names the result.
+fn unnamed_results(r: &crate::report::Report) -> Vec<String> {
+    (r.findings.iter())
+        .filter(|f| f.confidence == crate::assess::Confidence::Confirmed)
+        .filter(|f| {
+            let result = result_of(&f.rule_id);
+            !f.evidence.iter().any(|e| result.is_match(&e.text))
+        })
+        .map(|f| {
+            let lines: Vec<&str> = f.evidence.iter().map(|e| e.text.as_str()).collect();
+            format!("{}: {lines:#?}", f.rule_id)
+        })
+        .collect()
+}
+
 fn synthetic_etl() -> Vec<u8> {
     let mut b = Builder::new(1);
     let wu = Guid::parse("00000000-1111-2222-3333-555555555555").unwrap();
@@ -390,7 +474,7 @@ fn sample_coordinates_and_masking() {
         ..Default::default()
     })
     .unwrap();
-    let plain = crate::report::build(&a, false);
+    let plain = checked_report(&a, false);
     let get = |r: &crate::report::Report, k: &str| {
         r.coords
             .iter()
@@ -414,7 +498,7 @@ fn sample_coordinates_and_masking() {
     assert!(get(&plain, "first").starts_with("2026-12-"));
     assert!(get(&plain, "last") >= get(&plain, "first"));
 
-    let masked = crate::report::build(&a, true);
+    let masked = checked_report(&a, true);
     for k in [
         "host",
         "fqdn",
@@ -522,7 +606,7 @@ fn findings_name_their_sources_masked_and_unmasked() {
     .unwrap();
 
     // unmasked: the real paths, grouped per file
-    let r = crate::report::build(&a, false);
+    let r = checked_report(&a, false);
     let f = r
         .findings
         .iter()
@@ -567,7 +651,7 @@ fn findings_name_their_sources_masked_and_unmasked() {
     assert!(json.contains("\"source\": {"));
 
     // masked: no host, user or tenant in any path or source field
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let json = crate::report::to_json(&r);
     for leak in [
         sample::SAMPLE_HOST,
@@ -633,7 +717,7 @@ fn origin_names_channel_and_provider() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let f = r
         .findings
         .iter()
@@ -740,7 +824,7 @@ fn review_leak_cases_never_reach_masked_output() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let mut outputs = vec![
         ("json", crate::report::to_json(&r)),
         ("html", crate::render::html(&r)),
@@ -860,7 +944,7 @@ fn llm_handoff_has_state_sections() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let out = crate::render::llm(&r);
     assert!(out.len() < 200 * 1024);
     for s in [
@@ -950,7 +1034,7 @@ fn notes_of_the_collector_become_gaps() {
         "{all}"
     );
     // the masked report masks the paths in these notes
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let masked = format!("{:?}", r.gaps);
     assert!(
         masked.contains("cut to the newest part") && !masked.contains("kkuser"),
@@ -1017,7 +1101,7 @@ fn offset_of_the_collector_sorts_text_logs() {
         "{:?}",
         a.gaps
     );
-    let note = crate::report::build(&a, true).summary.time_note;
+    let note = checked_report(&a, true).summary.time_note;
     assert!(
         note.contains("the log of the collector") && note.contains("UTC+01:00"),
         "{note}"
@@ -1025,7 +1109,7 @@ fn offset_of_the_collector_sorts_text_logs() {
     assert!(!note.contains("DST"), "{note}");
     // more than a day: a change of daylight saving time may lie in between
     let a = run("collector-offset-days", ime(10) + &ime(20), None);
-    let note = crate::report::build(&a, true).summary.time_note;
+    let note = checked_report(&a, true).summary.time_note;
     assert!(note.contains("before a DST change"), "{note}");
     // --tz wins
     let a = run("collector-offset-tz", ime(20), Some(0));
@@ -1091,8 +1175,8 @@ fn facts_of_the_collector_are_masked_everywhere() {
         "kkcorp.example",
     ];
 
-    let plain = crate::report::to_json(&crate::report::build(&a, false));
-    let masked = crate::report::build(&a, true);
+    let plain = crate::report::to_json(&checked_report(&a, false));
+    let masked = checked_report(&a, true);
     let mut views = vec![
         ("report", crate::report::to_json(&masked)),
         ("html", crate::render::html(&masked)),
@@ -1156,7 +1240,7 @@ fn a_finding_shows_its_hits_per_day() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, true)
+        checked_report(&a, true)
     };
     let rotated = "Logs/IME/AppWorkload-20261217-100000.log";
     let r = run(
@@ -1210,7 +1294,7 @@ fn a_failed_msi_action_is_no_error_code() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     for (id, action) in [
         ("MSI-NEWER-VERSION", "NewerVersionInstalled"),
         ("MSI-RETURN-VALUE-3", "CA_WriteLicense"),
@@ -1268,7 +1352,7 @@ fn findings_of_one_failed_installation_stand_together() {
     })
     .unwrap();
     for masked in [true, false] {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
         let list = json["findings"].as_array().unwrap();
         let at = |id: &str| {
@@ -1324,7 +1408,7 @@ fn a_confirmed_newer_version_shows_the_message() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let f = (r.findings.iter())
         .find(|f| f.rule_id == "MSI-NEWER-VERSION")
         .unwrap();
@@ -1363,7 +1447,7 @@ fn time_note_names_both_sources() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, false).summary.time_note
+        checked_report(&a, false).summary.time_note
     };
     let (logs, collector) = ("PSADT/ConfigMgr timestamps", "log of the collector");
     let both = note("note-both", true, &["10-20-2026", "12-19-2026"]);
@@ -1406,7 +1490,7 @@ fn zone_rule_of_the_collector() {
         let hours: Vec<String> = of
             .map(|e| e.utc.unwrap().format("%H:%M").to_string())
             .collect();
-        (hours, crate::report::build(&a, true).summary.time_note)
+        (hours, checked_report(&a, true).summary.time_note)
     };
     let north = crate::zone::tests::north();
     let (hours, note) = run("zone-rule", Some(north.clone()));
@@ -1483,7 +1567,7 @@ fn repeated_errors_mask_names_with_digits() {
     })
     .unwrap();
     let pattern = |masked: bool| {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         let c = r.clusters.iter().find(|c| c.count == 2).expect("cluster");
         c.pattern.clone()
     };
@@ -1716,7 +1800,7 @@ fn package_with_secrets(dir: &std::path::Path) -> PathBuf {
 
 /// Everything a masked analysis can show, by name.
 fn shown(a: &analyze::Analysis, masked: bool) -> Vec<(String, String)> {
-    let r = crate::report::build(a, masked);
+    let r = checked_report(a, masked);
     let mut out = vec![
         ("json".to_string(), crate::report::to_json(&r)),
         ("html".into(), crate::render::html(&r)),
@@ -1885,7 +1969,7 @@ fn secrets_are_counted_and_cannot_be_revealed() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let count = |k: &str| r.secrets.iter().find(|s| s.0 == k).map_or(0, |s| s.1);
     for kind in [
         "password",
@@ -1913,7 +1997,7 @@ fn secrets_are_counted_and_cannot_be_revealed() {
     }
 
     // Mask off: evidence, timeline and files as in the package
-    let off = crate::report::build(&a, false);
+    let off = checked_report(&a, false);
     assert!(off.secrets.is_empty());
     let open = shown(&a, false);
     let text = |name: &str| {
@@ -1946,7 +2030,7 @@ fn placeholders_in_a_package_stay() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     assert!(
         r.timeline.iter().any(|t| t.text == line),
         "{:?}",
@@ -1990,7 +2074,7 @@ fn values_of_a_diagnosis_stay_readable() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     for l in lines {
         assert!(r.timeline.iter().any(|t| t.text == l), "changed: {l}");
     }
@@ -2040,7 +2124,7 @@ fn event_log_errors_are_masked() {
     e.utc = a.events[0].utc;
     a.events.push(e);
     a.subject.push(None);
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let g = &r.unmatched_errors.groups[0];
     assert_eq!(g.source, "evtx:<host-1> application");
     assert!(g.example.contains("<redacted:password>"), "{}", g.example);
@@ -2053,7 +2137,7 @@ fn event_log_errors_are_masked() {
     assert!(llm.contains("[eventid 7]"));
     assert!(!llm.contains("kkhost") && !llm.contains(&v.to_lowercase()));
     assert!(!llm.contains("q8zr2l"));
-    let off = crate::report::build(&a, false);
+    let off = checked_report(&a, false);
     assert_eq!(off.unmatched_errors.groups[0].source, source);
     assert!(off.unmatched_errors.groups[0].example.contains(v));
 }
@@ -2109,7 +2193,7 @@ fn unmatched_errors_that_name_a_failed_app_come_first() {
         a.events.push(e);
         a.subject.push(None);
     }
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let groups = &r.unmatched_errors.groups;
     let order: Vec<&str> = groups.iter().map(|g| g.provider.as_str()).collect();
     assert_eq!(order, ["Setup", "Other", "Older"]);
@@ -2197,7 +2281,7 @@ fn registry_strings_written_as_bytes_lose_their_secrets() {
         }
     }
     assert!(leaks.is_empty(), "{}", leaks.join("\n"));
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     assert!(
         r.secrets.iter().map(|s| s.1).sum::<usize>() >= 5,
         "{:?}",
@@ -2260,7 +2344,7 @@ fn names_in_versions_ids_and_packages_are_masked() {
         ..Default::default()
     })
     .unwrap();
-    let open = format!("{:?}", crate::report::build(&a, false).installed);
+    let open = format!("{:?}", checked_report(&a, false).installed);
     assert!(open.contains("zzperson on ZZHOST-777"), "{open}");
     for (what, text) in shown(&a, true) {
         let low = text.to_lowercase();
@@ -2268,7 +2352,7 @@ fn names_in_versions_ids_and_packages_are_masked() {
             assert!(!low.contains(name), "{name} in {what}");
         }
     }
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let version = |n: &str| &r.installed.iter().find(|i| i.0 == n).unwrap().1;
     assert_eq!(version("Tool B"), "11.2.1002.0");
     assert_eq!(version("Tool A"), "1.2 built by <user-1> on <host-1>");
@@ -2423,7 +2507,7 @@ fn rotated_logs_and_facts_of_the_collector() {
     ] {
         assert_eq!(get(k), v, "{k}");
     }
-    let masked = format!("{:?}", crate::report::build(&a, true).coords);
+    let masked = format!("{:?}", checked_report(&a, true).coords);
     for v in ["4711", "kim@", "Contoso Test"] {
         assert!(!masked.contains(v), "{masked}");
     }
@@ -2472,7 +2556,7 @@ fn the_device_state_says_who_ran_dsregcmd() {
             ..Default::default()
         })
         .unwrap();
-        let r = crate::report::build(&a, true);
+        let r = checked_report(&a, true);
         let ran = r.device.iter().find(|(k, _)| k == "dsregcmd: ran as");
         assert_eq!(ran.map(|x| x.1.as_str()), want, "{n}");
         let md = crate::render::markdown(&r);
@@ -2531,7 +2615,7 @@ fn app_flows_name_the_account_of_the_last_attempt() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
     let flow = |n: u32| {
         json["flows"]
@@ -2727,7 +2811,7 @@ fn apps_and_scripts_without_a_name_have_a_hint() {
         .starts_with("Script 55555555 · Contoso_Fonts ("));
     assert_eq!(a.subject_label(&app(3)), app(3));
 
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let html = crate::render::html(&r);
     assert!(html.contains("Contoso_Reader_1.1_x64_EN_01 (from the package log)"));
     assert!(html.contains("Contoso_Fonts (from the transcript)"));
@@ -2885,7 +2969,7 @@ fn platform_scripts_name_their_account() {
     assert_eq!(steps(9), ["start", "exit", "result"]);
     assert_eq!(steps(10), ["start", "result"]);
     assert_eq!(steps(4), ["start", "result", "start", "result"]);
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let json = crate::report::to_json(&r);
     assert!(!json.contains(user) && !json.contains("kim.example"));
 }
@@ -2923,7 +3007,7 @@ fn the_user_of_a_remediation_is_masked_in_its_context() {
     })
     .unwrap();
     let json = |masked: bool| -> serde_json::Value {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         serde_json::from_str(&crate::report::to_json(&r)).unwrap()
     };
     for (masked, r) in [(false, json(false)), (true, json(true))] {
@@ -3074,7 +3158,7 @@ fn psadt_sessions_name_their_account() {
         }
     }
     // every view says it in the same words
-    let r = crate::report::build(&a, false);
+    let r = checked_report(&a, false);
     let (md, llm) = (crate::render::markdown(&r), crate::render::llm(&r));
     let html = crate::render::html(&r);
     for (n, want) in [
@@ -3174,7 +3258,7 @@ fn psadt_sessions_are_not_mixed() {
             assert_eq!(accounts.get(e.idx).map(|x| x.account), *want, "{m}");
         }
         for masked in [false, true] {
-            let r = crate::report::build(&a, masked);
+            let r = checked_report(&a, masked);
             for text in [
                 crate::report::to_json(&r),
                 crate::render::markdown(&r),
@@ -3529,7 +3613,7 @@ fn a_rule_can_ask_for_the_account() {
     let want = |l: &[u32]| l.iter().map(|n| (id(*n), 1)).collect::<Vec<_>>();
     assert_eq!(hits("ASK-USER"), want(&[2, 4, 5, 7]));
     // the table of the remediations says it like the flows do
-    let r = crate::report::build(&a, false);
+    let r = checked_report(&a, false);
     let html = crate::render::html(&r);
     for (n, account) in [(6, "system"), (7, "user")] {
         for text in [crate::render::markdown(&r), crate::render::llm(&r)] {
@@ -3651,7 +3735,7 @@ fn reports_tell_the_level_of_every_area() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
     let levels: Vec<String> = json["areas"]
         .as_array()
@@ -3712,7 +3796,7 @@ fn an_event_log_tells_the_period_the_agent_logs_miss() {
         .unwrap();
         let count = |k| a.gaps.iter().filter(|g| g.kind == k).count();
         let periods = count(crate::model::GapKind::Period);
-        let r = crate::report::build(&a, true);
+        let r = checked_report(&a, true);
         let apps = r.areas.iter().find(|x| x.id == "apps").unwrap().clone();
         let others = r.areas.iter().filter(|x| x.id != "apps");
         assert!(others.into_iter().all(|x| x.notes.is_empty()));
@@ -3804,7 +3888,7 @@ fn findings_name_the_gaps_that_concern_them() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, true)
+        checked_report(&a, true)
     };
     let none = run("finding-gaps-none", None);
     let damaged = run("finding-gaps-damaged", Some(evtx_with_a_corrupt_record()));
@@ -3959,7 +4043,7 @@ fn gaps_have_a_kind_and_sources_a_period() {
     })
     .unwrap();
     for masked in [false, true] {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
         let gaps = json["gaps"].as_array().unwrap();
         let gap = |what: &str| {
@@ -4057,7 +4141,7 @@ fn the_transcript_of_a_remediation_is_shown_and_masked() {
     })
     .unwrap();
     for masked in [false, true] {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         let hint = r.remediations[0].script_log.clone().expect("a hint");
         assert!(hint.starts_with("Contoso_Fonts_"), "{hint}");
         assert_eq!(hint.contains("kkmeier"), !masked, "{hint}");
@@ -4119,7 +4203,7 @@ fn times_of_the_report_name_their_zone() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, false)
+        checked_report(&a, false)
     };
     let collected = |r: &crate::report::Report| {
         r.coords
@@ -4203,7 +4287,7 @@ fn local_times_are_never_called_utc() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, false)
+        checked_report(&a, false)
     };
     let re = regex::Regex::new(r"2026-12-20 \d\d:\d\d:\d\d UTC").unwrap();
     for (tz, seen, kb, from) in [
@@ -4267,7 +4351,7 @@ fn notes_name_the_zone_of_their_entry() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, false)
+        checked_report(&a, false)
     };
     let re = regex::Regex::new(r"2026-12-20 10:\d\d:\d\d UTC").unwrap();
     for (name, utc_log, zone) in [("zone-local", false, "local"), ("zone-mixed", true, "?")] {
@@ -4338,7 +4422,7 @@ fn tokens_stay_visible_in_rendered_markdown() {
         ..Default::default()
     })
     .unwrap();
-    let mut r = crate::report::build(&a, true);
+    let mut r = checked_report(&a, true);
 
     // a token in every text that comes from the package
     r.summary.verdict = t();
@@ -4530,7 +4614,7 @@ fn equal_dsregcmd_outputs_are_listed_once() {
             ..Default::default()
         })
         .unwrap();
-        crate::report::build(&a, masked)
+        checked_report(&a, masked)
     };
     let pairs = |r: &crate::report::Report| -> Vec<String> {
         r.device.iter().map(|(k, v)| format!("{k}: {v}")).collect()
@@ -4646,7 +4730,7 @@ fn reports_show_every_attempt() {
     })
     .unwrap();
     for masked in [false, true] {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         let json = crate::report::to_json(&r);
         let html = crate::render::html(&r);
         let md = crate::render::markdown(&r);
@@ -4674,7 +4758,7 @@ fn reports_show_every_attempt() {
     }
     // a names file reaches the relations too
     a.apply_names(&[(NEEDED.to_string(), "Fabrikam Runtime".to_string())].into());
-    let md = crate::render::markdown(&crate::report::build(&a, true));
+    let md = crate::render::markdown(&checked_report(&a, true));
     assert!(md.contains("dependency: Fabrikam Runtime (installed first)"));
 }
 
@@ -4738,7 +4822,7 @@ fn key_events_tell_what_happened() {
     })
     .unwrap();
     for masked in [true, false] {
-        let r = crate::report::build(&a, masked);
+        let r = checked_report(&a, masked);
         let at = |t: &str| format!("2026-12-20 {t} local");
         let of = |kind: crate::keyevents::Kind| -> Vec<_> {
             (r.key_events.iter().filter(|x| x.kind == kind))
@@ -4871,7 +4955,7 @@ fn a_remediation_without_a_name_tells_how_to_find_it() {
     })
     .unwrap();
     a.apply_names(&[(id(3), "Contoso Clean Cache".to_string())].into());
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let of = |n: u32| r.remediations.iter().find(|x| x.id == id(n)).unwrap();
     let l = of(1).lookup.as_ref().unwrap();
     assert_eq!(
@@ -4990,8 +5074,7 @@ fn failed_flows_have_a_time_and_a_standing() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
-    assert_eq!(crate::check::contradictions(&r), []);
+    let r = checked_report(&a, true);
     let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
     let flows = json["flows"].as_array().unwrap();
     let mut wrong = Vec::new();
@@ -5093,7 +5176,7 @@ fn every_section_of_a_report_stands_once() {
         ..Default::default()
     })
     .unwrap();
-    let r = crate::report::build(&a, true);
+    let r = checked_report(&a, true);
     let h2 = regex::Regex::new(r"(?m)^## (.+)$|<h2>(.*?)</h2>").unwrap();
     for (name, text) in [
         ("markdown", crate::render::markdown(&r)),
@@ -5150,5 +5233,129 @@ fn an_entry_after_the_collection_is_a_contradiction() {
     ] {
         assert!(text.contains("Contradiction in this report"), "{text}");
         assert!(text.contains(want), "{text}");
+    }
+}
+
+/// "Confirmed" says that the entries name the result. The report cannot tell
+/// whether they do, so each such rule shows it with its example (#126).
+#[test]
+fn confirmed_rules_have_an_example_with_the_result() {
+    let rules = crate::rules::load(None).unwrap();
+    let confirmed =
+        (rules.iter()).filter(|r| r.def.confidence == Some(crate::assess::Confidence::Confirmed));
+    let (by_text, by_code): (Vec<_>, Vec<_>) = confirmed.partition(|r| !r.is_detector());
+    assert!(!by_text.is_empty() && !by_code.is_empty());
+
+    for r in by_text {
+        let id = r.def.id.as_str();
+        let result = result_of(id);
+        assert!(!r.def.tests.should_match.is_empty(), "{id}");
+        for line in &r.def.tests.should_match {
+            assert!(result.is_match(line), "{id}: no result in {line}");
+            // and without it the rule says nothing
+            let source = r.def.tests.source.as_deref().unwrap_or("appworkload");
+            let entry = |text: String| {
+                let mut e = crate::model::Event::new(source, "x.log", 1, text);
+                e.level = crate::model::Level::Error;
+                e
+            };
+            assert!(r.matches(&entry(line.clone())), "{id}: {line}");
+            let without = result.replace_all(line, "").into_owned();
+            assert!(!r.matches(&entry(without.clone())), "{id}: {without}");
+        }
+    }
+
+    // rules in code have no example line: a package with a case of each
+    let id = |n: u8| format!("11111111-aaaa-4bbb-8ccc-00000000000{n}");
+    let line = |component: &str, day: u8, time: &str, m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"{time}.0000000\" date=\"12-{day:02}-2026\" component=\"{component}\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+    };
+    let mut apps = String::new();
+    for day in 14..20 {
+        for (time, m) in [
+            ("08:00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(1))),
+            ("08:01:00", "[Win32App] lpExitCode 1603".into()),
+            ("08:01:10", "[Win32App] lpExitCode is defined as Failed".into()),
+            ("08:01:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: NotDetected.", id(1))),
+        ] {
+            apps += &line("AppWorkload", day, time, &m);
+        }
+    }
+    let run = |n: u8, day: u8, error: &str, good: bool| {
+        let means = if good { "True" } else { "False" };
+        let mut l = vec![
+            format!("[HS] Processing policy with id = {}", id(n)),
+            format!("[HS] err output = {error}"),
+            format!("[HS] exit code of the script is {}", u8::from(!good)),
+            format!(
+                "[HS] the pre-remdiation detection script compliance result for {} is {means}",
+                id(n)
+            ),
+        ];
+        if !good {
+            l.push("[HS] remediation script exit code is 0".into());
+            l.push(format!(
+                "[HS] the post detection script result for {} is False",
+                id(n)
+            ));
+        }
+        (l.iter().enumerate())
+            .map(|(s, m)| line("HealthScripts", day, &format!("09:0{n}:0{s}"), m))
+            .collect::<String>()
+    };
+    let syntax = &format!("At C:\\Windows\\IMECache\\HealthScripts\\{}_1\\detect.ps1:16 char:1\n+ }}\n+ ~\nUnexpected token '}}' in expression or statement.\n    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : UnexpectedToken", id(3));
+    let health = run(2, 18, "", false)
+        + &run(3, 18, syntax, false)
+        + &run(4, 18, "", false)
+        + &run(4, 19, "", true);
+    let pmpc = |day: u8, product: &str, exit: u8| {
+        [
+            "Starting ScriptRunner (V2.2.96.0) with 1 argument(s)".to_string(),
+            "Update installation mode requested.".into(),
+            "MainFile is: Setup.exe".into(),
+            format!("Vendor Name: Contoso Systems, Inc., Version: 26.1, Product Name: {product}"),
+            format!("Exiting With code: {exit}"),
+            format!("Installation finished. Exit code: {exit}"),
+            format!("End of installation. Exit code is: {exit}"),
+            format!("End of Script Runner. Exit code is: {exit}"),
+        ]
+        .iter()
+        .map(|m| line("ScriptRunner", day, "10:00:00", m))
+        .collect::<String>()
+    };
+    let runner = pmpc(17, "Contoso Reader", 1)
+        + &pmpc(17, "Fabrikam Graphics", 1)
+        + &pmpc(18, "Contoso Reader", 0);
+    let msi = "=== Verbose logging started: 12/16/2026  7:33:30  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nMSI (s) (A8:BC) [07:33:31:000]: Product: Contoso Tool -- A newer version of Contoso Tool is already installed.\r\nAction ended 7:33:32: NewerVersionInstalled. Return value 3.\r\nAction ended 7:33:32: INSTALL. Return value 3.\r\n";
+    let input = tmp("confirmed").join("d.zip");
+    let files = [
+        ("Logs/IME/AppWorkload.log", apps.into_bytes()),
+        ("Logs/IME/HealthScripts.log", health.into_bytes()),
+        (
+            "PatchMyPCIntuneLogs/PatchMyPC-ScriptRunner.log",
+            runner.into_bytes(),
+        ),
+        ("Logs/a.log", msi.as_bytes().to_vec()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [true, false] {
+        // checks that each confirmed finding shows its result
+        let r = checked_report(&a, masked);
+        let shown = |id: &str| {
+            (r.findings.iter())
+                .any(|f| f.rule_id == id && f.confidence == crate::assess::Confidence::Confirmed)
+        };
+        // the last one is confirmed by the message, not by its rule
+        let ids = by_code.iter().map(|r| r.def.id.as_str());
+        let missing: Vec<&str> = ids
+            .chain(["MSI-NEWER-VERSION"])
+            .filter(|id| !shown(id))
+            .collect();
+        assert!(missing.is_empty(), "no case of {missing:?} in the package");
     }
 }

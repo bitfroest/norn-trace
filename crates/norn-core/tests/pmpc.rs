@@ -115,6 +115,8 @@ fn analyze_with(files: &[(&str, Vec<u8>)], opts: analyze::Options, masked: bool)
     });
     std::fs::remove_dir_all(&dir).unwrap();
     let rep = report::build(&a.unwrap(), masked);
+    // no test here provokes one (#126)
+    assert_eq!(norn_core::check::contradictions(&rep), []);
     Out {
         json: serde_json::from_str(&report::to_json(&rep)).unwrap(),
         rep,
