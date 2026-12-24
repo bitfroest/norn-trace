@@ -18,5 +18,8 @@ norn-core = { path = "../norn-core" }
 clap = { version = "4.5", features = ["derive"] }
 serde_json = { workspace = true }
 
+[build-dependencies]
+static_vcruntime = "3"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

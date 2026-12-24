@@ -122,6 +122,8 @@ it on.
   to it "reveal" or "redact", without the eye and monkey icons (#76).
 
 ### Fixed
+- The Windows command line program starts on a Windows without the Visual C++
+  runtime; `vcruntime140.dll` was missing there (#112). The window always did.
 - The window shows the source of a finding in its head again, also while the
   finding is folded (#2). Since 0.7.0 it stood only inside. Files of one kind are
   one badge.
