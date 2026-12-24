@@ -14,6 +14,8 @@
 ### Fixed
 - The assessment of a finding names its times in the same time zone as the head
   of the finding; it used UTC next to local times (#113).
+- Masking keeps the name of a field that is glued to a password replaced before
+  (`"<redacted:password>status="5"`); it was taken for a part of it (#114).
 
 ## [0.8.0] - 2026-12-24
 

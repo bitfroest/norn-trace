@@ -745,8 +745,14 @@ fn before_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize>
     let p = pats();
     let from = near_end(v);
     let Some(field) = p.field_before.find(&v[from..]) else {
-        // glued to the value (`"x#y="5"`): no telling where the name begins
-        let glued = v.trim_end().ends_with(['=', ':']);
+        // glued to the value (`"x#y="5"`): no telling where the name begins,
+        // unless the password was replaced before: what is left is that name.
+        // Only behind a password: any other placeholder can be a part of one.
+        let glued = v.trim_end().strip_suffix(['=', ':']).is_some_and(|text| {
+            !text
+                .strip_prefix("<redacted:password>")
+                .is_some_and(|name| name.trim_end().chars().all(is_name_char))
+        });
         return (glued || p.quoted_field.is_match(after)).then_some(end);
     };
     let name = field

@@ -2631,6 +2631,34 @@ fn an_open_value_by_position_ends_before_a_field() {
     }
 }
 
+/// The name of a field glued to a password that is replaced already is no part
+/// of it: it stays (#114). Whatever else stands there still goes.
+#[test]
+fn the_name_of_a_field_glued_to_a_replaced_password_stays() {
+    let r = "<redacted:password>";
+    for command in ["net use z: \\\\host\\share ", "net user bob "] {
+        for field in [
+            "status=\"5\"",
+            "exit-code: \"-5\" and more",
+            "a.b_c = \"5\"",
+        ] {
+            same(&format!("{command}\"{r}{field}"));
+        }
+        same(&format!("{command}'{r}status='5' x"));
+        // no name, or behind a placeholder that is no password: what is glued
+        // to it can be the rest of one
+        for v in [
+            format!("{r}a#b="),
+            format!("{r}Zk7#vQ2pLm status#x="),
+            "<user-3>2026=".to_string(),
+            "<redacted:token>Zk7=".to_string(),
+        ] {
+            let glued = format!("{command}\"{v}\"5\" and more");
+            becomes(&glued, &format!("{command}\"{r}\"5\" and more"));
+        }
+    }
+}
+
 /// A quote that closes something is no beginning of a password: the text behind
 /// it stays, and the value of a name in it still goes.
 #[test]
@@ -2645,4 +2673,10 @@ fn a_closing_quote_behind_a_command_begins_no_value() {
 fn open_values_by_position_before_a_field_take_linear_time() {
     takes_linear_time("", "net user b \"a c=\"5\" ", "");
     takes_linear_time("net user b \"", "a c=", "\"5\"");
+    // without a field, with a real value, and behind a replaced one
+    takes_linear_time("", "net user b 'a ", "' x");
+    takes_linear_time("", "net user b \"a ", "");
+    takes_linear_time("", &format!("net user b \"{S} c=\"5\" "), "");
+    takes_linear_time("", "net user b \"<redacted:password>c=\"5\" ", "");
+    takes_linear_time("net user b \"<redacted:password>", "c", "=\"5\"");
 }
