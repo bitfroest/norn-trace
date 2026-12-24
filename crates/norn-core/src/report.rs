@@ -410,6 +410,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     };
     let db = codes::db();
     let mut findings = Vec::new();
+    let calendar = crate::days::Calendar::new(&a.events);
     for h in &a.hits {
         let r = a.rule(h);
         let mut ev_idx: Vec<usize> = h.events.clone();
@@ -470,6 +471,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         let (confidence, confidence_reason) =
             crate::assess::with_gaps(crate::assess::confidence(r, h), &gaps);
         let sources = origins(a, &lines, masked);
+        let hits: Vec<&Event> = h.events.iter().filter_map(|&i| a.events.get(i)).collect();
+        let (per_day, earlier_hits) = calendar.count(&hits, &read);
         findings.push(Finding {
             rule_id: r.def.id.clone(),
             severity,
@@ -488,6 +491,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .or(ev_idx.last())
                 .and_then(|i| fmt_time(a, *i)),
             last_success: h.last_success.and_then(|i| fmt_time(a, i)),
+            per_day,
+            earlier_hits,
             codes: code_info,
             source_groups: source_groups(&sources),
             source_line: String::new(),

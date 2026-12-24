@@ -237,6 +237,11 @@ pub struct Finding {
     pub last: Option<String>,
     /// Last success of the same thing in the package, if one is recorded.
     pub last_success: Option<String>,
+    /// Hits per day over the period of the package, at most its last 60 days;
+    /// empty if it covers one day only. Hits without a time are in none.
+    pub per_day: Vec<DayCount>,
+    /// Hits before the first of these days.
+    pub earlier_hits: usize,
     pub codes: Vec<CodeInfo>,
     /// Origins of all hits of this finding, grouped by file and
     /// channel/provider, most hits first.
@@ -259,6 +264,16 @@ pub struct Finding {
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,
+}
+
+/// Hits of a finding on one day (local date of the device).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DayCount {
+    pub date: String,
+    pub count: usize,
+    /// A log the finding was read from covers this day. If not, no hit says
+    /// nothing.
+    pub covered: bool,
 }
 
 /// Origins of one kind: "WindowsUpdate.*.etl · WUTraceLogging", 161 files.

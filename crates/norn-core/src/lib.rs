@@ -10,6 +10,7 @@ pub mod cabx;
 pub mod codes;
 pub mod collector;
 pub mod coords;
+pub mod days;
 pub mod etw;
 pub mod eventlog;
 pub mod explore;

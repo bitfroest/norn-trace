@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- **Hits per day** (#50): every finding shows a small bar over the period of the
+  package, at most its last 60 days. A day that none of its logs covers is
+  hatched: no hit there says nothing. JSON: `per_day` and `earlier_hits`.
 - Platform scripts show who ran them (system or user) and the result the agent
   reports ("policy result = ..."); without an exit code in the log they stayed
   "Started". A run that goes on in another thread than the one of its start gets
