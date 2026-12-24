@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 const YAML: &str = include_str!("../data/key-events.yaml");
 
-/// Rows of the timeline; the oldest beyond it are counted, not shown.
+/// Rows of the timeline; those beyond it are counted, not shown (see [`limit`]).
 pub const MAX_ROWS: usize = 300;
 
 /// Entries of one start of Windows are at most so far apart.
@@ -363,8 +363,26 @@ fn findings(a: &Analysis, out: &mut Vec<Happened>) {
     }
 }
 
-/// The rows of the short timeline, oldest first, and how many older ones are
-/// left out. `mask`: applied to every text of the package.
+/// At most `max` rows, and how many are left out: the oldest ones, first those of
+/// updates that were simply installed. A device can have hundreds of them, and
+/// what went wrong before would be gone.
+fn limit(rows: Vec<Row>, max: usize) -> (Vec<Row>, usize) {
+    let left_out = rows.len().saturating_sub(max);
+    let plain = |r: &Row| {
+        r.of.kind == Kind::Update && r.of.outcome == Outcome::Succeeded && r.before.is_none()
+    };
+    let updates = rows.iter().filter(|r| plain(r)).count().min(left_out);
+    let (mut updates, mut others) = (updates, left_out - updates);
+    let shown = rows.into_iter().filter(|r| {
+        let n = if plain(r) { &mut updates } else { &mut others };
+        let out = *n > 0;
+        *n -= usize::from(out);
+        !out
+    });
+    (shown.collect(), left_out)
+}
+
+/// The rows of the short timeline, oldest first, and how many are left out. `mask`: applied to every text of the package.
 pub fn build(a: &Analysis, mask: &dyn Fn(&str) -> String) -> (Vec<KeyEvent>, usize) {
     let mut list = Vec::new();
     restarts(&a.events, &mut list);
@@ -375,8 +393,8 @@ pub fn build(a: &Analysis, mask: &dyn Fn(&str) -> String) -> (Vec<KeyEvent>, usi
     list.retain(|h| a.events.get(h.event).is_some_and(|e| e.utc.is_some()));
     let rows = rows(list);
     let time = |i: usize| crate::report::fmt_time(a, i);
-    let left_out = rows.len().saturating_sub(MAX_ROWS);
-    let shown = rows.into_iter().skip(left_out).map(|r| KeyEvent {
+    let (rows, left_out) = limit(rows, MAX_ROWS);
+    let shown = rows.into_iter().map(|r| KeyEvent {
         kind: r.of.kind,
         outcome: r.of.outcome,
         event: r.of.event,
@@ -495,6 +513,32 @@ mod tests {
             .iter()
             .map(|(e, o)| happened(*e, "a", *o, &e.to_string()));
         assert_eq!(rows(list.collect())[0].later, Some(3));
+    }
+
+    /// Beyond the limit updates that were simply installed go first, then the oldest.
+    #[test]
+    fn installed_updates_do_not_push_out_what_went_wrong() {
+        let update = |event: usize, key: &str, outcome: Outcome| Happened {
+            kind: Kind::Update,
+            ..happened(event, key, outcome, "x")
+        };
+        let list = vec![
+            happened(0, "app", Failed, "1603"),
+            update(1, "a", Failed),
+            update(2, "b", Succeeded),
+            // the other half of a failure
+            update(3, "a", Succeeded),
+            update(4, "c", Succeeded),
+            happened(5, "", Unrated, "start"),
+        ];
+        let left = |max: usize| {
+            let (shown, out) = limit(rows(list.clone()), max);
+            (shown.iter().map(|r| r.of.event).collect::<Vec<_>>(), out)
+        };
+        assert_eq!(left(6), (vec![0, 1, 2, 3, 4, 5], 0));
+        assert_eq!(left(5), (vec![0, 1, 3, 4, 5], 1));
+        assert_eq!(left(4), (vec![0, 1, 3, 5], 2));
+        assert_eq!(left(2), (vec![3, 5], 4));
     }
 
     fn system(n: usize, provider: &str, id: &str, minute: i64, text: &str) -> Event {

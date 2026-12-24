@@ -642,6 +642,9 @@ fn html_pmpc(o: &mut String, r: &Report) {
 /// What the short timeline holds, above its table.
 const KEY_EVENTS: &str = "What happened on the device, oldest first: restarts, app attempts, remediation runs that changed something, MDM syncs, update installations, first and last hit of each finding. Repeats with the same result are one row.";
 
+/// Behind the number of rows beyond the limit.
+const LEFT_OUT: &str = "older rows not listed, successful update installations first.";
+
 /// "12× until 2026-12-20 10:00:00 UTC+01:00" of a row that stands for several.
 fn key_repeats(x: &KeyEvent) -> String {
     match &x.last {
@@ -656,7 +659,7 @@ fn md_key_events(o: &mut String, r: &Report) {
     }
     let _ = writeln!(o, "## Key events\n\n{KEY_EVENTS}\n");
     if r.key_events_left_out > 0 {
-        let _ = writeln!(o, "{} older rows not listed.\n", r.key_events_left_out);
+        let _ = writeln!(o, "{} {LEFT_OUT}\n", r.key_events_left_out);
     }
     let _ = writeln!(
         o,
@@ -689,7 +692,7 @@ fn html_key_events(o: &mut String, r: &Report) {
     if r.key_events_left_out > 0 {
         let _ = write!(
             o,
-            "<p class=\"muted\">{} older rows not listed.</p>",
+            "<p class=\"muted\">{} {LEFT_OUT}</p>",
             r.key_events_left_out
         );
     }

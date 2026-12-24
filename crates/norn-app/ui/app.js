@@ -747,7 +747,7 @@ function renderKeyEvents(q) {
   const note = (x) => [x.count > 1 && `${x.count}× until ${x.last}`, x.pair].filter(Boolean).join(" · ");
   const text = (x) => [KEY_KINDS[x.kind], x.subject, x.text, x.rule, note(x)].filter(Boolean).join(" ").toLowerCase();
   const rows = list.filter((x) => !q || text(x).includes(q));
-  $("tl-note").textContent = report.key_events_left_out ? `${report.key_events_left_out} older rows not listed.` : (list.length ? "" : "No key events with a time in this package.");
+  $("tl-note").textContent = report.key_events_left_out ? `${report.key_events_left_out} older rows not listed, successful update installations first.` : (list.length ? "" : "No key events with a time in this package.");
   $("tl-body").innerHTML = rows.map((x) => `<tr class="click" data-event="${x.event}"><td>${esc(x.time || "")}</td><td><span class="badge ${KEY_CLS[x.outcome] || ""}">${esc(KEY_KINDS[x.kind] || x.kind)}</span></td><td>${esc(x.rule || "")}</td><td>${esc(x.subject || "")}</td><td>${withCodes(x.text)}<div class="muted">${esc(note(x))}</div></td></tr>`).join("");
 }
 

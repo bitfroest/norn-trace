@@ -96,7 +96,7 @@ pub struct Report {
     pub timeline_truncated: bool,
     /// The short timeline: what happened on the device, oldest first.
     pub key_events: Vec<crate::keyevents::KeyEvent>,
-    /// Older rows of it that are not shown.
+    /// Rows of it that are not shown: installed updates first, then the oldest.
     pub key_events_left_out: usize,
     /// Event-log errors no rule covers (grouped, nearest to a blocker first).
     pub unmatched_errors: crate::handoff::Unmatched,

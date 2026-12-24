@@ -8,8 +8,10 @@
   something, MDM syncs, update installations, first and last hit of each finding.
   Repeats with the same result are one row with a count, a failure and its later
   success name each other. A section in the Markdown and HTML report, a filter of
-  the timeline in the window. JSON: `key_events`, `key_events_left_out`. Which
-  entries of the event logs count is in `data/key-events.yaml`.
+  the timeline in the window. At most 300 rows; beyond that successful
+  update installations go first, then the oldest. JSON: `key_events`,
+  `key_events_left_out`. Which entries of the event logs count is in
+  `data/key-events.yaml`.
 - **Failed flows say when they failed last** (#113) and carry the standing of
   the findings: active, recurring, historical or unknown. The time is the one of
   the last failed attempt; a later check that only finds the app still missing
