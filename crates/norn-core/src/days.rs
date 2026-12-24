@@ -1,7 +1,7 @@
 //! Hits of a finding per day, with the days no log covers.
 
 use crate::model::{DayCount, Event, TzBasis};
-use chrono::{Days, NaiveDate};
+use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use std::collections::HashMap;
 
 /// Days shown at most, up to the last one of the package.
@@ -12,14 +12,48 @@ pub struct Calendar<'a> {
     period: Option<(NaiveDate, NaiveDate)>,
     /// First and last day of every file, per source.
     logs: HashMap<&'a str, Vec<(NaiveDate, NaiveDate)>>,
+    clock: Clock,
 }
 
-fn day(e: &Event) -> Option<NaiveDate> {
-    Some(e.local?.date())
+/// The offsets of the device (minutes east of UTC) as its text logs tell them,
+/// in the order of time. Event logs and traces carry UTC only.
+struct Clock(Vec<(DateTime<Utc>, i32)>);
+
+impl Clock {
+    fn new(events: &[Event]) -> Self {
+        let tells = |e: &&Event| match e.tz {
+            TzBasis::Unknown => false,
+            // 0 can stand for a log in UTC; the toolkit writes the one of the device
+            TzBasis::Explicit => e.offset_min != Some(0) || e.source == "psadt",
+            _ => true,
+        };
+        let of = |e: &Event| Some((e.utc?, e.offset_min?));
+        let mut all: Vec<_> = events.iter().filter(tells).filter_map(of).collect();
+        all.sort();
+        Clock(all)
+    }
+
+    /// The date on the device.
+    fn day(&self, e: &Event) -> Option<NaiveDate> {
+        let local = e.local?;
+        let utc = e
+            .utc
+            .filter(|_| e.tz == TzBasis::Explicit && e.offset_min == Some(0));
+        let Some(utc) = utc else {
+            return Some(local.date());
+        };
+        // the nearest log line that states an offset
+        let i = self.0.partition_point(|s| s.0 < utc);
+        let near = [i.checked_sub(1), Some(i)];
+        let near = near.into_iter().flatten().filter_map(|i| self.0.get(i));
+        let offset = near.min_by_key(|s| (s.0 - utc).abs()).map_or(0, |s| s.1);
+        Some((local + Duration::minutes(offset.into())).date())
+    }
 }
 
 impl<'a> Calendar<'a> {
     pub fn new(events: &'a [Event]) -> Self {
+        let clock = Clock::new(events);
         let mut files: HashMap<(&str, &str), (NaiveDate, NaiveDate)> = HashMap::new();
         // as for the period of the report: a time without a zone only counts
         // when there is no other
@@ -28,7 +62,7 @@ impl<'a> Calendar<'a> {
             .any(|e| e.tz != TzBasis::Unknown && e.utc.is_some());
         let mut period: Option<(NaiveDate, NaiveDate)> = None;
         for e in events {
-            let Some(d) = day(e) else { continue };
+            let Some(d) = clock.day(e) else { continue };
             let f = files.entry((&e.source, &e.file)).or_insert((d, d));
             *f = (f.0.min(d), f.1.max(d));
             if !zone || e.tz != TzBasis::Unknown {
@@ -39,7 +73,11 @@ impl<'a> Calendar<'a> {
         for ((source, _), span) in files {
             logs.entry(source).or_default().push(span);
         }
-        Calendar { period, logs }
+        Calendar {
+            period,
+            logs,
+            clock,
+        }
     }
 
     /// The hits per day and how many lie before the first day shown. `hits`:
@@ -55,7 +93,7 @@ impl<'a> Calendar<'a> {
             return (Vec::new(), 0);
         }
         let mut per: HashMap<NaiveDate, usize> = HashMap::new();
-        for d in hits.iter().filter_map(|e| day(e)) {
+        for d in hits.iter().filter_map(|e| self.clock.day(e)) {
             *per.entry(d).or_default() += 1;
         }
         let spans: Vec<_> = sources
@@ -197,6 +235,48 @@ mod tests {
         let (days, _) = c.count(&[&ev[0]], &["system", "ime"]);
         assert_eq!(text(&days), "10000000");
         assert!(!legend(&days, 0).contains("hatched"));
+    }
+
+    /// An event log has UTC only: its entries belong to the day of the device, as
+    /// the text logs around it tell the offset, also after the clock was changed.
+    #[test]
+    fn entries_in_utc_belong_to_the_day_of_the_device() {
+        let text = |local: &str, offset: i32| {
+            let mut e = at("ime", "a", "2026-10-20");
+            e.local = chrono::NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S").ok();
+            e.offset_min = Some(offset);
+            e.utc = e
+                .local
+                .map(|t| t.and_utc() - Duration::minutes(offset.into()));
+            e
+        };
+        let system = |utc: &str| {
+            let mut e = text(utc, 0);
+            (e.source, e.file) = ("evtx:system".into(), "s".into());
+            e
+        };
+        let ev = [
+            text("2026-10-23 12:00:00", 120),
+            system("2026-10-23 22:30:00"),
+            text("2026-10-24 12:00:00", 120),
+            text("2026-10-26 12:00:00", 60),
+            system("2026-10-26 22:30:00"),
+            system("2026-10-26 23:30:00"),
+        ];
+        let c = Calendar::new(&ev);
+        let (days, _) = c.count(&[&ev[1], &ev[4], &ev[5]], &["evtx:system"]);
+        let hits = days.iter().filter(|d| d.count > 0);
+        assert_eq!(
+            hits.map(|d| d.date.as_str()).collect::<Vec<_>>(),
+            ["2026-10-24", "2026-10-26", "2026-10-27"]
+        );
+        // no log tells an offset: UTC
+        let c = Calendar::new(&ev[4..]);
+        let day = |e| c.clock.day(e).unwrap().to_string();
+        assert_eq!(
+            (day(&ev[4]), day(&ev[5])),
+            ("2026-10-26".into(), "2026-10-26".into())
+        );
     }
 
     #[test]
