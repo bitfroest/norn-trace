@@ -2388,13 +2388,16 @@ fn apps_and_scripts_without_a_name_have_a_hint() {
         session("Contoso_Writer_2.0_x64_EN_01", "setup", &app(2)),
     ]
     .concat();
+    // a later log of the first app, which names the folder of the second one
+    let mut later = session("Contoso_Reader_1.1_x64_EN_01", "install", &app(1));
+    let other = format!(
+        "[Installation] :: Found C:\\Windows\\IMECache\\{}_1",
+        app(2)
+    );
+    later.insert(5, other);
     let files = [
         ("Logs/A_PSAppDeployToolkit_Install.log", text(&two)),
-        // a later log of the first app
-        (
-            "Logs/B_PSAppDeployToolkit_Install.log",
-            text(&session("Contoso_Reader_1.1_x64_EN_01", "install", &app(1))),
-        ),
+        ("Logs/B_PSAppDeployToolkit_Install.log", text(&later)),
         // the toolkit without the data of an app
         (
             "Logs/C_PSAppDeployToolkit_Install.log",

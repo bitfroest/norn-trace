@@ -1013,8 +1013,9 @@ pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
         } else if r.psadt_exit.is_match(&e.message) {
             *s = Session::default();
         }
+        // the first folder is its own; a later one can be of another app
         if let Some(c) = r.imecache.captures(&e.message) {
-            s.app = Some(c[1].to_lowercase());
+            s.app.get_or_insert_with(|| c[1].to_lowercase());
         }
         if let (Some(n), Some(app)) = (&s.name, &s.app) {
             out.insert(app.clone(), n.clone());
