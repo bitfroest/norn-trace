@@ -1,6 +1,7 @@
 //! Time normalization (time zones), merging, de-duplication and time-jump detection.
 
 use crate::model::{Event, TzBasis};
+use crate::zone::{Offset, ZoneRule};
 use chrono::{DateTime, Datelike, Duration, NaiveDateTime, Timelike, Utc, Weekday};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -26,7 +27,9 @@ pub struct TzReport {
     pub from_logs: bool,
     /// An entry took the offset a collector of the package noted.
     pub from_collector: bool,
-    /// The entries with an inferred offset cover more than a day.
+    /// Entries whose offset follows the zone rule of the collector.
+    pub ruled_events: usize,
+    /// The other entries with an inferred offset cover more than a day.
     pub inferred_days: bool,
     /// No source of the package states a zone: every time is the local time
     /// of the device.
@@ -132,15 +135,20 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Sta
             e.utc = Some(to_utc(local, off));
             e.offset_min = Some(off);
             e.tz = TzBasis::User;
-        } else if let Some((_, off, collector)) = found {
+        } else if let Some(((_, off, collector), ruled)) = found {
             rep.from_collector |= collector;
             rep.from_logs |= !collector;
             e.utc = Some(to_utc(local, off));
             e.offset_min = Some(off);
             e.tz = TzBasis::Inferred;
             rep.inferred_events += 1;
-            let (from, to) = inferred.unwrap_or((local, local));
-            inferred = Some((from.min(local), to.max(local)));
+            if ruled {
+                rep.ruled_events += 1;
+                rep.offsets_seen.push(off);
+            } else {
+                let (from, to) = inferred.unwrap_or((local, local));
+                inferred = Some((from.min(local), to.max(local)));
+            }
         } else {
             e.utc = Some(to_utc(local, 0));
             e.tz = TzBasis::Unknown;
@@ -148,6 +156,8 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Sta
         }
         known |= e.tz != TzBasis::Unknown;
     }
+    rep.offsets_seen.sort();
+    rep.offsets_seen.dedup();
     rep.inferred_days = inferred.is_some_and(|(from, to)| to - from > Duration::days(1));
     rep.local_only = rep.unknown_events > 0 && !known;
     rep
@@ -164,6 +174,8 @@ pub struct Stated {
     pub root: String,
     pub local: NaiveDateTime,
     pub offset_min: i32,
+    /// The rule of the zone, if the collector noted one that fits the offset.
+    pub rule: Option<ZoneRule>,
 }
 
 /// A local time, its offset, and whether a collector noted it (else a log).
@@ -185,14 +197,64 @@ fn home<'a>(stated: &'a [Stated], file: &str) -> Option<&'a str> {
         .max_by_key(|r| r.len())
 }
 
-/// The reference point each event without a zone takes its offset from: the
-/// nearest one of its package, and at the end of daylight saving time the one
-/// before or behind the step of the clock in its file.
+/// The zone rule for the files of the package `own` (see `home`).
+fn rule_of<'a>(stated: &'a [Stated], own: Option<&str>) -> Option<&'a ZoneRule> {
+    let first = &stated.first()?.root;
+    let single = stated.iter().all(|s| s.root == *first);
+    // outside of several packages: nobody knows which one it belongs to
+    let root = own.or(single.then_some(first.as_str()))?;
+    stated.iter().find(|s| s.root == root)?.rule.as_ref()
+}
+
+/// The offset of `t` by the rule instead of the one of its reference point, and
+/// whether the rule decided. A log with an offset the zone does not have was
+/// written elsewhere (a device that travels): then the nearest one stands.
+fn by_rule(rule: Option<&ZoneRule>, s: Sample, t: NaiveDateTime) -> (Sample, bool) {
+    let Some(rule) = rule.filter(|r| r.offset(s.0).fits(s.1)) else {
+        return (s, false);
+    };
+    match rule.offset(t) {
+        Offset::One(off) if off != s.1 => ((s.0, off, true), true),
+        // in the repeated hour the nearest point is the best guess, if it is
+        // one of the two
+        Offset::Either(_, second) if !rule.offset(t).fits(s.1) => ((s.0, second, true), true),
+        _ => (s, true),
+    }
+}
+
+/// Where the rule sets the clock back in the years of `file`: the last second
+/// before and the first one behind.
+fn set_back_by_rule(rule: &ZoneRule, file: &[Event]) -> Vec<SetBack> {
+    let mut years: Vec<i32> = file
+        .iter()
+        .filter_map(|e| Some(e.local?.date().year()))
+        .collect();
+    years.sort();
+    years.dedup();
+    let local = |c: DateTime<Utc>, off: i32| (c + Duration::minutes(off.into())).naive_utc();
+    years
+        .into_iter()
+        .flat_map(|y| rule.changes(y))
+        .filter(|c| c.behind < c.before)
+        .map(|c| {
+            let last = c.at - Duration::seconds(1);
+            (
+                (local(last, c.before), c.before, true),
+                (local(c.at, c.behind), c.behind, true),
+            )
+        })
+        .collect()
+}
+
+/// The reference point each event without a zone takes its offset from, and
+/// whether the zone rule decided: the nearest one of its package, and at the end
+/// of daylight saving time the one before or behind the step of the clock in its
+/// file.
 fn infer(
     events: &[Event],
     samples: &[(Option<&str>, Sample)],
     stated: &[Stated],
-) -> Vec<Option<Sample>> {
+) -> Vec<Option<(Sample, bool)>> {
     let mut sets: HashMap<Option<&str>, (Vec<Sample>, Vec<SetBack>)> = HashMap::new();
     let mut out = Vec::with_capacity(events.len());
     // the events of one file stand together, in the order of the file
@@ -210,8 +272,13 @@ fn infer(
             e.local
                 .filter(|_| e.utc.is_none() && e.offset_min.is_none())
         };
-        out.extend(file.iter().map(|e| nearest(points, open(e)?)));
-        for (before, behind) in ends.iter() {
+        let rule = rule_of(stated, own);
+        out.extend(file.iter().map(|e| {
+            let t = open(e)?;
+            Some(by_rule(rule, nearest(points, t)?, t))
+        }));
+        let ruled = rule.map(|r| set_back_by_rule(r, file));
+        for (before, behind) in ruled.as_ref().unwrap_or(ends) {
             let Some(step) = step_back(file, before, behind) else {
                 continue;
             };
@@ -220,9 +287,9 @@ fn infer(
             for (i, e) in file.iter().enumerate() {
                 let Some(t) = open(e) else { continue };
                 if i < step && to_utc(t, before.1) > utc_of(before) - near {
-                    out[from + i] = Some(*before);
+                    out[from + i] = Some((*before, rule.is_some()));
                 } else if i >= step && to_utc(t, behind.1) < utc_of(behind) + near {
-                    out[from + i] = Some(*behind);
+                    out[from + i] = Some((*behind, rule.is_some()));
                 }
             }
         }
@@ -377,6 +444,7 @@ mod tests {
             root: root.into(),
             local,
             offset_min,
+            rule: None,
         }
     }
 
@@ -563,6 +631,59 @@ mod tests {
         ];
         resolve_utc(&mut v, None, &both[..1]);
         assert_eq!(times(&v), ["10:30"]);
+    }
+
+    /// With the rule of the zone every entry has the offset of its own day, also
+    /// when only the collector's offset is known (#61).
+    #[test]
+    fn the_zone_rule_gives_each_entry_the_offset_of_its_day() {
+        let rule = ZoneRule::read(&crate::zone::tests::north().to_string());
+        assert!(rule.is_some());
+        let with = |root: &str, local: &str, off: i32| Stated {
+            rule: rule.clone(),
+            ..stated(root, local, off)
+        };
+        let run = |points: Vec<Event>, lines: &[&str], stated: &[Stated]| {
+            let mut v = points;
+            v.extend(
+                lines
+                    .iter()
+                    .map(|t| ev("ime.log", &format!("2026-{t}:00"), None)),
+            );
+            let rep = resolve_utc(&mut v, None, stated);
+            (times(&v), rep)
+        };
+        let winter = [with("", "2026-12-20 11:00:00", 60)];
+        let lines = ["08-01 12:00", "10-24 12:00", "10-26 12:00", "12-19 12:00"];
+        let (got, rep) = run(vec![], &lines, &winter);
+        assert_eq!(got, ["10:00", "10:00", "11:00", "11:00"]);
+        assert_eq!((rep.inferred_events, rep.ruled_events), (4, 4));
+        assert_eq!(rep.offsets_seen, [60, 120]);
+        assert!(rep.from_collector && !rep.inferred_days);
+        // without the rule: the offset of the day of collection
+        let (got, rep) = run(vec![], &lines, &[stated("", "2026-12-20 11:00:00", 60)]);
+        assert_eq!(got, ["11:00", "11:00", "11:00", "11:00"]);
+        assert!(rep.ruled_events == 0 && rep.inferred_days);
+        // the repeated hour follows the order of the file
+        let night = ["10-25 01:58", "10-25 02:50", "10-25 02:05", "10-25 03:10"];
+        let (got, _) = run(vec![], &night, &winter);
+        assert_eq!(got, ["23:58", "00:50", "01:05", "02:10"]);
+        // a log written in another zone stands for its time
+        let away = vec![ev("psadt.log", "2026-08-01 12:00:00", Some(-300))];
+        let (got, rep) = run(away, &["08-01 12:30", "12-19 12:00"], &winter);
+        assert_eq!(got, ["17:30", "11:00"]);
+        assert_eq!((rep.inferred_events, rep.ruled_events), (2, 1));
+        // two packages: each file has the rule of its own, a file outside none
+        let both = [
+            with("A.zip/", "2026-12-20 11:00:00", 60),
+            stated("B.zip/", "2026-12-20 11:00:00", 60),
+        ];
+        let mut v: Vec<Event> = ["A.zip/ime.log", "B.zip/ime.log", "ime.log"]
+            .iter()
+            .map(|f| ev(f, "2026-08-01 12:00:00", None))
+            .collect();
+        resolve_utc(&mut v, None, &both);
+        assert_eq!(times(&v), ["10:00", "11:00", "11:00"]);
     }
 
     #[test]

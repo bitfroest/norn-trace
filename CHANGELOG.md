@@ -17,6 +17,10 @@
   export. Historical ones are muted and stand behind the current ones, and the
   number of failed flows says how many of them are historical. JSON: `standing`
   and `last_failed` per flow, `summary.flows_failed_historical`.
+- **Time zone rule of the collector** (#61): when `system.json` of norn-collect
+  has the section `timezone` (bitfroest/norn-collect#20), entries without a zone
+  get the offset of their own day instead of the one of the day of collection,
+  and the time note says so. Packages without it are read as before.
 
 - **The report checks itself** (#72): numbers in the head against the lists,
   entries later than the end of the package or its collection, times without a

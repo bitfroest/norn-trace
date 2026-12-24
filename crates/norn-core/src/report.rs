@@ -713,7 +713,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 _ => "the package's PSADT/ConfigMgr timestamps",
             },
             tz.offsets_seen.iter().map(|o| format!("UTC{:+03}:{:02}", o / 60, (o % 60).abs())).collect::<Vec<_>>().join(", "),
-            if tz.from_logs || !tz.from_collector {
+            if tz.ruled_events == tz.inferred_events {
+                "each entry has the offset of its own day, by the time zone rule the collector noted"
+            } else if tz.from_logs || !tz.from_collector {
                 "uncertain by ±1 h around DST changes"
             } else if tz.inferred_days {
                 "it is the one of the day of collection, entries from before a DST change are 1 h off"
