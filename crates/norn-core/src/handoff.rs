@@ -287,6 +287,7 @@ pub fn unmatched_errors(
             .then(b.count.cmp(&a.count))
             .then(a.provider.cmp(&b.provider))
             .then(a.event_id.cmp(&b.event_id))
+            .then(a.detail.cmp(&b.detail))
     });
     let mut u = Unmatched {
         total_errors: total,
@@ -537,5 +538,36 @@ mod tests {
         assert_eq!(u.groups.len(), MAX_GROUPS);
         assert_eq!(u.omitted_groups, 61 - MAX_GROUPS);
         assert_eq!(u.omitted_entries, 61 - MAX_GROUPS);
+    }
+
+    /// Groups that differ only in the code keep their places (#127): each call
+    /// has a map with an order of its own.
+    #[test]
+    fn the_same_errors_are_always_in_the_same_order() {
+        let msg = |code: &str| format!("[EventID 1] x, {code}");
+        let events = [
+            ev(
+                0,
+                "evtx:system",
+                "Disk",
+                Level::Error,
+                0,
+                &msg("0x80070020"),
+            ),
+            ev(
+                1,
+                "evtx:system",
+                "Disk",
+                Level::Error,
+                0,
+                &msg("0x80070005"),
+            ),
+        ];
+        for n in 0..50 {
+            let around = Around::default();
+            let u = unmatched_errors(&events, &HashSet::new(), &around, false, &|s| s.into());
+            let codes: Vec<&str> = u.groups.iter().map(|g| g.detail.as_str()).collect();
+            assert_eq!(codes, ["0x80070005", "0x80070020"], "call {n}");
+        }
     }
 }

@@ -65,6 +65,9 @@
   assessment names the action (#115).
 
 ### Fixed
+- "Unmatched errors" in the reports: groups that differ only in the error code
+  changed places from run to run. The code decides now, so two reports of one
+  package can be compared (#127).
 - The name of a field that sticks to a password replaced before
   (`"<redacted:password>status="5"`) stays readable (#114).
 - An installation that stands in the log of the agent and in the log of the
