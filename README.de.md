@@ -62,6 +62,11 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` und `provider` (nur
     evtx/ETL), `unit` (`line`, `record`, `event`), `lines`, `count`,
     `first`, `last`.
+  - Befunde einer fehlgeschlagenen Installation stehen zusammen: der genaueste
+    ist der Hauptbefund, die anderen stehen darunter. Das JSON behält alle;
+    `belongs_to` (`finding`: Position in der Liste, `rule_id`) nennt den
+    Hauptbefund, `parts` zählt dort die anderen auf. Die Zahlen in `summary`
+    zählen Hauptbefunde, `belonging` den Rest.
   - CLI: in der Konsolen-Zusammenfassung folgt jedem Blocker
     `source: IntuneManagementExtension.log:18, 152, 598 (3×); …`.
   - Die Maskierung greift auch für die Quellpfade: Ordner werden maskiert

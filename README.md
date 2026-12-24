@@ -62,6 +62,11 @@ Since 0.4.0 the window and the CLI are in English.
     `kind` (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` and
     `provider` (evtx/ETL only), `unit` (`line`, `record`, `event`),
     `lines`, `count`, `first`, `last`.
+  - Findings of one failed installation stand together: the most exact one is
+    the main finding, the others are under it. JSON keeps all of them;
+    `belongs_to` (`finding`: position in the list, `rule_id`) names the main
+    one, `parts` lists the others there. The numbers in `summary` count main
+    findings, `belonging` the rest.
   - CLI: each blocker in the console summary is followed by
     `source: IntuneManagementExtension.log:18, 152, 598 (3×); …`.
   - Masking covers the source paths: folders are masked (user profile incl.
