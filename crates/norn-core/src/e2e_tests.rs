@@ -1228,6 +1228,54 @@ fn time_note_names_both_sources() {
     assert!(!only.contains(logs) && only.contains(collector), "{only}");
 }
 
+/// The zone rule in the facts file of the collector gives entries from before a
+/// change of the clock their own offset; without it, or with one that does not
+/// fit the noted offset, all have the one of the day of collection (#61).
+#[test]
+fn zone_rule_of_the_collector() {
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let line = |day: &str| {
+        format!("<![LOG[entry]LOG]!><time=\"10:00:00.0000000\" date=\"{day}\" component=\"X\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+    };
+    let run = |name: &str, system: Option<serde_json::Value>| {
+        let mut files = vec![
+            ("collector-log.json", log.to_string().into_bytes()),
+            (
+                "Logs/IME/IntuneManagementExtension.log",
+                (line("8-20-2026") + &line("12-19-2026")).into_bytes(),
+            ),
+        ];
+        files.extend(system.map(|s| ("system.json", s.to_string().into_bytes())));
+        let input = tmp(name).join("T1.zip");
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        let of = a.events.iter().filter(|e| e.message == "entry");
+        let hours: Vec<String> = of
+            .map(|e| e.utc.unwrap().format("%H:%M").to_string())
+            .collect();
+        (hours, crate::report::build(&a, true).summary.time_note)
+    };
+    let north = crate::zone::tests::north();
+    let (hours, note) = run("zone-rule", Some(north.clone()));
+    assert_eq!(hours, ["08:00", "09:00"]);
+    assert!(note.contains("by the time zone rule"), "{note}");
+    assert!(note.contains("UTC+01:00, UTC+02:00"), "{note}");
+    assert!(!note.contains("1 h"), "{note}");
+    let mut other = north;
+    other["timezone"]["bias"] = serde_json::json!(300);
+    for (name, system) in [("zone-none", None), ("zone-other", Some(other))] {
+        let (hours, note) = run(name, system);
+        assert_eq!(hours, ["09:00", "09:00"], "{name}");
+        assert!(note.contains("before a DST change are 1 h off"), "{note}");
+    }
+}
+
 /// Two packages in one run, from devices in different zones (#61).
 #[test]
 fn packages_of_two_devices_keep_their_offsets() {

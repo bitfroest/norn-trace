@@ -33,6 +33,7 @@ pub mod state;
 pub mod text;
 pub mod timeline;
 pub mod update;
+pub mod zone;
 
 #[cfg(test)]
 mod e2e_tests;

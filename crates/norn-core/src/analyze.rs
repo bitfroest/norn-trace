@@ -488,6 +488,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 root: crate::collector::root(&f.path).to_string(),
                 local,
                 offset_min,
+                rule: None,
             }));
         }
     }
@@ -522,6 +523,13 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         {
             let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
             facts.extend(crate::coords::from_system(&text));
+            if let Some(rule) = crate::zone::ZoneRule::read(&text) {
+                let of = |s: &&mut timeline::Stated| crate::collector::is_system(&f.path, &s.root);
+                // a rule that contradicts the noted offset is not the one of the device
+                for s in stated.iter_mut().filter(of) {
+                    s.rule = (rule.offset(s.local).fits(s.offset_min)).then(|| rule.clone());
+                }
+            }
         }
     }
 
