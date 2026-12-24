@@ -2,6 +2,7 @@
 
 use crate::model::{Event, Level, TzBasis};
 use crate::secrets::{part_text, Part};
+use chrono::{DateTime, Utc};
 use evtx::EvtxParser;
 use serde_json::Value;
 
@@ -23,6 +24,8 @@ pub struct EvtxResult {
     pub events: Vec<Event>,
     pub total: usize,
     pub errors: usize,
+    /// Time of the oldest and the newest record, also of those not kept.
+    pub span: Option<(DateTime<Utc>, DateTime<Utc>)>,
     /// Most frequent `Computer` value of the records (host name).
     pub computer: Option<String>,
     /// Secrets replaced in the messages, per kind.
@@ -42,6 +45,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
     let mut events = Vec::new();
     let mut total = 0usize;
     let mut errors = 0usize;
+    let mut span: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
     let mut computers: Vec<(String, usize)> = Vec::new();
     let mut secrets = crate::secrets::Hits::new();
     for rec in parser.records_json_value() {
@@ -53,6 +57,8 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
             }
         };
         total += 1;
+        let t = rec.timestamp;
+        span = Some(span.map_or((t, t), |(a, b)| (a.min(t), b.max(t))));
         let sys = &rec.data["Event"]["System"];
         if let Some(c) = sys["Computer"].as_str() {
             if let Some(x) = computers.iter_mut().find(|(n, _)| n == c) {
@@ -131,6 +137,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         events,
         total,
         errors,
+        span,
         computer,
         secrets,
     })

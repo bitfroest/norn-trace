@@ -3047,6 +3047,56 @@ fn reports_tell_the_level_of_every_area() {
     assert!(html.contains(cells) && html.contains("Not covered completely: "));
 }
 
+/// The period of a sound event log counts, and that of a damaged one: an agent
+/// log that begins later is a note, one that ends earlier a gap (#44).
+#[test]
+fn an_event_log_tells_the_period_the_agent_logs_miss() {
+    // the agent logs are of this day
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    let noon = day.and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+    let at = |days: i64| Some(noon + days * 86_400);
+    let run = |name: &str, records: &[Option<i64>]| {
+        let input = tmp(name).join("d.zip");
+        let log = || cm_record("an entry", 0, 1).replace(".0000000", ".0000000+000");
+        let files = [
+            ("IntuneManagementExtension.log", log().into_bytes()),
+            ("AppWorkload.log", log().into_bytes()),
+            ("System.evtx", evtx_with(records)),
+        ];
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        let count = |k| a.gaps.iter().filter(|g| g.kind == k).count();
+        let periods = count(crate::model::GapKind::Period);
+        let r = crate::report::build(&a, true);
+        let apps = r.areas.iter().find(|x| x.id == "apps").unwrap().clone();
+        let others = r.areas.iter().filter(|x| x.id != "apps");
+        assert!(others.into_iter().all(|x| x.notes.is_empty()));
+        for text in [
+            crate::render::markdown(&r),
+            crate::render::llm(&r),
+            crate::render::html(&r),
+        ] {
+            assert_eq!(text.contains("no entries before"), !apps.notes.is_empty());
+            assert_eq!(text.contains("no entries after"), periods > 0);
+        }
+        (apps.level.as_str(), apps.notes, periods)
+    };
+    let (level, notes, gaps) = run("period-late", &[at(-49), at(-3), at(0)]);
+    assert_eq!((level, gaps), ("complete", 0));
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(": no entries before 2026-12-20 "));
+    let (level, notes, gaps) = run("period-early", &[at(0), at(2)]);
+    assert_eq!((level, notes.len(), gaps), ("partly", 0, 1));
+    let (level, notes, gaps) = run("period-damaged", &[at(-49), None, at(2)]);
+    assert_eq!((level, notes.len(), gaps), ("partly", 1, 1));
+    let (level, notes, gaps) = run("period-same", &[at(0)]);
+    assert_eq!((level, notes.len(), gaps), ("complete", 0, 0));
+}
+
 /// A file of the archive that cannot be unpacked is damage of its source: its
 /// area is not complete, and the source is not called absent (#44).
 #[test]
@@ -3182,10 +3232,17 @@ fn the_path_of_another_file_hides_no_missing_source() {
 /// event logs: a file header, and one chunk with a record of bytes that are no
 /// binary XML.
 fn evtx_with_a_corrupt_record() -> Vec<u8> {
+    evtx_with(&[None])
+}
+
+/// An event log with an empty event at each of these times (seconds since
+/// 1970); None is a record that cannot be read.
+fn evtx_with(records: &[Option<i64>]) -> Vec<u8> {
     let put = |b: &mut [u8], at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
     let mut f = vec![0u8; 4096];
     put(&mut f, 0, b"ElfFile\0");
-    put(&mut f, 24, &2u64.to_le_bytes());
+    let count = records.len() as u64;
+    put(&mut f, 24, &(count + 1).to_le_bytes());
     put(&mut f, 32, &128u32.to_le_bytes());
     put(&mut f, 36, &1u16.to_le_bytes());
     put(&mut f, 38, &3u16.to_le_bytes());
@@ -3193,18 +3250,42 @@ fn evtx_with_a_corrupt_record() -> Vec<u8> {
     put(&mut f, 42, &1u16.to_le_bytes());
     let mut c = vec![0u8; 65536];
     put(&mut c, 0, b"ElfChnk\0");
-    for at in [8, 16, 24, 32] {
-        put(&mut c, at, &1u64.to_le_bytes());
+    for (at, n) in [(8, 1), (16, count), (24, 1), (32, count)] {
+        put(&mut c, at, &n.to_le_bytes());
     }
-    let size = 24 + 16 + 4u32;
     put(&mut c, 40, &128u32.to_le_bytes());
-    put(&mut c, 44, &512u32.to_le_bytes());
-    put(&mut c, 48, &(512 + size).to_le_bytes());
-    put(&mut c, 512, &[0x2a, 0x2a, 0, 0]);
-    put(&mut c, 516, &size.to_le_bytes());
-    put(&mut c, 520, &1u64.to_le_bytes());
-    put(&mut c, 536, &[0xEE; 16]);
-    put(&mut c, 552, &size.to_le_bytes());
+    let mut at = 512;
+    for (i, time) in records.iter().enumerate() {
+        // an element with its name in place, `<Event><System/></Event>`
+        let open = |name: &str, at: usize| {
+            let mut b = vec![0x01, 0xFF, 0xFF, 0, 0, 0, 0];
+            b.extend((at as u32 + 11).to_le_bytes());
+            b.extend([0; 6]);
+            b.extend((name.len() as u16).to_le_bytes());
+            b.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+            b.extend([0, 0]);
+            b
+        };
+        let mut body = vec![0xEE; 16];
+        if time.is_some() {
+            body = vec![0x0F, 1, 1, 0];
+            body.extend(open("Event", at + 24 + body.len()));
+            body.push(0x02);
+            body.extend(open("System", at + 24 + body.len()));
+            body.extend([0x03, 0x04, 0x00]);
+        }
+        let size = (24 + body.len() + 4) as u32;
+        let filetime = time.map_or(0, |t| (t + 11_644_473_600) * 10_000_000);
+        put(&mut c, 44, &(at as u32).to_le_bytes());
+        put(&mut c, at, &[0x2a, 0x2a, 0, 0]);
+        put(&mut c, at + 4, &size.to_le_bytes());
+        put(&mut c, at + 8, &(i as u64 + 1).to_le_bytes());
+        put(&mut c, at + 16, &filetime.to_le_bytes());
+        put(&mut c, at + 24, &body);
+        at += size as usize;
+        put(&mut c, at - 4, &size.to_le_bytes());
+    }
+    put(&mut c, 48, &(at as u32).to_le_bytes());
     f.extend(c);
     f
 }

@@ -44,6 +44,10 @@
   is missing. The confidence is then one level lower, never below possible; what
   its own entries confirm stays confirmed. Rules say what they need with
   `needs_sources`. JSON: `gaps` per finding.
+- **Period of a log** (#44): the agent logs and the System event log are written
+  all the time. If one of them ends more than a day before the other, that is a
+  gap of the new kind `period` and makes its area `partly`. If it begins later,
+  the area says from when on there are entries. JSON: `notes` per area.
 - **Kind of a gap** (#44, first part): missing, damaged or unreadable, cut off,
   not decoded, not read, time, collector. The reports and the window list the
   gaps kind by kind, so damaged and cut-off files stand together. JSON: `kind`
