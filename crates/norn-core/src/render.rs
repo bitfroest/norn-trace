@@ -1,5 +1,6 @@
 //! Markdown and self-contained HTML output.
 
+use crate::assess::Standing;
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
 use crate::report::Report;
 use std::fmt::Write;
@@ -69,7 +70,7 @@ pub fn markdown(r: &Report) -> String {
         "- Active: {} blockers, {} warnings · All: {} blockers, {} warnings, {} context, {} noise",
         s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise
     );
-    let _ = writeln!(o, "- Flows: {} (failed: {})", s.flows, s.flows_failed);
+    let _ = writeln!(o, "- Flows: {} (failed: {})", s.flows, failed_count(s));
     let _ = writeln!(
         o,
         "- Period: {} to {}",
@@ -600,19 +601,28 @@ fn html_pmpc(o: &mut String, r: &Report) {
     }
 }
 
-/// The flows that failed, one row each, with the account they ran with.
+/// Number of the failed flows, and how many of them are historical.
+pub fn failed_count(s: &crate::report::Summary) -> String {
+    match s.flows_failed_historical {
+        0 => s.flows_failed.to_string(),
+        n => format!("{}, {n} of them historical", s.flows_failed),
+    }
+}
+
+/// The flows that failed, one row each, with the account they ran with and the
+/// time of the last failure.
 fn md_failed_flows(o: &mut String, r: &Report) {
     let failed: Vec<_> = r.flows.iter().filter(|f| flow_failed(&f.outcome)).collect();
     if !failed.is_empty() {
         let _ = writeln!(o, "## Failed flows\n");
         let _ = writeln!(
             o,
-            "| Kind | App/script | Context | Outcome | Last exit code | Last attempt |\n|---|---|---|---|---|---|"
+            "| Kind | App/script | Context | Outcome | Standing | Last failed | Last exit code | Last attempt |\n|---|---|---|---|---|---|---|---|"
         );
         for f in failed {
             let _ = writeln!(
                 o,
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 f.kind,
                 md_text(&match (&f.name, &f.hint) {
                     (Some(n), _) => n.clone(),
@@ -621,6 +631,8 @@ fn md_failed_flows(o: &mut String, r: &Report) {
                 }),
                 flow_context(f),
                 md_text(&f.outcome),
+                f.standing.map_or("", |x| x.as_str()),
+                f.last_failed.as_deref().unwrap_or("no time"),
                 f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
                 f.history
                     .iter()
@@ -1359,10 +1371,14 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</div>");
     }
     let _ = write!(o, "<div class=\"verdict {cls}\">{}</div>", esc(&s.verdict));
+    let failed_old = match s.flows_failed_historical {
+        0 => String::new(),
+        n => format!("<br>{n} of them historical"),
+    };
     let _ = write!(
         o,
-        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Active blockers<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Active warnings<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>",
-        s.active_blockers, s.blockers, s.active_warnings, s.warnings, s.context, s.noise, s.flows_failed, s.flows, r.gaps.len()
+        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Active blockers<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Active warnings<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total{}</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>",
+        s.active_blockers, s.blockers, s.active_warnings, s.warnings, s.context, s.noise, s.flows_failed, s.flows, failed_old, r.gaps.len()
     );
     let _ = write!(
         o,
@@ -1463,6 +1479,13 @@ pub fn html(r: &Report) -> String {
     let _ = write!(o, "<table><tr><th>Kind</th><th>App / script</th><th>Context</th><th>Outcome</th><th>Exit</th><th>Steps</th></tr>");
     for f in &r.flows {
         let bad = flow_failed(&f.outcome);
+        let standing = f.standing.map_or(String::new(), |x| {
+            format!(
+                "<div class=\"muted\">{} · last failed: {}</div>",
+                x.as_str(),
+                esc(f.last_failed.as_deref().unwrap_or("no time"))
+            )
+        });
         let mut steps = String::new();
         for st in &f.steps {
             let _ = write!(
@@ -1512,12 +1535,16 @@ pub fn html(r: &Report) -> String {
         }
         let _ = write!(
             o,
-            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td>{}</td><td class=\"{}\">{}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
+            "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td>{}</td><td><span class=\"{}\">{}</span>{standing}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
             esc(&f.kind),
             esc(&f.title()),
             esc(&f.id),
             flow_context(f),
-            if bad { "bad" } else { "" },
+            match f.standing {
+                Some(Standing::Historical) => "muted",
+                _ if bad => "bad",
+                _ => "",
+            },
             esc(&f.outcome),
             f.last_exit_code.map(|c| c.to_string()).unwrap_or_default(),
             f.steps.len(),

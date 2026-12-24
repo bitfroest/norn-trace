@@ -9,7 +9,7 @@
 use crate::analyze::Hit;
 use crate::codes;
 use crate::flows;
-use crate::model::{instant_text, Event, Flow, Severity};
+use crate::model::{instant_text, offset_text, Event, Flow, Severity, TzBasis};
 use crate::rules::Rule;
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -143,22 +143,32 @@ pub fn with_gaps(rated: (Confidence, String), gaps: &[String]) -> (Confidence, S
 /// Last seen longer than this before the end of the package: historical.
 pub const HISTORICAL_DAYS: i64 = 7;
 
-/// Active, recurring, historical or unknown, for hits not resolved.
+/// Whether something last seen at `last` is too old to be a problem of today.
+pub fn is_historical(last: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+    end - last > chrono::Duration::days(HISTORICAL_DAYS)
+}
+
+/// Active, recurring, historical or unknown, from the times something was seen
+/// without a later success and the end of the package.
+pub fn standing_of(times: &[DateTime<Utc>], end: Option<DateTime<Utc>>) -> Standing {
+    let (Some(last), Some(end)) = (times.iter().max(), end) else {
+        return Standing::Unknown;
+    };
+    let days: BTreeSet<_> = times.iter().map(|t| t.date_naive()).collect();
+    match () {
+        _ if is_historical(*last, end) => Standing::Historical,
+        _ if days.len() > 1 => Standing::Recurring,
+        _ => Standing::Active,
+    }
+}
+
+/// The standing of a hit that is not resolved.
 fn lifecycle(events: &[Event], end: Option<DateTime<Utc>>, h: &mut Hit) {
     if h.standing != Standing::Active || h.events.is_empty() {
         return;
     }
     let times: Vec<DateTime<Utc>> = h.events.iter().filter_map(|&i| events[i].utc).collect();
-    let (Some(last), Some(end)) = (times.iter().max(), end) else {
-        h.standing = Standing::Unknown;
-        return;
-    };
-    let days: BTreeSet<_> = times.iter().map(|t| t.date_naive()).collect();
-    if end - *last > chrono::Duration::days(HISTORICAL_DAYS) {
-        h.standing = Standing::Historical;
-    } else if days.len() > 1 {
-        h.standing = Standing::Recurring;
-    }
+    h.standing = standing_of(&times, end);
 }
 
 /// System starts and the part of the time the System event log covers.
@@ -203,9 +213,15 @@ impl Boots {
     }
 }
 
-/// For times of the System event log, which states UTC.
-fn at(t: DateTime<Utc>) -> String {
-    instant_text(t, "UTC")
+/// A time of the System event log, which states UTC, in the zone in which the
+/// report shows the time of `e`.
+fn at(t: DateTime<Utc>, e: &Event) -> String {
+    match e.offset_min {
+        Some(off) if e.tz != TzBasis::Unknown => {
+            instant_text(t + chrono::Duration::minutes(off.into()), &offset_text(off))
+        }
+        _ => instant_text(t, "UTC"),
+    }
 }
 
 fn s(n: usize) -> &'static str {
@@ -276,7 +292,7 @@ fn resolution(
                     format!(
                         "the app log shows \"{}\" at {}",
                         flows::step_text(st),
-                        events[st.event].utc_text(local_only).unwrap_or_default()
+                        events[st.event].time_text(local_only).unwrap_or_default()
                     ),
                 ));
             }
@@ -299,7 +315,7 @@ fn resolution(
             *x,
             format!(
                 "success for the same item at {}",
-                events[*x].utc_text(local_only).unwrap_or_default()
+                events[*x].time_text(local_only).unwrap_or_default()
             ),
         ));
     }
@@ -482,7 +498,7 @@ fn split_resolved(
     let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
     let seen = |v: &[usize]| {
         let e = v.iter().map(|&i| &events[i]).max_by_key(|e| e.utc)?;
-        e.utc_text(local_only)
+        e.time_text(local_only)
     };
     let Some((ev, words)) = proof else {
         if let Some(t) = seen(&h.events) {
@@ -549,12 +565,12 @@ fn restart_note(events: &[Event], boots: &Boots, local_only: bool, h: &mut Hit) 
     let text = match boots.next(t) {
         Some(b) => format!(
             "The restart took place: Windows started at {} ({} after the request).",
-            at(b),
+            at(b, e),
             span(b - t)
         ),
         None if boots.covers(t) => format!(
             "No restart after {} in the System event log: it is still pending.",
-            e.utc_text(local_only).unwrap_or_default()
+            e.time_text(local_only).unwrap_or_default()
         ),
         None => "Whether the restart took place cannot be told: the System event log of that time is not in the package.".into(),
     };
@@ -756,6 +772,16 @@ mod tests {
             Standing::Recurring
         );
         assert_eq!(standing(vec![fail(1), end(20)]), Standing::Historical);
+    }
+
+    /// The start of Windows stands in the zone of the entry that asked for it.
+    #[test]
+    fn a_start_of_windows_has_the_zone_of_the_request() {
+        let mut e = Event::new("appworkload", "x.log", 1, "x".into());
+        let t = DateTime::from_timestamp(1_766_000_000, 0).unwrap();
+        assert_eq!(super::at(t, &e), "2025-12-17 19:33:20 UTC");
+        (e.offset_min, e.tz) = (Some(60), TzBasis::Explicit);
+        assert_eq!(super::at(t, &e), "2025-12-17 20:33:20 UTC+01:00");
     }
 
     #[test]

@@ -770,6 +770,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
     crate::attempts::join_stored(&mut fr.flows, &mut apps);
+    flows::rate(&mut fr.flows, package_period(&events).1);
     crate::progress::report(&opts.progress, "done", 1, 1);
     let no_secrets = |t: &input::TreeEntry| match &t.content {
         input::Content::Mem(d) => clean.contains(&std::sync::Arc::as_ptr(d)),

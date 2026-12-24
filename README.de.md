@@ -219,6 +219,12 @@ auf Namen abgebildet werden. PSADT-Logs werden über den IMECache-Pfad ihrer App
 zugeordnet. «Context» nennt das Konto, mit dem der letzte Versuch lief (System
 oder Benutzer), soweit das Log es nennt.
 
+Ein fehlgeschlagener Ablauf nennt den Zeitpunkt des letzten Fehlers und ob er
+noch aktuell ist: `active`, `recurring` (an mehreren Tagen fehlgeschlagen, ohne
+Erfolg dazwischen), `historical` (mehr als 7 Tage vor dem Ende des Pakets) oder
+`unknown` (das Log nennt keine Zeit). Eine spätere Erkennung ohne Installation
+ändert daran nichts.
+
 ### Remediations
 
 Der Abschnitt «Remediations» listet jede Intune-Remediation (Proactive

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+- **Failed flows say when they failed last** (#113) and carry the standing of
+  the findings: active, recurring, historical or unknown. The time is the one of
+  the last failed attempt; a later check that only finds the app still missing
+  does not count. In the window (overview and flows), in all reports and the LLM
+  export. Historical ones are muted and stand behind the current ones, and the
+  number of failed flows says how many of them are historical. JSON: `standing`
+  and `last_failed` per flow, `summary.flows_failed_historical`.
+
+### Fixed
+- The assessment of a finding names its times in the same time zone as the head
+  of the finding; it used UTC next to local times (#113).
+
 ## [0.8.0] - 2026-12-24
 
 In short: every attempt of an app is listed for itself, the report says who ran

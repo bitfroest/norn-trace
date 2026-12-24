@@ -223,6 +223,11 @@ failed. The enforcement state of the registry is shown at the attempt it
 reports. Dependencies and supersedence come from the policies in the agent log;
 an app that waits for a dependency says for which one.
 
+A failed flow says when it failed last and whether that is a problem of today:
+`active`, `recurring` (failed on several days without a success in between),
+`historical` (more than 7 days before the end of the package) or `unknown` (the
+log gives no time). A later check without an installation does not change it.
+
 ### Remediations
 
 The "Remediations" section lists every Intune Remediation (proactive

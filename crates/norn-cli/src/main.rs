@@ -414,7 +414,7 @@ fn run_analyze(
         println!("{}", s.verdict);
         println!(
             "Active: {} blockers, {} warnings · all: {} blockers, {} warnings, {} context · noise {} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
-            s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, s.flows, s.flows_failed, rep.gaps.len(), s.events, s.files, s.duration_ms
+            s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, s.flows, norn_core::render::failed_count(s), rep.gaps.len(), s.events, s.files, s.duration_ms
         );
         for x in rep
             .remediations

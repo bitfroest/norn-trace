@@ -975,6 +975,8 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         hint: None,
         kind: kind.to_string(),
         outcome: String::new(),
+        standing: None,
+        last_failed: None,
         last_exit_code: None,
         execution: None,
         history: Vec::new(),
@@ -1297,37 +1299,51 @@ fn dedupe_steps(f: &mut Flow) {
 
 /// Outcome of the last attempt, as shown in the report.
 pub fn outcome(f: &Flow) -> String {
+    outcomes(f).pop().unwrap_or_default()
+}
+
+/// The outcome before the first step and after each one.
+fn outcomes(f: &Flow) -> Vec<String> {
+    let mut all = Vec::with_capacity(f.steps.len() + 1);
     match f.kind.as_str() {
         // steps in time order: the last result stands, an earlier run does not
         // override it
-        "remediation" => f
-            .steps
-            .iter()
-            .fold("Ran", |out, s| match (s.kind.as_str(), s.status.as_str()) {
-                ("pre-detect", "compliant") => "Compliant",
-                ("pre-detect", _) => "Not compliant",
-                ("post-detect", "compliant") => "Remediated",
-                ("post-detect", _) => "Not remediated",
-                ("remediate-exit", c) if c != "0" => "Not remediated",
-                _ => out,
-            })
-            .into(),
+        "remediation" => {
+            let mut out = "Ran";
+            all.push(out.into());
+            for s in &f.steps {
+                out = match (s.kind.as_str(), s.status.as_str()) {
+                    ("pre-detect", "compliant") => "Compliant",
+                    ("pre-detect", _) => "Not compliant",
+                    ("post-detect", "compliant") => "Remediated",
+                    ("post-detect", _) => "Not remediated",
+                    ("remediate-exit", c) if c != "0" => "Not remediated",
+                    _ => out,
+                };
+                all.push(out.into());
+            }
+        }
         // the exit code of a failure says more than the result the agent makes of
         // it; after exit code 0 the agent can still call the run failed
-        "script" => f
-            .steps
-            .iter()
-            .fold("Started".to_string(), |out, s| match s.kind.as_str() {
-                "start" => "Started".into(),
-                "exit" if s.status == "0" => "Success".into(),
-                "exit" => format!("Exit {}", s.status),
-                "result" if !out.starts_with("Exit ") => s.status.clone(),
-                _ => out,
-            }),
+        "script" => {
+            let mut out = "Started".to_string();
+            all.push(out.clone());
+            for s in &f.steps {
+                out = match s.kind.as_str() {
+                    "start" => "Started".into(),
+                    "exit" if s.status == "0" => "Success".into(),
+                    "exit" => format!("Exit {}", s.status),
+                    "result" if !out.starts_with("Exit ") => s.status.clone(),
+                    _ => out,
+                };
+                all.push(out.clone());
+            }
+        }
         _ => {
             let mut out = String::from("Checked only");
             let mut after_success = false;
             let mut uninstall = false;
+            all.push(out.clone());
             let done = |u: bool| if u { "Uninstalled" } else { "Installed" }.to_string();
             for s in &f.steps {
                 match s.kind.as_str() {
@@ -1400,10 +1416,80 @@ pub fn outcome(f: &Flow) -> String {
                     }
                     _ => {}
                 }
+                all.push(out.clone());
             }
-            out
         }
     }
+    all
+}
+
+/// Whether a step itself says that something failed.
+fn states_failure(s: &FlowStep) -> bool {
+    match s.kind.as_str() {
+        "exit" | "remediate-exit" => s.status != "0",
+        "post-detect" => s.status != "compliant",
+        "psadt-exit" => !exit_ok(&s.status),
+        "exit-mapping" => !matches!(s.status.as_str(), "Success" | "SoftReboot" | "HardReboot"),
+        "hash" => s.status != "ok",
+        "state" => s.status == "ErrorDownloadingContent",
+        "execute-result" | "result" => failed_outcome(&s.status),
+        _ => false,
+    }
+}
+
+/// The steps with which a failed flow failed since its last success. A step
+/// counts if it makes the outcome a failure or states one itself; a detection
+/// that only finds the app still missing is no new failure.
+pub fn failures(f: &Flow) -> Vec<&FlowStep> {
+    const GOOD: [&str; 6] = [
+        "Installed",
+        "Uninstalled",
+        "Detected",
+        "Remediated",
+        "Compliant",
+        "Success",
+    ];
+    let all = outcomes(f);
+    if !all.last().is_some_and(|o| failed_outcome(o)) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (s, o) in f.steps.iter().zip(all.windows(2)) {
+        let (before, after) = (o[0].as_str(), o[1].as_str());
+        // an exit code alone can still turn out "Not detected after install"
+        let succeeded = match GOOD.contains(&after) {
+            true => s.kind == "detection",
+            false => GOOD.contains(&before),
+        };
+        if failed_outcome(after) {
+            // straight from a success: the same attempt, judged again
+            if before != after || states_failure(s) {
+                out.push(s);
+            }
+        } else if succeeded {
+            out.clear();
+        }
+    }
+    out
+}
+
+/// Standing and time of the last failure of the failed flows, with the limit
+/// of the findings; the historical ones go behind the current ones. `end`: end
+/// of the package.
+pub fn rate(flows: &mut [Flow], end: Option<DateTime<Utc>>) {
+    for f in flows.iter_mut() {
+        let failed = failures(f);
+        let Some(last) = failed.last() else { continue };
+        let times: Vec<DateTime<Utc>> = match last.utc {
+            Some(_) => failed.iter().filter_map(|s| s.utc).collect(),
+            // when it failed last is not known, however old the others are
+            None => Vec::new(),
+        };
+        let time = last.time.clone();
+        f.standing = Some(crate::assess::standing_of(&times, end));
+        f.last_failed = time;
+    }
+    flows.sort_by_key(|f| (outcome_rank(&f.outcome), f.standing.map(|s| s.order())));
 }
 
 fn outcome_rank(o: &str) -> u8 {
@@ -1446,6 +1532,8 @@ mod tests {
             hint: None,
             kind: "win32".into(),
             outcome: String::new(),
+            standing: None,
+            last_failed: None,
             last_exit_code: None,
             execution: None,
             history: Vec::new(),

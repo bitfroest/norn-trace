@@ -4,7 +4,7 @@
 //! time to a blocker, component, frequency (docs/DESIGN.md).
 
 use crate::analyze::Analysis;
-use crate::assess::{Standing, HISTORICAL_DAYS};
+use crate::assess::{is_historical, Standing};
 use crate::model::{first_line, instant_text, Event, Level, Severity};
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -29,7 +29,7 @@ pub struct ErrGroup {
     pub last: String,
     /// Minutes to the nearest blocker evidence (None: no time or no blocker).
     pub minutes_to_blocker: Option<i64>,
-    /// Last seen more than [`HISTORICAL_DAYS`] before the end of the package.
+    /// Last seen more than [`crate::assess::HISTORICAL_DAYS`] before the end of the package.
     pub historical: bool,
     /// The app or update an entry names and that failed in this package.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -234,7 +234,7 @@ pub fn unmatched_errors(
             let near = times.iter().filter_map(|t| dist(Some(*t))).min();
             let named = idx.iter().find_map(|&i| Some((i, failed(i)?)));
             let historical = match (times.iter().max(), around.end) {
-                (Some(last), Some(end)) => end - *last > chrono::Duration::days(HISTORICAL_DAYS),
+                (Some(last), Some(end)) => is_historical(*last, end),
                 _ => false,
             };
             // example: the entry that names what failed, else the one closest to

@@ -3983,7 +3983,8 @@ fn times_of_the_report_name_their_zone() {
 }
 
 /// A package without any zone: the assessment, the KB list and the timelines
-/// around the blockers call its times local, too (#83). With `--tz` they are UTC.
+/// around the blockers call its times local, too (#83). With `--tz` the list and
+/// the timelines are UTC; the assessment has the zone of the finding (#113).
 #[test]
 fn local_times_are_never_called_utc() {
     const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -4011,7 +4012,12 @@ fn local_times_are_never_called_utc() {
     let re = regex::Regex::new(r"2026-12-20 \d\d:\d\d:\d\d UTC").unwrap();
     for (tz, seen, kb, from) in [
         (None, "10:01:00 local", "10:02:00 local", "09:46:00 local"),
-        (Some(60), "09:01:00 UTC", "09:02:00 UTC", "08:46:00 UTC"),
+        (
+            Some(60),
+            "10:01:00 UTC+01:00",
+            "09:02:00 UTC",
+            "08:46:00 UTC",
+        ),
     ] {
         let r = run(tz);
         assert_eq!(r.summary.local_time, tz.is_none());
@@ -4019,6 +4025,8 @@ fn local_times_are_never_called_utc() {
         let json = crate::report::to_json(&r);
         // assess.rs, state.rs, handoff.rs
         assert!(json.contains(&format!("last seen {}", day(seen))), "{json}");
+        let exit = r.findings.iter().find(|f| f.rule_id == "WIN32-EXIT-1603");
+        assert_eq!(exit.unwrap().last, Some(day(seen)));
         assert_eq!((&r.kbs[0].2, &r.kbs[0].3), (&day(kb), &day(kb)));
         assert_eq!(r.windows[0].from, day(from));
         if tz.is_none() {
@@ -4571,4 +4579,179 @@ fn a_remediation_without_a_name_tells_how_to_find_it() {
     }
     let json = crate::report::to_json(&r);
     assert!(json.contains("\"lookup\"") && json.contains("DeviceManagementScripts.Read.All"));
+}
+
+/// A failed flow says when it failed last and has the standing of the findings
+/// (#113). The time is the one of the last failed attempt: a later check that
+/// only finds the app still missing makes an old failure no current one.
+#[test]
+fn failed_flows_have_a_time_and_a_standing() {
+    let id = |n: u8| format!("11111111-aaaa-4bbb-8ccc-00000000000{n}");
+    let line = |component: &str, date: &str, time: &str, m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"{time}.0000000\" date=\"{date}\" component=\"{component}\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
+    };
+    let app = |date: &str, time: &str, m: &str| line("AppWorkload", date, time, m);
+    let check = |n: u8, date: &str, time: &str, state: &str| {
+        app(date, time, &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: {state}.", id(n)))
+    };
+    // hour of the day `n`: the apps do not mix
+    let attempt = |n: u8, date: &str, code: u32, state: &str| {
+        let means = if code == 0 { "Success" } else { "Failed" };
+        app(date, &format!("0{n}:00:00"), &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n)))
+            + &app(date, &format!("0{n}:01:00"), &format!("[Win32App] lpExitCode {code}"))
+            + &app(date, &format!("0{n}:01:10"), &format!("[Win32App] lpExitCode is defined as {means}"))
+            + &check(n, date, &format!("0{n}:01:20"), state)
+    };
+    let mut apps = String::new();
+    // 1: failed long ago
+    apps += &attempt(1, "11-10-2026", 1603, "NotDetected");
+    // 2: failed within the limit
+    apps += &attempt(2, "12-15-2026", 1603, "NotDetected");
+    // 3: failed, the entries have no time
+    apps += &attempt(3, "", 1603, "NotDetected");
+    // 4: failed long ago, installed later
+    apps += &attempt(4, "11-10-2026", 1603, "NotDetected");
+    apps += &attempt(4, "11-12-2026", 0, "Detected");
+    // 5: failed long ago, only checked since; the check is told in full, so
+    // that it is a step of its own
+    apps += &attempt(5, "11-10-2026", 0, "NotDetected");
+    apps += &app("12-19-2026", "05:00:00", &format!("[Win32App][ApplicabilityActionHandler] Applicability check for policy with id: {} resulted in action status: Success and applicability state: Applicable.", id(5)));
+    apps += &check(5, "12-19-2026", "05:00:10", "NotDetected");
+    // 6: failed on two days
+    apps += &attempt(6, "12-15-2026", 0, "NotDetected");
+    apps += &attempt(6, "12-18-2026", 0, "NotDetected");
+    // 7: failed again after a success
+    apps += &attempt(7, "12-15-2026", 1603, "NotDetected");
+    apps += &attempt(7, "12-16-2026", 0, "Detected");
+    apps += &attempt(7, "12-18-2026", 1603, "NotDetected");
+    // the end of the package
+    apps += &app("12-20-2026", "12:00:00", "[Win32App] idle");
+
+    // 8: a remediation that failed long ago
+    let hs = |time: &str, m: &str| line("HealthScripts", "11-10-2026", time, m);
+    let health = hs(
+        "08:00:00",
+        &format!("[HS] Processing policy with id = {}", id(8)),
+    ) + &hs("08:00:01", "[HS] exit code of the script is 1")
+        + &hs(
+            "08:00:02",
+            &format!(
+                "[HS] the pre-remdiation detection script compliance result for {} is False",
+                id(8)
+            ),
+        )
+        + &hs("08:00:05", "[HS] remediation script exit code is 0")
+        + &hs(
+            "08:00:07",
+            &format!(
+                "[HS] the post detection script result for {} is False",
+                id(8)
+            ),
+        );
+    // 9: a platform script that failed within the limit
+    let ps = |time: &str, m: &str| line("IntuneManagementExtension", "12-18-2026", time, m);
+    let agent = ps("09:00:00", &format!("[PowerShell] Processing policy with id = {} for user 00000000-0000-0000-0000-000000000000", id(9)))
+        + &ps("09:00:05", "Powershell execution is done, exitCode = 1");
+
+    let input = tmp("flow-standing").join("d.zip");
+    let files = [
+        ("Logs/IME/AppWorkload.log", apps.into_bytes()),
+        ("Logs/IME/HealthScripts.log", health.into_bytes()),
+        ("Logs/IME/IntuneManagementExtension.log", agent.into_bytes()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+    let flows = json["flows"].as_array().unwrap();
+    let mut wrong = Vec::new();
+    for (n, outcome, standing, last) in [
+        (
+            1,
+            "Failed (Failed)",
+            Some("historical"),
+            Some("2026-11-10 01:01:10 local"),
+        ),
+        (
+            2,
+            "Failed (Failed)",
+            Some("active"),
+            Some("2026-12-15 02:01:10 local"),
+        ),
+        (3, "Failed (Failed)", Some("unknown"), None),
+        (4, "Installed", None, None),
+        (
+            5,
+            "Not detected after install",
+            Some("historical"),
+            Some("2026-11-10 05:01:20 local"),
+        ),
+        (
+            6,
+            "Not detected after install",
+            Some("recurring"),
+            Some("2026-12-18 06:01:20 local"),
+        ),
+        (
+            7,
+            "Failed (Failed)",
+            Some("active"),
+            Some("2026-12-18 07:01:10 local"),
+        ),
+        (
+            8,
+            "Not remediated",
+            Some("historical"),
+            Some("2026-11-10 08:00:07 local"),
+        ),
+        (
+            9,
+            "Exit 1",
+            Some("active"),
+            Some("2026-12-18 09:00:05 local"),
+        ),
+    ] {
+        let f = flows.iter().find(|f| f["id"] == id(n)).expect("flow");
+        assert_eq!(f["outcome"], outcome, "{n}");
+        let found = (f["standing"].as_str(), f["last_failed"].as_str());
+        if found != (standing, last) {
+            wrong.push(format!("{n}: {found:?}, not {:?}", (standing, last)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // the check of 5 is a step of its own, later than its failure
+    let last = flows.iter().find(|f| f["id"] == id(5)).unwrap();
+    let last = last["steps"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["time"], "2026-12-19 05:00:10 local");
+
+    // the count stays what it was and says how many are old
+    assert_eq!(json["summary"]["flows_failed"], 8);
+    assert_eq!(json["summary"]["flows_failed_historical"], 3);
+    // old ones behind the current ones, everything else behind both
+    let rank = |f: &serde_json::Value| match f["standing"].as_str() {
+        Some("active" | "recurring") => 0,
+        Some("unknown") => 1,
+        Some(_) => 2,
+        None => 3,
+    };
+    assert!(flows.windows(2).all(|w| rank(&w[0]) <= rank(&w[1])));
+
+    for (view, text) in [
+        ("markdown", crate::render::markdown(&r)),
+        ("llm", crate::render::llm(&r)),
+    ] {
+        let table = text.split("## Failed flows").nth(1).expect(view);
+        let row = |n: u8| table.lines().find(|l| l.contains(&id(n))).expect(view);
+        assert!(row(1).contains("| historical | 2026-11-10 01:01:10 local |"));
+        assert!(row(3).contains("| unknown | no time |"), "{}", row(3));
+    }
+    let md = crate::render::markdown(&r);
+    assert!(md.contains("(failed: 8, 3 of them historical)"), "{md}");
+    let html = crate::render::html(&r);
+    assert!(html.contains("historical · last failed: 2026-11-10 01:01:10 local"));
+    assert!(html.contains("3 of them historical"));
 }

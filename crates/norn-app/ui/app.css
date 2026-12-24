@@ -220,6 +220,7 @@ details.sub > :not(summary) { margin-left: 14px; }
 .line[data-flow] { cursor: pointer; }
 .line[data-flow]:hover { background: var(--sel); }
 .line .outcome { color: var(--blocker); font-weight: 600; }
+.line.old, .line.old .outcome, .flow.old > summary, .flow.old > summary .outcome { color: var(--muted); }
 .flow > summary { align-items: baseline; }
 /* origin of a message: file in the package, event log channel, ETW provider */
 .srcs { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; margin-left: 4px; }

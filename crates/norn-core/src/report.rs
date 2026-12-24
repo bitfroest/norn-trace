@@ -1,6 +1,7 @@
 //! Report model (masked or not) built from an `Analysis`, plus JSON output.
 
 use crate::analyze::Analysis;
+use crate::assess::Standing;
 use crate::codes;
 use crate::model::{
     first_line, CodeInfo, Event, Evidence, ExecContext, Finding, Flow, Gap, Level, Severity,
@@ -27,6 +28,8 @@ pub struct Summary {
     pub noise: usize,
     pub flows: usize,
     pub flows_failed: usize,
+    /// Of these, the ones that failed last well before the end of the package.
+    pub flows_failed_historical: usize,
     pub events: usize,
     pub files: usize,
     pub first: Option<String>,
@@ -550,6 +553,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         .iter()
         .filter(|f| crate::render::flow_failed(&f.outcome))
         .count();
+    let failed_historical = flows
+        .iter()
+        .filter(|f| f.standing == Some(Standing::Historical))
+        .count();
 
     let clusters = a
         .clusters
@@ -751,6 +758,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .count(),
         flows: flows.len(),
         flows_failed: failed,
+        flows_failed_historical: failed_historical,
         events: a.events.len(),
         files: a.sources.len(),
         first: times.first().and_then(|i| fmt_time(a, *i)),

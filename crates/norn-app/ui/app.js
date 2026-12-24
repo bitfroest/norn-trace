@@ -386,13 +386,15 @@ function renderAll() {
   renderSources();
 }
 
+// how many of the failed flows are historical
+const oldFlows = (n) => n ? ` (${n} historical)` : "";
 function renderSummary() {
   const s = report.summary;
   const chip = (n, cls, label, view) => n ? `<span class="chip ${cls}"${view ? ` data-goto="${view}"` : ""}>${n} ${label}</span>` : "";
   $("summary").innerHTML = `<div class="verdict">${esc(s.verdict)}</div>
     <div class="chips">
       ${chip(s.active_blockers, "b", s.active_blockers === 1 ? "active error" : "active errors")}
-      ${chip(s.flows_failed, "b", "failed flows", "flows")}
+      ${chip(s.flows_failed, s.flows_failed > s.flows_failed_historical ? "b" : "", "failed flows" + oldFlows(s.flows_failed_historical), "flows")}
       ${chip(s.active_warnings, "w", s.active_warnings === 1 ? "active warning" : "active warnings")}
       ${chip(s.blockers + s.warnings - s.active_blockers - s.active_warnings, "", "older or undated")}
       ${chip(report.gaps.length, "w", report.gaps.length === 1 ? "gap" : "gaps", "sources")}
@@ -519,8 +521,8 @@ function renderFindings() {
   const errs = bySev("blocker");
   out.push(group(gErr, errs.length, errs.map(([f, i]) => findingCard(f, i)).join("")));
   const failed = report.flows.map((f, i) => [f, i]).filter(([f]) => failedOutcome(f.outcome));
-  out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish", open: true, badge: "b" }, failed.length,
-    failed.map(([f, i]) => `<div class="line" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> <span class="muted">${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
+  out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
+    failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   const warns = bySev("warning");
   out.push(group(gWarn, warns.length, warns.map(([f, i]) => findingCard(f, i)).join("")));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
@@ -573,6 +575,9 @@ function contextText(x) {
 }
 // a hint stands next to the id, never as the name
 const flowTitle = (f) => f.name || (f.hint ? `${f.hint.text} (from the ${f.hint.source}) · ${f.id}` : f.id);
+// standing and time of the last failure, as at the findings; nothing if it did not fail
+const flowStanding = (f) => f.standing ? `<span class="badge">${esc(f.standing)}</span> <span class="muted">last failed ${esc(f.last_failed || "(no time)")}</span>` : "";
+const flowOld = (f) => f.standing === "historical" ? " old" : "";
 // nothing if nothing ran
 const flowContext = (f) => f.execution ? ` · context ${esc(contextText(f.execution))}` : "";
 const stagesHtml = (list) => (list || []).length ? `<div class="stages">${list.map((s) => `<div class="line"><b>${esc(s.name)}</b> ${esc(s.state)} <span class="muted">${esc(s.time || "")}</span></div>`).join("")}</div>` : "";
@@ -594,11 +599,11 @@ function attemptsHtml(f, key) {
 }
 function flowHtml(f, i) {
   return fold("fl:" + f.id, false,
-    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(flowTitle(f))}</b><span class="muted">${esc(f.kind)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
+    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(flowTitle(f))}</b>${flowStanding(f)}<span class="muted">${esc(f.kind)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
     `<div class="steps">${attemptsHtml(f, "at:" + f.id)}<table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
       </tbody></table></div>`,
-    `flow ${failedOutcome(f.outcome) ? "failed" : ""}" data-flow-i="${i}`);
+    `flow ${failedOutcome(f.outcome) ? "failed" : ""}${flowOld(f)}" data-flow-i="${i}`);
 }
 function renderFlows() {
   const all = report.flows.map((f, i) => [f, i]);
@@ -606,7 +611,7 @@ function renderFlows() {
   const rest = all.filter(([f]) => !failedOutcome(f.outcome));
   const group = (key, title, badge, note, open, list) => list.length ? fold(key, open, `<span class="gt">${title}</span><span class="badge ${badge}">${list.length}</span><span class="muted">${note}</span>`, `<div class="grp-body">${list.map(([f, i]) => flowHtml(f, i)).join("")}</div>`, "grp") : "";
   $("flow-note").textContent = `${report.flows.length} flows (app installs, scripts, remediations)`;
-  $("flow-list").innerHTML = (group("grp:flows-failed", "Failed", "b", "did not finish successfully", true, failed) +
+  $("flow-list").innerHTML = (group("grp:flows-failed", "Failed", "b", "did not finish successfully" + oldFlows(report.summary.flows_failed_historical), true, failed) +
     group("grp:flows-other", "Succeeded / other", "", "installed, detected, running or unknown", false, rest)) || '<p class="muted">No flows detected.</p>';
 }
 // ---------- remediations (one row per policy GUID, failing first)

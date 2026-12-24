@@ -1,5 +1,6 @@
 //! Shared data model: normalized events, findings, flows, gaps.
 
+use crate::assess::Standing;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Serialize;
 
@@ -97,6 +98,11 @@ pub fn instant_text(t: DateTime<Utc>, zone: &str) -> String {
     format!("{} {zone}", t.format("%Y-%m-%d %H:%M:%S"))
 }
 
+/// "UTC+01:00" for an offset in minutes east of UTC.
+pub fn offset_text(off: i32) -> String {
+    format!("UTC{:+03}:{:02}", off / 60, (off % 60).abs())
+}
+
 impl Event {
     pub fn new(source: &str, file: &str, line: usize, message: String) -> Self {
         Event {
@@ -139,7 +145,7 @@ impl Event {
         let off = self.offset_min.unwrap_or(0);
         let tz = match self.tz {
             TzBasis::Unknown => self.zone(local_only).to_string(),
-            _ => format!("UTC{:+03}:{:02}", off / 60, (off % 60).abs()),
+            _ => offset_text(off),
         };
         Some(format!("{} {tz}", self.local?.format("%Y-%m-%d %H:%M:%S")))
     }
@@ -471,6 +477,13 @@ pub struct Flow {
     /// win32 | winget | remediation | script
     pub kind: String,
     pub outcome: String,
+    /// Active, recurring, historical or unknown; none unless the flow failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+    /// Time of the last failure of a failed flow: the step that ended the last
+    /// failed attempt, not a check after it. None if the logs give no time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failed: Option<String>,
     pub last_exit_code: Option<i64>,
     /// Who ran the last attempt; none if nothing ran.
     #[serde(skip_serializing_if = "Option::is_none")]
