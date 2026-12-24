@@ -753,7 +753,10 @@ function renderKeyEvents(q) {
 
 function renderTimeline() {
   const q = $("tl-search").value.toLowerCase();
-  if ($("tl-kind").value === "key") return renderKeyEvents(q);
+  const key = $("tl-kind").value === "key";
+  $("tl-col-2").textContent = key ? "Kind" : "Severity";
+  $("tl-col-3").textContent = key ? "Rule" : "Source";
+  if (key) return renderKeyEvents(q);
   const rows = report.timeline.filter((r) => !q || (r.text + " " + r.source + " " + (r.subject || "")).toLowerCase().includes(q));
   $("tl-note").textContent = report.timeline_truncated ? "Timeline shortened; complete in the Logs view." : "";
   $("tl-body").innerHTML = rows.slice(0, 3000).map((r) => `<tr class="click" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span></td><td>${esc(r.source)}</td><td>${esc(r.subject || "")}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
