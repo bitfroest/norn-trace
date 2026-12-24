@@ -1054,14 +1054,7 @@ fn md_finding(o: &mut String, f: &Finding) {
     if !f.evidence.is_empty() {
         let _ = writeln!(o, "\nEvidence:\n```");
         for e in &f.evidence {
-            let first: String = e
-                .text
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(300)
-                .collect();
+            let first = crate::model::cut(crate::model::first_line(&e.text), 300);
             let _ = writeln!(
                 o,
                 "{} [{}] {}",

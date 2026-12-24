@@ -7,6 +7,7 @@ pub mod areas;
 pub mod assess;
 pub mod attempts;
 pub mod cabx;
+pub mod check;
 pub mod codes;
 pub mod collector;
 pub mod coords;

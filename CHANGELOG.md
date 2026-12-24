@@ -11,7 +11,16 @@
   number of failed flows says how many of them are historical. JSON: `standing`
   and `last_failed` per flow, `summary.flows_failed_historical`.
 
+- **The report checks itself** (#72): numbers in the head against the lists,
+  entries later than the end of the package or its collection, times without a
+  zone, findings and flows listed twice, one entry that is resolved for one
+  finding and open for another, "confirmed" without evidence, and tokens of the
+  masking that were cut. What contradicts the rest is listed under "Gaps" as
+  "Contradiction in this report".
+
 ### Fixed
+- A long line is no longer cut in the middle of a token of the masking
+  (`<redacted:passw`); the token goes as a whole (#72).
 - The assessment of a finding names its times in the same time zone as the head
   of the finding; it used UTC next to local times (#113).
 

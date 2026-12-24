@@ -696,7 +696,7 @@ fn read_runner(m: &str, e: &Event, runs: &mut Vec<Run>) {
         run.end_event = e.idx;
     }
     if e.level == Level::Error && run.errors.len() < 5 {
-        run.errors.push(m.chars().take(300).collect());
+        run.errors.push(crate::model::cut(m, 300));
     }
 }
 

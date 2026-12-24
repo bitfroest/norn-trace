@@ -3934,6 +3934,7 @@ fn times_of_the_report_name_their_zone() {
     };
 
     let r = run("zones", "T1.zip", true);
+    assert_eq!(crate::check::contradictions(&r), []);
     let md = crate::render::markdown(&r);
     assert!(
         md.contains("(2026-12-20 10:06:20 UTC+01:00)"),
@@ -4666,6 +4667,7 @@ fn failed_flows_have_a_time_and_a_standing() {
     })
     .unwrap();
     let r = crate::report::build(&a, true);
+    assert_eq!(crate::check::contradictions(&r), []);
     let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
     let flows = json["flows"].as_array().unwrap();
     let mut wrong = Vec::new();
@@ -4754,4 +4756,75 @@ fn failed_flows_have_a_time_and_a_standing() {
     let html = crate::render::html(&r);
     assert!(html.contains("historical · last failed: 2026-11-10 01:01:10 local"));
     assert!(html.contains("3 of them historical"));
+}
+
+/// No section stands twice in a report (#72).
+#[test]
+fn every_section_of_a_report_stands_once() {
+    let dir = tmp("sections");
+    let p = dir.join("sample.zip");
+    crate::sample::generate(&p, 2).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let h2 = regex::Regex::new(r"(?m)^## (.+)$|<h2>(.*?)</h2>").unwrap();
+    for (name, text) in [
+        ("markdown", crate::render::markdown(&r)),
+        ("html", crate::render::html(&r)),
+        ("llm", crate::render::llm(&r)),
+    ] {
+        let mut seen = std::collections::HashSet::new();
+        for c in h2.captures_iter(&text) {
+            assert!(seen.insert(c[0].to_string()), "{name}: {} twice", &c[0]);
+        }
+        assert!(seen.len() > 2, "{name}: {seen:?}");
+    }
+    drop(a);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A log whose clock runs ahead of the collection is named with the gaps, in
+/// every report (#72).
+#[test]
+fn an_entry_after_the_collection_is_a_contradiction() {
+    let log = serde_json::json!({
+        "engine": "norn-collect", "generated": "2026-12-20 11:00:00 +01:00", "steps": [], "files": []
+    });
+    let run = |name: &str, time: &str| {
+        let input = tmp(name).join("T1.zip");
+        let ime = ime_at("10:00:00", "AppWorkload", "[Win32App] idle")
+            + &ime_at(time, "AppWorkload", "[Win32App] lpExitCode 1603");
+        let files = [
+            ("Logs/IME/AppWorkload.log", ime.into_bytes()),
+            ("collector-log.json", log.to_string().into_bytes()),
+        ];
+        std::fs::write(&input, zip_with(&files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![input],
+            ..Default::default()
+        })
+        .unwrap();
+        crate::report::build(&a, true)
+    };
+    let r = run("clock-right", "11:10:00");
+    assert_eq!(crate::check::contradictions(&r), []);
+
+    let r = run("clock-ahead", "14:00:00");
+    let want = "last entry 2026-12-20 14:00:00 UTC+01:00, but the package was collected at 2026-12-20 10:00:00 UTC";
+    let found: Vec<_> = (r.gaps.iter())
+        .filter(|g| g.kind == crate::model::GapKind::Contradiction)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].why, want);
+    for text in [
+        crate::render::markdown(&r),
+        crate::render::html(&r),
+        crate::render::llm(&r),
+    ] {
+        assert!(text.contains("Contradiction in this report"), "{text}");
+        assert!(text.contains(want), "{text}");
+    }
 }

@@ -1717,7 +1717,7 @@ pub fn masked_cluster_pattern(line: &str) -> String {
         )
         .unwrap()
     });
-    let p: String = line.chars().take(240).collect();
+    let p = crate::model::cut(line, 240);
     re.replace_all(&p, |c: &regex::Captures| {
         let m = &c[0];
         if m.starts_with('<') {
@@ -1745,7 +1745,7 @@ fn error_clusters(
         .iter()
         .filter(|e| e.level == Level::Error && !noise.contains(&e.idx))
     {
-        let mut p: String = e.first_line().chars().take(240).collect();
+        let mut p = crate::model::cut(e.first_line(), 240);
         for (re, rep) in norm_re() {
             p = re.replace_all(&p, *rep).into_owned();
         }

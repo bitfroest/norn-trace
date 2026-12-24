@@ -348,7 +348,7 @@ pub fn origin_text(s: &SourceRef) -> String {
 
 pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
     let e = &a.events[idx];
-    let text: String = e.text(masked).chars().take(1200).collect();
+    let text: String = crate::model::cut(e.text(masked), 1200);
     Evidence {
         event: idx,
         file: if masked {
@@ -634,10 +634,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .flatten()
                 .map(|id| m(&a.subject_label(&id)))
                 .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
-            text: m(&first_line(e.text(masked))
-                .chars()
-                .take(400)
-                .collect::<String>()),
+            text: m(&crate::model::cut(first_line(e.text(masked)), 400)),
             rule: s.as_ref().map(|(_, id)| id.clone()),
         });
     }
@@ -769,7 +766,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         duration_ms: a.duration_ms,
     };
 
-    Report {
+    let mut report = Report {
         tool: "norn-trace".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         generated_utc: chrono::Utc::now()
@@ -947,7 +944,13 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
             .collect(),
         windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),
+    };
+    let wrong = crate::check::gaps(&report);
+    if !wrong.is_empty() {
+        report.gaps.extend(wrong);
+        report.gaps.sort_by_key(|g| g.kind);
     }
+    report
 }
 
 pub fn to_json(r: &Report) -> String {

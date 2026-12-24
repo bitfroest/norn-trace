@@ -740,7 +740,7 @@ function renderTimeline() {
 $("tl-search").addEventListener("input", renderTimeline);
 
 // Gaps come sorted by kind: a heading where the kind changes.
-const GAP_KINDS = { "missing": "Missing", "damaged": "Damaged or unreadable", "cut": "Cut off", "period": "Period not covered", "not-decoded": "Not decoded", "not-read": "Not read", "time": "Time", "collector": "Collector", "other": "Other" };
+const GAP_KINDS = { "missing": "Missing", "damaged": "Damaged or unreadable", "cut": "Cut off", "period": "Period not covered", "not-decoded": "Not decoded", "not-read": "Not read", "time": "Time", "collector": "Collector", "contradiction": "Contradiction in this report", "other": "Other" };
 const gapHead = (g, before) => before && before.kind === g.kind ? "" : `<div class="muted">${esc(GAP_KINDS[g.kind] || g.kind || "")}</div>`;
 function renderSources() {
   $("gap-cnt").textContent = report.gaps.length;
