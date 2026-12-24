@@ -1312,6 +1312,30 @@ fn findings_of_one_failed_installation_stand_together() {
     }
 }
 
+/// A confirmed cause shows the line that confirms it, also with the sequences
+/// that fail behind the action (#115).
+#[test]
+fn a_confirmed_newer_version_shows_the_message() {
+    let log = "=== Verbose logging started: 12/16/2026  7:33:30  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nMSI (s) (A8:BC) [07:33:31:000]: Product: Contoso Tool -- A newer version of Contoso Tool is already installed.\r\nAction ended 7:33:32: NewerVersionInstalled. Return value 3.\r\nAction ended 7:33:32: ExecuteAction. Return value 3.\r\nAction ended 7:33:32: INSTALL. Return value 3.\r\n";
+    let input = tmp("msi-message").join("d.zip");
+    std::fs::write(&input, zip_with(&[("Logs/a.log", log.as_bytes().to_vec())])).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let r = crate::report::build(&a, true);
+    let f = (r.findings.iter())
+        .find(|f| f.rule_id == "MSI-NEWER-VERSION")
+        .unwrap();
+    assert_eq!(f.confidence, crate::assess::Confidence::Confirmed);
+    let json = crate::report::to_json(&r);
+    let part = json.split("\"MSI-NEWER-VERSION\"").nth(1).unwrap();
+    let evidence = part.split("\"evidence\"").nth(1).unwrap();
+    let evidence = evidence.split("\"standing\"").next().unwrap();
+    assert!(evidence.contains("is already installed"), "{evidence}");
+}
+
 /// The time note names every source an offset was taken from (#61).
 #[test]
 fn time_note_names_both_sources() {

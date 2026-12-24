@@ -28,11 +28,15 @@ const MAX_NAMES: usize = 5;
 struct Re {
     failed: Regex,
     ended: Regex,
+    any_end: Regex,
+    result: Regex,
     bare: Regex,
     started: Regex,
     newer_name: Regex,
     not_blocking: Regex,
     newer_text: Regex,
+    asks: Regex,
+    denies: Regex,
 }
 
 fn re() -> &'static Re {
@@ -43,16 +47,29 @@ fn re() -> &'static Re {
         Re {
             failed: r(r"(?:Return value|Rückgabewert) 3\b"),
             // the log is written in the language of the system
-            ended: r(r"(?:Action ended|Aktion beendet)[^:]{0,20}\d{1,2}:\d{2}:\d{2}: (.+?)\. (?:Return value|Rückgabewert) \d"),
+            ended: r(r"(?:Action ended|Aktion beendet)[^:]{0,20}\d{1,2}:\d{2}:\d{2}: (.+?)\. (?:Return value|Rückgabewert) 3\b"),
+            any_end: r(r"^(?:Action ended|Aktion beendet)\b"),
+            // one digit: a longer number behind it is a code
+            result: r(r"(?i)^return value \d\b"),
             // without its action, as MSI-RETURN-VALUE-3 reads it, too
             bare: r(r"(?i)^return value 3\b"),
             started: r(r"^(?:Action start|Aktion gestartet)[^:]{0,20}\d{1,2}:\d{2}:\d{2}: (.+?)\.?\s*$"),
-            newer_name: r(r"(?i)newer_?(?:version|product|found|installed)|(?:later|higher)_?version|downgrad"),
+            newer_name: r(r"(?i)newer_?(?:version|product|found|installed)|(?:later|higher)_?version|older_?over_?newer|downgrad"),
             not_blocking: r(r"(?i)^(?:remove|uninstall|backup)|allow_?downgrad"),
             newer_text: r(concat!(
-                r"(?i)(\b(?:no|not|whether|if|for|keine|ob)\s+(?:(?:an?|any|eine?)\s+)?)?",
-                r"\b(?:(?:newer|later|higher|more recent) version\b.{0,200}?\b(?:installed|present|exists|found)\b",
-                r"|(?:neuere|höhere|spätere|aktuellere) version\b.{0,200}?\b(?:installiert|vorhanden|gefunden)\b)"
+                r"(?i)\b(?:(?:newer|later|higher|more recent) version\b(.{0,200}?)\b(?:installed|present|exists|found)\b",
+                r"|(?:neuere|höhere|spätere|aktuellere) version\b(.{0,200}?)\b(?:installiert|vorhanden|gefunden)\b)"
+            )),
+            // a question, a search or a requirement, up to the words above
+            asks: r(concat!(
+                r"(?i)\b(?:no|not|for|or|keine|oder)\s+(?:(?:an?|any|eine?)\s+)?$",
+                r"|\b(?:whether|if|check(?:s|ing)?|search(?:es|ing)?|looks?|looking|requires?|needs?",
+                r"|ob|falls|wenn|prüf\w*|such\w*|erfordert|benötigt)\b"
+            )),
+            // between them: denied, demanded, still to come or another sentence
+            denies: r(concat!(
+                r"(?i)\b(?:not|no|be|must|should|needs?|required|if|successfully",
+                r"|nicht|kein\w*|muss|müssen|soll\w*|wird|kann|erfolgreich)\b|n't\b|[.!?;]\s"
             )),
         }
     })
@@ -71,7 +88,9 @@ pub fn is_action_result(text: &str, at: usize) -> bool {
     let word = text[at..]
         .get(.."return value".len())
         .is_some_and(|w| w.eq_ignore_ascii_case("return value"));
-    word && (text[line..at].contains("Action ended") || re().bare.is_match(&text[at..]))
+    let rest = &text[at..];
+    word && (text[line..at].contains("Action ended") && re().result.is_match(rest)
+        || re().bare.is_match(rest))
 }
 
 /// Name of the action a result line is about.
@@ -94,14 +113,24 @@ fn is_result(line: &str) -> bool {
     line.contains("MainEngineThread is returning") || line.contains("success or error status")
 }
 
-/// The message that a newer version is there. The property list at the end of a
-/// log holds the texts of the package, shown or not.
+/// The message that a newer version is there. The properties in a log hold the
+/// texts of the package, shown or not.
 fn says_newer(line: &str) -> bool {
-    !line.contains("Property(")
-        && re()
-            .newer_text
-            .captures(line)
-            .is_some_and(|c| c.get(1).is_none())
+    if line.contains("Property(") || line.contains("PROPERTY CHANGE") {
+        return false;
+    }
+    let says = |c: regex::Captures| {
+        let Some(m) = c.get(0) else { return false };
+        let before = &line[..m.start()];
+        let sentence = [". ", "! ", "? ", "-- ", "\n"]
+            .iter()
+            .filter_map(|end| before.rfind(end).map(|i| i + end.len()))
+            .max()
+            .unwrap_or(0);
+        let between = c.get(1).or(c.get(2)).map_or("", |g| g.as_str());
+        !re().asks.is_match(&before[sentence..]) && !re().denies.is_match(between)
+    };
+    re().newer_text.captures_iter(line).any(says)
 }
 
 /// A failed installation: the action that failed first and what followed.
@@ -163,8 +192,13 @@ fn failures(events: &[Event], lines: &HashSet<usize>) -> Vec<Failure> {
 fn message(events: &[Event], list: &[usize], p: usize, name: Option<&str>) -> Option<usize> {
     let line = |i: usize| events[i].message.as_str();
     let name = name?;
-    for &i in list[..p].iter().rev().take(BEFORE) {
-        if is_frame(line(i)) || is_result(line(i)) {
+    // the log is thinned out: near in the list can be far away in the file
+    let at = events[list[p]].line;
+    let near = |i: usize| events[i].line.abs_diff(at) <= BEFORE;
+    for &i in list[..p].iter().rev().take_while(|&&i| near(i)) {
+        // what stands before the end of another action is about that one
+        let other = !is_outer(name) && re().any_end.is_match(line(i));
+        if is_frame(line(i)) || is_result(line(i)) || other {
             break;
         }
         if says_newer(line(i)) {
@@ -177,7 +211,7 @@ fn message(events: &[Event], list: &[usize], p: usize, name: Option<&str>) -> Op
         }
     }
     (list[p + 1..].iter().take(AFTER))
-        .take_while(|&&i| !is_frame(line(i)))
+        .take_while(|&&i| near(i) && !is_frame(line(i)) && !is_result(line(i)))
         .find(|&&i| says_newer(line(i)))
         .copied()
 }
@@ -202,24 +236,28 @@ pub fn split(rules: &[Rule], events: &[Event], hits: &mut Vec<Hit>) {
         return;
     }
     let lines: HashSet<usize> = subject.keys().copied().collect();
-    // rule and subject -> hit, and whether every line has its message
-    let mut found: BTreeMap<(usize, Option<String>), (Hit, bool)> = BTreeMap::new();
+    // rule and subject -> hit and the messages of the installer
+    let mut found: BTreeMap<(usize, Option<String>), (Hit, Vec<usize>)> = BTreeMap::new();
     for f in failures(events, &lines) {
         let rule = newer.filter(|_| f.newer).unwrap_or(base);
         let about = subject.get(&f.first).cloned().flatten();
-        let (h, all) = found
+        let (h, messages) = found
             .entry((rule, about.clone()))
-            .or_insert_with(|| (Hit::new(rule, about, Vec::new(), 0), true));
+            .or_insert_with(|| (Hit::new(rule, about, Vec::new(), 0), Vec::new()));
         h.events.push(f.first);
         h.also.extend(f.later);
-        h.also.extend(f.message);
-        *all &= f.message.is_some();
+        messages.extend(f.message);
     }
-    for ((rule, _), (mut h, all)) in found {
+    for ((rule, _), (mut h, mut messages)) in found {
         h.events.sort_unstable();
         h.also.sort_unstable();
-        h.also.dedup();
         h.count = h.events.len();
+        // one per failed action, or the cause is not confirmed for all of them
+        let all = messages.len() == h.count;
+        // a report shows the last ones: the message, not INSTALL
+        messages.sort_unstable();
+        messages.dedup();
+        h.also.extend(messages);
         if Some(rule) == newer {
             h.confidence = Some(if all {
                 Confidence::Confirmed
@@ -388,9 +426,77 @@ mod tests {
                 assert_eq!((f.0.as_str(), f.2), (FAILED_ACTION, Confidence::Probable), "{log}");
             }
         }
+        // the older over the newer one stops, the newer over the older does not
+        let f = one("Action ended 7:33:32: StopOlderOverNewer. Return value 3.\n");
+        assert_eq!(
+            (f.0.as_str(), f.2),
+            ("MSI-NEWER-VERSION", Confidence::Probable)
+        );
+        let f = one("Action ended 7:33:32: StopNewerOverOlder. Return value 3.\n");
+        assert_eq!(f.0, FAILED_ACTION);
         // an action that removes the newer version does not stop because of it
         let f = one("Action ended 7:33:32: RemoveNewerVersion. Return value 3.\n");
         assert_eq!(f.0, FAILED_ACTION);
+    }
+
+    #[test]
+    fn only_a_statement_is_the_message() {
+        for yes in [
+            "Product: Contoso Tool -- A newer version of Contoso Tool is already installed.",
+            "Product: Contoso Tool -- This version cannot be installed. A later version of Contoso Tool 4.2 is already installed. Setup will now exit.",
+            "Setup could not be completed because a more recent version is present",
+            "Newer version already installed",
+            "Produkt: Contoso Tool -- Eine höhere Version ist bereits vorhanden.",
+        ] {
+            assert!(says_newer(yes), "{yes}");
+        }
+        for no in [
+            "Contoso Tool requires Contoso Runtime 4.8 or later version to be installed.",
+            "A later version of Contoso Runtime must be installed first.",
+            "A newer version of Contoso Runtime will be installed.",
+            "A newer version was not found.",
+            "A newer version of Contoso Tool is not installed.",
+            "Newer version isn't installed",
+            "Checking whether there is a newer version installed",
+            "A newer version is available. Installed version: 1.2",
+            "MSI (s) (A8:BC) [07:33:32:100]: PROPERTY CHANGE: Adding NEWERMSG property. Its value is 'A newer version is already installed.'.",
+            "Es wurde keine neuere Version gefunden.",
+            "Eine neuere Version von Contoso Runtime muss installiert sein.",
+        ] {
+            assert!(!says_newer(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_message_of_an_earlier_action_confirms_nothing() {
+        let text = "MSI (s) (A8:BC) [07:33:31:100]: Product: Contoso Runtime -- A newer version of Contoso Runtime is already installed.\n";
+        let failed = "Action ended 7:33:32: CA_WriteLicense. Return value 3.\n";
+        let f = one(&format!(
+            "{text}Action ended 7:33:31: CA_Runtime. Return value 1.\n{failed}{AROUND}"
+        ));
+        assert_eq!((f.0.as_str(), f.1), (FAILED_ACTION, 1));
+        // far away in the file, near in the thinned out list
+        let steps = "MSI (s) (A8:BC) [07:33:31:200]: Step\n".repeat(60);
+        let log = format!("{HEAD}{text}{steps}{failed}{AROUND}");
+        let kept = crate::parse::plain::msi_keep(crate::parse::plain::parse_msi(&log, "msi", "a"));
+        assert!(kept.iter().any(|e| says_newer(&e.message)));
+        let mut events = kept;
+        for (i, e) in events.iter_mut().enumerate() {
+            e.idx = i;
+        }
+        let lines = events
+            .iter()
+            .filter(|e| is_failure(&e.message))
+            .map(|e| e.idx)
+            .collect();
+        let f = failures(&events, &lines);
+        assert_eq!((f.len(), f[0].newer, f[0].later.len()), (1, false, 2));
+    }
+
+    #[test]
+    fn a_record_of_several_lines_names_the_action_that_failed() {
+        let text = "Action ended 7:33:31: CostFinalize. Return value 1.\nAction ended 7:33:32: CA_WriteLicense. Return value 3.";
+        assert_eq!(action(text), Some("CA_WriteLicense"));
     }
 
     #[test]
