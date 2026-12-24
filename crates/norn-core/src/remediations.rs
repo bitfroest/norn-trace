@@ -38,7 +38,7 @@ use crate::parse::reg::RegValue;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 const G: &str = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
@@ -188,7 +188,7 @@ pub struct Run {
     /// The line the state rests on.
     #[serde(skip)]
     pub evidence: Option<usize>,
-    /// The lines of the run.
+    /// The lines of the run, those of its processes in AgentExecutor.log too.
     #[serde(skip)]
     pub lines: Vec<usize>,
     #[serde(skip)]
@@ -314,6 +314,8 @@ struct Re {
     script_path: Regex,
     rotated: Regex,
     agent_arg: Regex,
+    agent_start: Regex,
+    agent_args: Regex,
     agent_id: Regex,
     guid: Regex,
     agent_exit: Regex,
@@ -363,6 +365,9 @@ fn re() -> &'static Re {
             script_path: r(r"(?i)(?:^|[\\/])HealthScripts[\\/]+GUID_(\d+)[\\/]+([^\\/]+\.ps1)$"),
             rotated: r(r"(?i)-\d{8}-\d{6}(\.log)$"),
             agent_arg: r(r"(?i)^\s*Adding argument (remediationScript|powershellDetection|powershell) with value (.*)"),
+            agent_start: r(r"(?i)^\s*ExecutorLog AgentExecutor gets invoked"),
+            // what a process writes before the line that names its script
+            agent_args: r(r"(?i)^\s*(?:Creating command line parser|Getting Ordered Parameters|Parsing Ordered Parameters|Adding argument )"),
             agent_id: r(r"(?i)GUID_\d+(?:[\\/]|\.ps1)"),
             guid: r("GUID"),
             agent_exit: r(r"(?i)^\s*Powershell exit code is (-?\d+)"),
@@ -447,6 +452,8 @@ struct AgentRun {
     /// lines of another process in between: which line belongs to which
     /// process is not certain
     unsure: bool,
+    /// its lines; empty when another process wrote between them
+    lines: Vec<usize>,
 }
 
 fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
@@ -454,9 +461,24 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
     let mut out: Vec<AgentRun> = Vec::new();
     // log -> open process
     let mut open: HashMap<(String, String), usize> = HashMap::new();
+    // log -> lines of a process that has not named its script yet, and whether
+    // one of them is not from its start
+    let mut starting: HashMap<(String, String), (Vec<usize>, bool)> = HashMap::new();
+    // processes whose lines are mixed with those of another one
+    let mut mixed: HashSet<usize> = HashSet::new();
     for e in events.iter().filter(|e| e.source == "agentexecutor") {
         let line = e.first_line();
         let key = log_key(e);
+        let names_script = r.agent_arg.is_match(line);
+        if r.agent_start.is_match(line) {
+            starting.insert(key.clone(), Default::default());
+        }
+        if let Some((l, other)) = starting.get_mut(&key) {
+            l.push(e.idx);
+            *other |= !r.agent_start.is_match(line) && !r.agent_args.is_match(line);
+        } else if let Some(&i) = open.get(&key).filter(|_| !names_script) {
+            out[i].lines.push(e.idx);
+        }
         if let Some(c) = r.agent_arg.captures(line) {
             let unsure = match open.get(&key) {
                 Some(&i) if out[i].exit.is_none() && out[i].timeout.is_none() => {
@@ -465,6 +487,15 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
                 }
                 _ => false,
             };
+            let (lines, other) = starting
+                .remove(&key)
+                .unwrap_or_else(|| (vec![e.idx], false));
+            if other {
+                // the process before was still writing. Without a script behind
+                // it such a line is from another kind of call (WinGet).
+                mixed.extend(open.get(&key));
+                mixed.insert(out.len());
+            }
             open.insert(key, out.len());
             out.push(AgentRun {
                 id: r.agent_id.captures(&c[2]).map(|c| c[1].to_lowercase()),
@@ -472,6 +503,7 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
                     .map(|c| c[1].to_lowercase())
                     .collect(),
                 unsure,
+                lines,
                 ..Default::default()
             });
             continue;
@@ -514,6 +546,11 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
             a.stderr = Some(e.idx);
         } else if timeout {
             a.timeout = Some((e.idx, error_line(line)));
+        }
+    }
+    for (i, a) in out.iter_mut().enumerate() {
+        if a.unsure || mixed.contains(&i) {
+            a.lines.clear();
         }
     }
     out
@@ -1031,6 +1068,7 @@ pub fn build(
     for x in out.values_mut().flat_map(|r| r.run_list.iter_mut()) {
         for p in 0..3 {
             let a = x.w.process[p].as_ref().and_then(|g| agent.get(g));
+            x.lines.extend(a.iter().flat_map(|a| &a.lines));
             if let Some(t) = a.and_then(|a| a.timeout.clone()) {
                 x.w.timeout.get_or_insert(t);
             }

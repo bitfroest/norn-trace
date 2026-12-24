@@ -10,6 +10,9 @@
   reports ("policy result = ..."); without an exit code in the log they stayed
   "Started". A run that goes on in another thread than the one of its start gets
   its script and user from its result line. Rules can ask for the account of their lines with `context:` (#45).
+- The lines of `AgentExecutor.log` that belong to a remediation have the account
+  of its run, so rules with `context:` see them. Both logs name the same process;
+  where two processes write at the same time the account stays unknown (#45).
 - **Every attempt of an app stands for itself** (#39). An attempt goes from the
   check over download, installation and exit code to the detection afterwards,
   told apart by app, revision and session of the agent. It is `succeeded`,
