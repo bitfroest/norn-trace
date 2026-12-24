@@ -499,6 +499,11 @@ mod tests {
             [1603]
         );
         // these are
+        assert_eq!(extract_codes("Action ended: return value 1603"), [1603]);
+        assert_eq!(
+            extract_codes("Action ended 7:33:32: X. Return value 3. exit code 3"),
+            [3]
+        );
         assert_eq!(extract_codes("Installer ended with exit code 3"), [3]);
         assert_eq!(extract_codes("lpExitCode 3"), [3]);
         assert_eq!(extract_codes("return value: 1603"), [1603]);
