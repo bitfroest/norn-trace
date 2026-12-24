@@ -354,10 +354,14 @@ fn tokens(texts: &[Text]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::analyze::{self, Options};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The report of the synthetic sample.
     fn sample(masked: bool) -> Report {
-        let dir = std::env::temp_dir().join(format!("norn-check-{}-{masked}", std::process::id()));
+        // tests run side by side: a folder of its own for each call
+        static CALL: AtomicUsize = AtomicUsize::new(0);
+        let call = CALL.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("norn-check-{}-{call}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("sample.zip");
         crate::sample::generate(&p, 2).unwrap();
