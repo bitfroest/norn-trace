@@ -2,7 +2,7 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. This page lists the rule texts as they ship.
 
-78 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+79 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
@@ -53,7 +53,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }
 ```
 
-Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, `time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`.
+Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, `time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`, `msi_newer_version`.
 
 ## Built-in rules
 
@@ -215,13 +215,22 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
+### MSI-NEWER-VERSION — blocker
+
+**Installation stopped: a newer version is already installed**
+
+- Detector: `msi_newer_version`
+- Cause: The Windows Installer package stopped because it found a newer version of the product. Without the message of the installer this follows from the name of the failed action only, and the vendor chooses that name.
+- Fix: Compare the installed version (Apps & features, or the uninstall key in the registry) with the one in the assignment. If the newer one is wanted, update or retire the assigned app and let its detection rule accept newer versions; otherwise remove the newer one first.
+- Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/preventing-an-old-package-from-installing-over-a-newer-version>
+
 ### MSI-RETURN-VALUE-3 — blocker
 
 **MSI action failed (Return value 3)**
 
-- Match: `Return value 3\.?`
-- Cause: A Windows Installer action failed; the installation is rolled back. The action on the same line or the lines before it show the cause.
-- Fix: In the MSI log, read the first line with 'Return value 3' and the 20 lines before it (often a custom action, a missing file or a permissions problem).
+- Match: `(?:Return value|Rückgabewert) 3\b`
+- Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation; the lines before it show why. The 3 is the result of the action (failed), not an error code.
+- Fix: In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem).
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
 ### PSADT-EXIT-60001 — blocker
