@@ -10,8 +10,25 @@
   export. Historical ones are muted and stand behind the current ones, and the
   number of failed flows says how many of them are historical. JSON: `standing`
   and `last_failed` per flow, `summary.flows_failed_historical`.
+- **Apps that are installed again and again** (#117): a finding from 5
+  installations within 7 days for the same app, revision and session. Success
+  over and over is a hint, not an error; success that the detection never finds
+  and the same error code every time are warnings. An installation only the log
+  of the package knows is counted by the name of the package, and the finding
+  says so. An uninstallation in between ends the series.
+- **Remediations that succeed and are needed again on the next run** (#116): a
+  finding from 3 such cycles in a row, with period, exit codes and output of the
+  last one. Compliant right after the remediation (something sets it back) and no
+  detection after it in the logs (effect not known) are two different findings; a
+  missing detection never counts as a failed one. A series that ended is resolved
+  or historical.
+- Rules can set the limits of these series with `repeat:`.
 
 ### Fixed
+- An installation that stands in the log of the agent and in the log of the
+  package was counted twice when two users installed at the same time, when the
+  start was not in the log of the agent any more, and when the agent was
+  restarted while the installer ran (#117).
 - The assessment of a finding names its times in the same time zone as the head
   of the finding; it used UTC next to local times (#113).
 

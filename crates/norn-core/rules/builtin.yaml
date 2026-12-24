@@ -1127,6 +1127,27 @@
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
 
+- id: REMEDIATION-REPEATED-NONCOMPLIANCE
+  severity: warning
+  detector: remediation_repeated_set_back
+  repeat: { count: 3 }
+  title: "Remediation succeeds, but is needed again on the next run"
+  cause: "The remediation ended with exit code 0 and the detection right after it was compliant, yet the next run found the device not compliant again, several times in a row. Either something sets the state back between the runs (a policy, another script, an application, the sign-in), or the detection checks something that does not last. The package does not prove which one."
+  fix: "Compare the output of the detection of two runs that follow each other: what has changed in between? Look for a policy or an app that writes the same setting. A script that is meant to run every time (not compliant on purpose) needs nothing."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
+
+- id: REMEDIATION-REPEATED-EFFECT-UNKNOWN
+  severity: warning
+  detector: remediation_repeated_unknown
+  repeat: { count: 3 }
+  confidence: possible
+  title: "Remediation runs again and again, its effect is not in the logs"
+  cause: "The remediation ended with exit code 0 and the next run found the device not compliant again, several times in a row. The logs do not show enough detections right after it: whether the remediation had no effect or something set the state back later cannot be told."
+  fix: "Run the detection, the remediation and the detection again by hand in the same context (System/User) and compare the output. A script that is meant to run every time (not compliant on purpose) needs nothing."
+  refs:
+    - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations
+
 - id: REMEDIATION-SCRIPT-ERROR
   severity: warning
   detector: remediation_script_error

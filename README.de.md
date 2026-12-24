@@ -263,12 +263,13 @@ App-Namen maskiert.
 
 ## Regeln
 
-62 YAML-Regeln (26 Blocker, 20 Warnungen, 11 Kontext, 5 Rauschen) sind eingebaut;
+83 YAML-Regeln (25 Blocker, 29 Warnungen, 21 Kontext, 8 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
 Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen.
 Zeilenregeln bringen ihre eigenen Testzeilen mit; Detektorregeln (Neustart
 ausstehend nach 3010, Neustart während der Installation, nach Erfolg nicht
-erkannt, Zeitsprung, dsregcmd nicht gejoint / kein PRT / kein MDM) sind durch
+erkannt, immer wieder installierte Apps, bei jedem Lauf wieder nötige
+Remediations, Zeitsprung, dsregcmd nicht gejoint / kein PRT / kein MDM) sind durch
 Unit-Tests abgedeckt. ETL-Regeln (`ETL-*`, Quelle `etl:*`) erkennen
 Installations-, Such- und Download-Fehler von Windows Update mit ihrem
 Ergebniscode, USO-Fehler, Autopilot- und MDM-Fehler, fehlgeschlagene

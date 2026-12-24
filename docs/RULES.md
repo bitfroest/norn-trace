@@ -2,7 +2,7 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. This page lists the rule texts as they ship.
 
-81 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+83 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
@@ -33,6 +33,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   matters_with: [OTHER-RULE]  # optional: noise unless one of these failed with the same code
   matters_with_text: "..."   #   what these rules stand for
   confidence: probable        # confirmed | probable | possible: how well a hit supports the cause
+  repeat: { count: 5, days: 7 } # for the detectors of series: from how many on; days is not used for
+                               #   remediations, they count runs in a row
   restart: true               # optional: say whether Windows was restarted afterwards
   network: true               # optional: name the proxy settings found in the package
   code_context: windows-update # optional: code table of the component, shown after the general text
@@ -53,7 +55,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }
 ```
 
-Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, `time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`.
+Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, `time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`, `app_repeated_install`, `app_repeated_not_detected`, `app_repeated_failure`, `remediation_repeated_set_back`, `remediation_repeated_unknown`.
 
 ## Built-in rules
 
@@ -513,6 +515,24 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Detector: `remediation_failed`
 - Cause: In the last run with a result the remediation script ended with an error, or the detection script after it still reports 'not compliant'. The count is the number of such runs in the logs.
 - Fix: Compare the output of the detection before and after the remediation (section Remediations): it names what is still wrong. Test both scripts together locally in the same context (System/User).
+- Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations>
+
+### REMEDIATION-REPEATED-EFFECT-UNKNOWN — warning
+
+**Remediation runs again and again, its effect is not in the logs**
+
+- Detector: `remediation_repeated_unknown`
+- Cause: The remediation ended with exit code 0 and the next run found the device not compliant again, several times in a row. The logs do not show enough detections right after it: whether the remediation had no effect or something set the state back later cannot be told.
+- Fix: Run the detection, the remediation and the detection again by hand in the same context (System/User) and compare the output. A script that is meant to run every time (not compliant on purpose) needs nothing.
+- Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations>
+
+### REMEDIATION-REPEATED-NONCOMPLIANCE — warning
+
+**Remediation succeeds, but is needed again on the next run**
+
+- Detector: `remediation_repeated_set_back`
+- Cause: The remediation ended with exit code 0 and the detection right after it was compliant, yet the next run found the device not compliant again, several times in a row. Either something sets the state back between the runs (a policy, another script, an application, the sign-in), or the detection checks something that does not last. The package does not prove which one.
+- Fix: Compare the output of the detection of two runs that follow each other: what has changed in between? Look for a policy or an app that writes the same setting. A script that is meant to run every time (not compliant on purpose) needs nothing.
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations>
 
 ### REMEDIATION-SCRIPT-ERROR — warning

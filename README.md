@@ -270,11 +270,12 @@ like app names.
 
 ## Rules
 
-62 YAML rules (26 blocker, 20 warning, 11 context, 5 noise) are embedded;
+83 YAML rules (25 blocker, 29 warning, 21 context, 8 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. Line rules carry their own test
 lines; detector rules (reboot pending after 3010, reboot during install, not
-detected after success, time jump, dsregcmd not joined / no PRT / no MDM) are
+detected after success, apps installed again and again, remediations needed
+again on every run, time jump, dsregcmd not joined / no PRT / no MDM) are
 covered by unit tests. ETL rules (`ETL-*`, source `etl:*`) catch Windows Update
 install/scan/download failures with their result code, USO errors, Autopilot
 and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).

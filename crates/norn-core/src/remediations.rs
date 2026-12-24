@@ -41,6 +41,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+pub mod loops;
+
 const G: &str = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
 /// Characters kept of one script output / error text.
 pub const MAX_OUTPUT: usize = 600;
@@ -2507,6 +2509,120 @@ mod tests {
                 ("script_stderr", Some(P2), 1),
                 ("script_stderr_exit_0", Some(P1), 1)
             ]
+        );
+    }
+
+    /// Findings of the series: (rule, count, standing, note).
+    fn loops(ev: Vec<Event>) -> Vec<(String, usize, crate::assess::Standing, String)> {
+        let (rules, _, hits) = crate::analyze::judged_with_remediations(ev);
+        let of = |h: &crate::analyze::Hit| {
+            let id = rules[h.rule].def.id.clone();
+            assert!(
+                !id.contains("REPEATED") || h.severity(&rules) >= crate::model::Severity::Warning
+            );
+            (id, h.count, h.standing, h.note.clone())
+        };
+        let mut l: Vec<_> = hits.iter().map(of).collect();
+        l.retain(|x| x.0.starts_with("REMEDIATION-REPEATED"));
+        l
+    }
+    const BACK: &str = "REMEDIATION-REPEATED-NONCOMPLIANCE";
+    const OPEN: &str = "REMEDIATION-REPEATED-EFFECT-UNKNOWN";
+
+    /// Runs one hour apart, one letter each: r remediated, u without a detection
+    /// afterwards, c compliant, d detection only, f still not compliant after it.
+    fn hourly(g: &mut Log, runs: &str) {
+        for (n, x) in runs.chars().enumerate() {
+            let n = 10 * n as u32;
+            g.run(P1);
+            match x {
+                'c' => g.pre(P1, n, 0, ""),
+                'd' => g
+                    .pre(P1, n, 1, "")
+                    .add("[HS] no remediation script for this policy"),
+                _ => g.pre(P1, n, 1, "").remediate(P1, n + 1, 0),
+            };
+            match x {
+                'r' => g.post(P1, n + 2, 0, ""),
+                'f' => g.post(P1, n + 2, 1, ""),
+                _ => g,
+            };
+            g.wait(1800);
+        }
+    }
+
+    #[test]
+    fn a_remediation_that_is_needed_again_and_again() {
+        use crate::assess::Standing::*;
+        for (runs, want) in [
+            // three cycles need a fourth run that is not compliant again
+            ("rrrr", Some((BACK, 3, Active))),
+            ("rrr", None),
+            ("crrrrr", Some((BACK, 4, Active))),
+            // compliant in between: the runs do not follow each other
+            ("rrcrrcrr", None),
+            // no detection afterwards: the effect is not known, not failed
+            ("uuuu", Some((OPEN, 3, Active))),
+            ("ruru", Some((OPEN, 3, Active))),
+            ("rrrur", Some((BACK, 4, Active))),
+            // over
+            ("rrrrc", Some((BACK, 3, Resolved))),
+            ("uuuucc", Some((OPEN, 3, Resolved))),
+            ("rrrrf", Some((BACK, 4, Historical))),
+            ("dddd", None),
+            ("cccc", None),
+            // that one is reported by its own rule
+            ("ffff", None),
+        ] {
+            let mut g = Log::new("healthscripts");
+            hourly(&mut g, runs);
+            let l = loops(g.events());
+            let got: Vec<_> = l.iter().map(|x| (x.0.as_str(), x.1, x.2)).collect();
+            assert_eq!(got, want.into_iter().collect::<Vec<_>>(), "{runs}");
+            for x in &l {
+                assert!(
+                    !x.3.contains("fail") || runs.ends_with('f'),
+                    "{runs}: {}",
+                    x.3
+                );
+            }
+        }
+        let mut g = Log::new("healthscripts");
+        hourly(&mut g, "rrrr");
+        let note = &loops(g.events())[0].3;
+        for part in [
+            "3 times in a row for a session the log does not name, from 2026-",
+            "each time compliant right after it",
+            "Exit codes of the last one: detection 1, remediation 0, detection right after it 0, next run 1.",
+            "Output of the remediation: \"output 21\". Output of the detection on the next run: \"output 30\".",
+        ] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
+    }
+
+    #[test]
+    fn runs_of_two_users_are_no_series() {
+        let user = |n: u32| format!("99999999-aaaa-4bbb-8ccc-00000000000{n}");
+        let runs = |who: &[u32]| {
+            let mut g = Log::new("healthscripts");
+            for n in who {
+                g.add(&format!(
+                    "[HS] Processing user session 1, userId: {}, userSID: S-1",
+                    user(*n)
+                ));
+                hourly(&mut g, "r");
+            }
+            loops(g.events())
+        };
+        assert_eq!(runs(&[1, 1, 1, 1]).len(), 1);
+        assert!(runs(&[1, 2, 1, 2, 1, 2]).is_empty());
+        // each of them has one of its own, still one finding per remediation
+        let l = runs(&[1, 2, 1, 2, 1, 2, 1, 2]);
+        assert_eq!((l.len(), l[0].1), (1, 3));
+        assert!(
+            l[0].3.contains("The same for 1 more session(s)."),
+            "{}",
+            l[0].3
         );
     }
 

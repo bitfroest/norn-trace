@@ -249,6 +249,8 @@ pub const DETECTORS: &[&str] = &[
     "app_repeated_install",
     "app_repeated_not_detected",
     "app_repeated_failure",
+    "remediation_repeated_set_back",
+    "remediation_repeated_unknown",
 ];
 
 /// Detectors that need `repeat`.

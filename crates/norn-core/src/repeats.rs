@@ -314,6 +314,50 @@ pub fn hits(
     }
 }
 
+/// Add the remediations that succeed and are needed again on the next run.
+pub fn remediation_hits(
+    rules: &[Rule],
+    events: &[Event],
+    list: &[crate::remediations::Remediation],
+    local_only: bool,
+    hits: &mut Vec<crate::analyze::Hit>,
+) {
+    use crate::assess::Standing;
+    use crate::remediations::loops::{self, End};
+    for (detector, set_back) in [
+        ("remediation_repeated_set_back", true),
+        ("remediation_repeated_unknown", false),
+    ] {
+        let of = |r: &Rule| r.def.detector.as_deref() == Some(detector);
+        let Some(i) = rules.iter().position(of) else {
+            continue;
+        };
+        let Some(limit) = &rules[i].def.repeat else {
+            continue;
+        };
+        for rem in list {
+            let Some(x) = loops::find(rem, set_back, limit.count, events, local_only) else {
+                continue;
+            };
+            let n = x.events.len();
+            let mut h = crate::analyze::Hit::new(i, Some(rem.id.clone()), x.events, n);
+            h.also = x.also;
+            h.note = x.note;
+            match x.end {
+                End::Open => {}
+                End::Over => h.standing = Standing::Historical,
+                End::Compliant(e) => {
+                    h.standing = Standing::Resolved;
+                    h.rated = Some(rules[i].def.severity.max(crate::model::Severity::Context));
+                    h.proof = Some(e);
+                    h.last_success = Some(e);
+                }
+            }
+            hits.push(h);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

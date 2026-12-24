@@ -714,6 +714,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     pmpc_failures(&rules, &events, &pmpc, tz.local_only, &mut hits);
     phase("detectors", &mut t);
     remediation_hits(&rules, &events, &remediations, &mut hits);
+    crate::repeats::remediation_hits(&rules, &events, &remediations, tz.local_only, &mut hits);
     link_windows(&rules, &events, &mut hits);
     assess::assess(
         &rules,
@@ -1593,6 +1594,7 @@ pub(crate) fn judged_with_remediations(
     let list = crate::remediations::build(&events, &[], &[], &BTreeMap::new());
     let mut hits = Vec::new();
     remediation_hits(&rules, &events, &list, &mut hits);
+    crate::repeats::remediation_hits(&rules, &events, &list, false, &mut hits);
     assess::assess(
         &rules,
         &events,

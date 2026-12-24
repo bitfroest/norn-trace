@@ -163,7 +163,24 @@ needs a reason in its pull request.
   The zero GUID is the device; a state of the device is not connected with an
   attempt in the session of a user, although both can be the same installation.
 
+An installation that stands in both logs is one attempt: an exit code of the
+package belongs to the installation of the agent that is running. With two of
+them it is left to the agent; after a restart of the agent it ends the one that
+was cut off (within an hour); one that the agent repeats within a minute without
+a start in its log is the same.
+
+Series (`repeats.rs`): installations of one app, revision and session, 5 within
+7 days (`repeat` of the rule). Attempts of the package log alone are grouped by
+the name of the package and the user it ran as. If all of a series ended the same
+way, that decides the rule; one way that is a series of its own goes before a
+mixture.
+
 ## Remediations (IME HealthScripts)
+
+Series (`remediations/loops.rs`): a remediation with exit code 0 followed by a
+run of the same user and version that is not compliant again. A compliant run, a
+run without remediation and a failed one end the series.
+
 
 What the client keeps, and what `remediations.rs` reads:
 
