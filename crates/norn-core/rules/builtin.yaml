@@ -4,6 +4,7 @@
 
 - id: WIN32-EXIT-1603
   severity: blocker
+  installation: exit-code
   title: "Installation aborted with exit code 1603 (fatal error)"
   match:
     regex: '(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)'
@@ -22,6 +23,7 @@
 
 - id: WIN32-EXIT-1618
   severity: warning
+  installation: exit-code
   title: "Another installation was in progress (1618)"
   match:
     regex: '(?i)(lpExitCode[: ]+1618\b|error status: 1618\b|exit code \[1618\])'
@@ -37,6 +39,7 @@
 
 - id: WIN32-EXIT-1638
   severity: blocker
+  installation: exit-code
   title: "Another version of the product is already installed (1638)"
   match:
     regex: '(?i)(lpExitCode[: ]+1638\b|error status: 1638\b|exit code \[1638\])'
@@ -84,6 +87,7 @@
 
 - id: WIN32-EXIT-UNMAPPED
   severity: blocker
+  installation: result
   title: "Unmapped exit code: Intune treats the installation as failed"
   match:
     regex: '(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)'
@@ -98,6 +102,7 @@
 
 - id: PSADT-EXIT-60001
   severity: blocker
+  installation: result
   title: "PSAppDeployToolkit: error in the deploy script (60001)"
   match:
     regex: '(?i)(exit code \[60001\]|lpExitCode[: ]+60001\b|lpExitCode: 60001 of app)'
@@ -112,6 +117,7 @@
 
 - id: PSADT-EXIT-FAILED
   severity: blocker
+  installation: result
   title: "PSAppDeployToolkit reports a failed run"
   match:
     regex: '(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]'
@@ -127,6 +133,7 @@
 
 - id: MSI-RETURN-VALUE-3
   severity: blocker
+  installation: action
   title: "MSI action failed (Return value 3)"
   match:
     regex: '(?:Return value|Rückgabewert) 3\b'
@@ -141,6 +148,7 @@
 
 - id: MSI-NEWER-VERSION
   severity: blocker
+  installation: action
   detector: msi_newer_version
   title: "Installation stopped: a newer version is already installed"
   resolved_by: { app: true, same_file: '(?i)installation success or error status: (0|3010|1641)\.|MainEngineThread is returning (0|3010|1641)\b' }

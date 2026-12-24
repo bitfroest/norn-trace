@@ -4,8 +4,8 @@ use crate::analyze::Analysis;
 use crate::assess::Standing;
 use crate::codes;
 use crate::model::{
-    first_line, CodeInfo, Event, Evidence, ExecContext, Finding, Flow, Gap, Level, Severity,
-    SourceGroup, SourceInfo, SourceRef,
+    first_line, BelongsTo, CodeInfo, Event, Evidence, ExecContext, Finding, Flow, Gap, Level,
+    Severity, SourceGroup, SourceInfo, SourceRef,
 };
 use serde::Serialize;
 
@@ -19,6 +19,7 @@ pub const MAX_SOURCE_LINES: usize = 5;
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
     pub verdict: String,
+    /// The numbers of findings count main findings, see `belonging`.
     pub blockers: usize,
     pub warnings: usize,
     /// Of these, the ones that are a problem now (active or recurring).
@@ -26,6 +27,9 @@ pub struct Summary {
     pub active_warnings: usize,
     pub context: usize,
     pub noise: usize,
+    /// Findings that belong to a main finding (the same failed installation) and
+    /// are in none of the numbers above.
+    pub belonging: usize,
     pub flows: usize,
     pub flows_failed: usize,
     /// Of these, the ones that failed last well before the end of the package.
@@ -414,7 +418,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     let db = codes::db();
     let mut findings = Vec::new();
     let calendar = crate::days::Calendar::new(&a.events);
-    for h in &a.hits {
+    for (at, h) in a.hits.iter().enumerate() {
         let r = a.rule(h);
         let mut ev_idx: Vec<usize> = h.events.clone();
         ev_idx.sort();
@@ -511,6 +515,13 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             } else {
                 m(&h.note)
             },
+            belongs_to: h.belongs_to.map(|i| BelongsTo {
+                finding: i,
+                rule_id: a.rule(&a.hits[i]).def.id.clone(),
+            }),
+            parts: (0..a.hits.len())
+                .filter(|&k| a.hits[k].belongs_to == Some(at))
+                .collect(),
         });
         if let Some(f) = findings.last_mut() {
             f.source_line = source_line(f);
@@ -642,17 +653,12 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         });
     }
 
-    let blockers = findings
-        .iter()
-        .filter(|f| f.severity == Severity::Blocker)
-        .count();
-    let warnings = findings
-        .iter()
-        .filter(|f| f.severity == Severity::Warning)
-        .count();
+    // main findings: what belongs to one is not counted again
+    let main = || findings.iter().filter(|f| f.belongs_to.is_none());
+    let number = |sev: Severity| main().filter(|f| f.severity == sev).count();
+    let (blockers, warnings) = (number(Severity::Blocker), number(Severity::Warning));
     let active = |sev: Severity| {
-        findings
-            .iter()
+        main()
             .filter(|f| f.severity == sev && f.standing.is_active())
             .count()
     };
@@ -662,8 +668,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         n => format!(" ({n} older or undated)"),
     };
     let verdict = if blockers > 0 {
-        let top: Vec<String> = findings
-            .iter()
+        let top: Vec<String> = main()
             .filter(|f| f.severity == Severity::Blocker)
             .take(3)
             .map(|f| match &f.subject {
@@ -748,14 +753,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         warnings,
         active_blockers,
         active_warnings,
-        context: findings
-            .iter()
-            .filter(|f| f.severity == Severity::Context)
-            .count(),
-        noise: findings
-            .iter()
-            .filter(|f| f.severity == Severity::Noise)
-            .count(),
+        context: number(Severity::Context),
+        noise: number(Severity::Noise),
+        belonging: findings.len() - main().count(),
         flows: flows.len(),
         flows_failed: failed,
         flows_failed_historical: failed_historical,

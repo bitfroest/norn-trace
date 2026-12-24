@@ -51,6 +51,34 @@ fn md_text(s: &str) -> String {
     o
 }
 
+/// What the numbers of findings leave out ("" if nothing).
+pub fn counted(s: &crate::report::Summary) -> String {
+    match s.belonging {
+        0 => String::new(),
+        1 => "main findings only, 1 more belongs to one of them".into(),
+        n => format!("main findings only, {n} more belong to them"),
+    }
+}
+
+fn in_brackets(text: &str) -> String {
+    match text {
+        "" => String::new(),
+        t => format!(" ({t})"),
+    }
+}
+
+/// Every finding that belongs to no other one.
+fn main_findings(r: &Report) -> impl Iterator<Item = &Finding> {
+    r.findings.iter().filter(|f| f.belongs_to.is_none())
+}
+
+/// The findings that belong to `f`.
+fn parts<'a>(r: &'a Report, f: &'a Finding) -> impl Iterator<Item = &'a Finding> {
+    f.parts.iter().filter_map(|&i| r.findings.get(i))
+}
+
+const PARTS: &str = "Also reported for this failed installation";
+
 /// Markdown: suitable as ticket text.
 pub fn markdown(r: &Report) -> String {
     let mut o = String::new();
@@ -67,8 +95,9 @@ pub fn markdown(r: &Report) -> String {
     }
     let _ = writeln!(
         o,
-        "- Active: {} blockers, {} warnings · All: {} blockers, {} warnings, {} context, {} noise",
-        s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise
+        "- Active: {} blockers, {} warnings · All: {} blockers, {} warnings, {} context, {} noise{}",
+        s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise,
+        in_brackets(&counted(s))
     );
     let _ = writeln!(o, "- Flows: {} (failed: {})", s.flows, failed_count(s));
     let _ = writeln!(
@@ -98,7 +127,7 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o, "Secrets removed: {}\n", counts(&r.secrets));
     }
     for sev in [Severity::Blocker, Severity::Warning] {
-        let list: Vec<&Finding> = r.findings.iter().filter(|f| f.severity == sev).collect();
+        let list: Vec<&Finding> = main_findings(r).filter(|f| f.severity == sev).collect();
         if list.is_empty() {
             continue;
         }
@@ -112,12 +141,10 @@ pub fn markdown(r: &Report) -> String {
             }
         );
         for f in list {
-            md_finding(&mut o, f);
+            md_finding(&mut o, r, f);
         }
     }
-    let ctx: Vec<&Finding> = r
-        .findings
-        .iter()
+    let ctx: Vec<&Finding> = main_findings(r)
         .filter(|f| f.severity == Severity::Context)
         .collect();
     if !ctx.is_empty() {
@@ -134,6 +161,15 @@ pub fn markdown(r: &Report) -> String {
                 f.count,
                 md_text(&f.assessment)
             );
+            for x in parts(r, f) {
+                let _ = writeln!(
+                    o,
+                    "  - {PARTS}: {} (`{}`, {}×)",
+                    md_text(&x.title),
+                    x.rule_id,
+                    x.count
+                );
+            }
         }
         let _ = writeln!(o);
     }
@@ -866,7 +902,7 @@ pub fn llm(r: &Report) -> String {
     let s = &r.summary;
     let _ = writeln!(
         o,
-        "- Result: {}\n- Period: {} to {}\n- Active now: {} blockers, {} warnings\n- All: {} blockers, {} warnings, {} context\n",
+        "- Result: {}\n- Period: {} to {}\n- Active now: {} blockers, {} warnings\n- All: {} blockers, {} warnings, {} context{}\n",
         md_text(&s.verdict),
         s.first.as_deref().unwrap_or("?"),
         s.last.as_deref().unwrap_or("?"),
@@ -874,7 +910,8 @@ pub fn llm(r: &Report) -> String {
         s.active_warnings,
         s.blockers,
         s.warnings,
-        s.context
+        s.context,
+        in_brackets(&counted(s))
     );
     if !r.secrets.is_empty() {
         let _ = writeln!(o, "- Secrets removed: {}\n", counts(&r.secrets));
@@ -886,12 +923,10 @@ pub fn llm(r: &Report) -> String {
         let _ = writeln!(o);
     }
     let _ = writeln!(o, "## Findings\n");
-    for f in r
-        .findings
-        .iter()
-        .filter(|f| matches!(f.severity, Severity::Blocker | Severity::Warning))
+    for f in
+        main_findings(r).filter(|f| matches!(f.severity, Severity::Blocker | Severity::Warning))
     {
-        md_finding(&mut o, f);
+        md_finding(&mut o, r, f);
     }
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
@@ -987,7 +1022,58 @@ fn html_apps(o: &mut String, r: &Report) {
     let _ = write!(o, "</table>");
 }
 
-fn md_finding(o: &mut String, f: &Finding) {
+fn md_evidence(o: &mut String, f: &Finding) {
+    let _ = writeln!(o, "\nEvidence:\n```");
+    for e in &f.evidence {
+        let first: String = e
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(300)
+            .collect();
+        let _ = writeln!(
+            o,
+            "{} [{}] {}",
+            e.time.as_deref().unwrap_or(""),
+            evidence_loc(&e.source),
+            first
+        );
+    }
+    let _ = writeln!(o, "```");
+}
+
+/// A finding that belongs to the one above it: what it says, without the links.
+fn md_part(o: &mut String, f: &Finding) {
+    let _ = writeln!(
+        o,
+        "\n**{PARTS}: {}** · {} · Rule `{}` · {}× · {} to {}\n",
+        md_text(&f.title),
+        f.standing.as_str(),
+        f.rule_id,
+        f.count,
+        f.first.as_deref().unwrap_or("?"),
+        f.last.as_deref().unwrap_or("?")
+    );
+    for c in &f.codes {
+        let _ = writeln!(
+            o,
+            "- Code {} ({}) {}: {}",
+            c.hex,
+            c.dec,
+            md_text(&c.name),
+            md_text(&c.text)
+        );
+    }
+    let _ = writeln!(o, "- {}: {}", f.cause_label, md_text(&f.cause));
+    let _ = writeln!(o, "- Fix: {}", md_text(&f.fix));
+    if !f.evidence.is_empty() {
+        md_evidence(o, f);
+    }
+}
+
+fn md_finding(o: &mut String, r: &Report, f: &Finding) {
     let _ = writeln!(
         o,
         "### {}{}\n",
@@ -1052,25 +1138,10 @@ fn md_finding(o: &mut String, f: &Finding) {
     }
     let _ = writeln!(o, "- **Fix:** {}", md_text(&f.fix));
     if !f.evidence.is_empty() {
-        let _ = writeln!(o, "\nEvidence:\n```");
-        for e in &f.evidence {
-            let first: String = e
-                .text
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(300)
-                .collect();
-            let _ = writeln!(
-                o,
-                "{} [{}] {}",
-                e.time.as_deref().unwrap_or(""),
-                evidence_loc(&e.source),
-                first
-            );
-        }
-        let _ = writeln!(o, "```");
+        md_evidence(o, f);
+    }
+    for x in parts(r, f) {
+        md_part(o, x);
     }
     if !f.refs.is_empty() {
         let _ = writeln!(o, "\nReferences: {}", f.refs.join(", "));
@@ -1377,8 +1448,12 @@ pub fn html(r: &Report) -> String {
     };
     let _ = write!(
         o,
-        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Active blockers<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Active warnings<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total{}</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>",
-        s.active_blockers, s.blockers, s.active_warnings, s.warnings, s.context, s.noise, s.flows_failed, s.flows, failed_old, r.gaps.len()
+        "<div class=\"kpis\"><div class=\"kpi\"><b class=\"bad\">{}</b><span>Active blockers<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Active warnings<br>{} in all</span></div><div class=\"kpi\"><b>{}</b><span>Context</span></div><div class=\"kpi\"><b>{}</b><span>Noise</span></div><div class=\"kpi\"><b>{} / {}</b><span>Flows failed / total{}</span></div><div class=\"kpi\"><b>{}</b><span>Gaps</span></div></div>{}",
+        s.active_blockers, s.blockers, s.active_warnings, s.warnings, s.context, s.noise, s.flows_failed, s.flows, failed_old, r.gaps.len(),
+        match counted(s).as_str() {
+            "" => String::new(),
+            text => format!("<p class=\"muted\">Findings: {text}.</p>"),
+        }
     );
     let _ = write!(
         o,
@@ -1419,16 +1494,16 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "<p>No rule matched.</p>");
     }
     // what needs a look stands open; background and noise are folded
-    for f in &r.findings {
+    for f in main_findings(r) {
         if matches!(f.severity, Severity::Blocker | Severity::Warning) {
-            html_finding(&mut o, f);
+            html_finding(&mut o, r, f);
         }
     }
     for (sev, title) in [
         (Severity::Context, "Context: background and resolved"),
         (Severity::Noise, "Noise: nothing to do"),
     ] {
-        let list: Vec<&Finding> = r.findings.iter().filter(|f| f.severity == sev).collect();
+        let list: Vec<&Finding> = main_findings(r).filter(|f| f.severity == sev).collect();
         if list.is_empty() {
             continue;
         }
@@ -1438,7 +1513,7 @@ pub fn html(r: &Report) -> String {
             list.len()
         );
         for f in list {
-            html_finding(&mut o, f);
+            html_finding(&mut o, r, f);
         }
         let _ = write!(o, "</details>");
     }
@@ -1881,7 +1956,7 @@ fn link_rules(html: &str) -> String {
         .into_owned()
 }
 
-fn html_finding(o: &mut String, f: &Finding) {
+fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     let sev = f.severity.as_str();
     let _ = write!(
         o,
@@ -1978,6 +2053,17 @@ fn html_finding(o: &mut String, f: &Finding) {
                 html_badge(&e.source, true),
                 esc(&e.text)
             );
+        }
+        let _ = write!(o, "</details>");
+    }
+    if !f.parts.is_empty() {
+        let _ = write!(
+            o,
+            "<details open><summary>{PARTS} ({})</summary>",
+            f.parts.len()
+        );
+        for x in parts(r, f) {
+            html_finding(o, r, x);
         }
         let _ = write!(o, "</details>");
     }

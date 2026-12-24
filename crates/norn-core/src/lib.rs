@@ -17,6 +17,7 @@ pub mod explore;
 pub mod flows;
 pub mod handoff;
 pub mod input;
+pub mod installs;
 pub mod mask;
 pub mod model;
 pub mod msi;

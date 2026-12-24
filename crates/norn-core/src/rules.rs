@@ -146,6 +146,21 @@ pub struct RuleDef {
     pub needs_sources: Vec<String>,
     /// From how many repetitions on the detectors for series report one.
     pub repeat: Option<Repeat>,
+    /// The rule reports that an installation failed, and how exactly it says
+    /// why: of the findings of one attempt the most exact is the main one.
+    pub installation: Option<Exactness>,
+}
+
+/// How exactly a rule says why an installation failed, best first.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Exactness {
+    /// The step of the installer that failed.
+    Action,
+    /// The exit code of the installer.
+    ExitCode,
+    /// That it failed: the toolkit around the installer, or the agent.
+    Result,
 }
 
 #[derive(Debug, Deserialize, Clone)]

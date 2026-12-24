@@ -101,6 +101,10 @@ pub struct Hit {
     pub confidence: Option<crate::assess::Confidence>,
     /// Lines of a vaguer rule about the same thing: evidence, not counted.
     pub also: Vec<usize>,
+    /// Rule of the more exact finding about the same failed attempts.
+    pub under: Option<usize>,
+    /// The hit it belongs to, see [`crate::installs`].
+    pub belongs_to: Option<usize>,
 }
 
 impl Hit {
@@ -118,6 +122,8 @@ impl Hit {
             proof: None,
             confidence: None,
             also: Vec::new(),
+            under: None,
+            belongs_to: None,
         }
     }
     /// Every line of the finding: counted ones and those taken over.
@@ -721,6 +727,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     remediation_hits(&rules, &events, &remediations, &mut hits);
     crate::repeats::remediation_hits(&rules, &events, &remediations, tz.local_only, &mut hits);
     link_windows(&rules, &events, &mut hits);
+    let attempts = crate::installs::Attempts::of(&fr.flows, &events);
+    crate::installs::part(&rules, &attempts, &mut hits);
     assess::assess(
         &rules,
         &events,
@@ -739,6 +747,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             std::cmp::Reverse(h.count),
         )
     });
+    crate::installs::join(&rules, &attempts, &mut hits);
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
@@ -1555,9 +1564,12 @@ pub(crate) fn judged(
     detectors(&rules, &events, &fr, &[], ds, &mut hits);
     crate::repeats::hits(&rules, &events, &fr.flows, false, &mut hits);
     link_windows(&rules, &events, &mut hits);
+    let attempts = crate::installs::Attempts::of(&fr.flows, &events);
+    crate::installs::part(&rules, &attempts, &mut hits);
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
     crate::msi::name_actions(&rules, &events, &mut hits);
+    crate::installs::join(&rules, &attempts, &mut hits);
     (rules, events, hits)
 }
 

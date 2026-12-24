@@ -271,6 +271,21 @@ pub struct Finding {
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,
+    /// The main finding of the same failed installation; none if this is a main
+    /// finding itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub belongs_to: Option<BelongsTo>,
+    /// Positions of the findings that belong to this one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<usize>,
+}
+
+/// The main finding another one belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BelongsTo {
+    /// Position in the list of findings, from 0.
+    pub finding: usize,
+    pub rule_id: String,
 }
 
 /// Hits of a finding on one day (local date of the device).

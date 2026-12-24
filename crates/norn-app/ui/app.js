@@ -400,7 +400,7 @@ function renderSummary() {
       ${chip(report.gaps.length, "w", report.gaps.length === 1 ? "gap" : "gaps", "sources")}
       ${chip(s.context, "i", "info")}
       <span class="chip muted">${s.events} entries · ${s.files} files</span>
-    </div>${s.coverage ? `<div class="muted">Not covered completely: ${esc(s.coverage)}</div>` : ""}`;
+    </div>${s.belonging ? `<div class="muted">Main findings only: ${s.belonging} more belong${s.belonging === 1 ? "s" : ""} to ${s.belonging === 1 ? "one of them" : "them"}</div>` : ""}${s.coverage ? `<div class="muted">Not covered completely: ${esc(s.coverage)}</div>` : ""}`;
 }
 $("summary").addEventListener("click", (e) => {
   const c = e.target.closest("[data-goto]");
@@ -496,8 +496,14 @@ function perDayHtml(f) {
   const text = `${days[0].date} to ${days[days.length - 1].date}${top.count ? `, most on ${top.date} (${top.count})` : ""}${f.earlier_hits ? `, ${f.earlier_hits} before that` : ""}${days.some((d) => !d.covered) ? "; hatched: its logs do not cover the day" : ""}`;
   return `<dt>Per day</dt><dd class="perday"><svg class="days" width="${days.length * W}" height="${H}" viewBox="0 0 ${days.length * W} ${H}" role="img" aria-label="Hits per day">${cols}</svg><span class="muted">${esc(text)}</span></dd>`;
 }
+// findings of the same failed installation stand in the card of the main one
+function partsHtml(f) {
+  const parts = f.parts || [];
+  if (!parts.length) return "";
+  return `<div class="muted">Also reported for this failed installation:</div>${parts.map((i) => findingCard(report.findings[i], i)).join("")}`;
+}
 function findingCard(f, i) {
-  const id = `${f.rule_id}|${f.subject || ""}`;
+  const id = `${f.rule_id}|${f.subject || ""}${f.belongs_to ? "|" + f.belongs_to.rule_id : ""}`;
   const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${headSources(f)}${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
   const details = `<dl>
       ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
@@ -509,13 +515,14 @@ function findingCard(f, i) {
     </dl>`;
   const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
-    ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}`;
-  return fold("f:" + id, f.severity === "blocker", head, body, `card ${f.severity}" data-fi="${i}`);
+    ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}
+    ${partsHtml(f)}`;
+  return fold("f:" + id, f.severity === "blocker" && !f.belongs_to, head, body, `card ${f.severity}" data-fi="${i}`);
 }
 
 function renderFindings() {
   const out = [];
-  const bySev = (sev) => report.findings.map((f, i) => [f, i]).filter(([f]) => f.severity === sev);
+  const bySev = (sev) => report.findings.map((f, i) => [f, i]).filter(([f]) => f.severity === sev && !f.belongs_to);
   const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev}`) : "";
   const [gErr, gWarn, gInfo, gNoise] = GROUPS;
   const errs = bySev("blocker");

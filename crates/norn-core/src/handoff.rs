@@ -323,7 +323,7 @@ pub fn blocker_windows(
     for h in a
         .hits
         .iter()
-        .filter(|h| h.severity(&a.rules) == Severity::Blocker)
+        .filter(|h| h.severity(&a.rules) == Severity::Blocker && h.belongs_to.is_none())
         .take(10)
     {
         let r = &a.rules[h.rule];

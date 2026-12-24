@@ -1228,6 +1228,90 @@ fn a_failed_msi_action_is_no_error_code() {
     }
 }
 
+/// Findings of one failed installation stand under the main one; the head
+/// counts main findings and says so, and the JSON keeps all of them (#118).
+#[test]
+fn findings_of_one_failed_installation_stand_together() {
+    let app = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let line = |i: usize, m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:{i:02}.0000000+000\" date=\"12-16-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n")
+    };
+    let toolkit = [
+        line(1, "[Contoso_App_1.0] install started."),
+        line(2, &format!("The folder is C:\\Windows\\IMECache\\{app}_1")),
+        line(
+            3,
+            "Executing [msiexec.exe /i \"a.msi\" /L*V \"C:\\Logs\\app_msi.log\"]",
+        ),
+        line(
+            9,
+            "[Contoso_App_1.0] install failed in [7.1] seconds with exit code [1603].",
+        ),
+    ]
+    .concat();
+    let msi = "=== Verbose logging started: 12/16/2026  10:00:04  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nAction ended 10:00:05: CA_WriteLicense. Return value 3.\r\nAction ended 10:00:05: INSTALL. Return value 3.\r\n";
+    let input = tmp("one-installation").join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[
+            (
+                "Logs/Contoso_PSAppDeployToolkit_Install.log",
+                toolkit.into_bytes(),
+            ),
+            ("Logs/app_msi.log", msi.as_bytes().to_vec()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [true, false] {
+        let r = crate::report::build(&a, masked);
+        let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+        let list = json["findings"].as_array().unwrap();
+        let at = |id: &str| {
+            let i = list.iter().position(|f| f["rule_id"] == id);
+            i.unwrap_or_else(|| panic!("no {id}"))
+        };
+        let main = at("MSI-RETURN-VALUE-3");
+        let parts = [at("WIN32-EXIT-1603"), at("PSADT-EXIT-FAILED")];
+        assert!(list[main].get("belongs_to").is_none());
+        assert_eq!(list[main]["parts"].as_array().unwrap().len(), 2);
+        for i in parts {
+            assert_eq!(list[i]["belongs_to"]["finding"], main);
+            assert_eq!(list[i]["belongs_to"]["rule_id"], "MSI-RETURN-VALUE-3");
+            assert!(list[i]["evidence"]
+                .as_array()
+                .is_some_and(|e| !e.is_empty()));
+        }
+        let s = &json["summary"];
+        assert_eq!((&s["blockers"], &s["belonging"]), (&1.into(), &2.into()));
+
+        let md = crate::render::markdown(&r);
+        let html = crate::render::html(&r);
+        for (name, text, says) in [
+            ("md", &md, "1 blockers, 0 warnings, 0 context, 0 noise (main findings only, 2 more belong to them)"),
+            ("html", &html, "Findings: main findings only, 2 more belong to them."),
+            ("llm", &crate::render::llm(&r), "(main findings only, 2 more belong to them)"),
+        ] {
+            assert!(text.contains(says), "{name}: {text}");
+            let of = |x: usize| {
+                let title = list[x]["title"].as_str().unwrap();
+                text.find(title).unwrap_or_else(|| panic!("{name}: {title}"))
+            };
+            assert!(parts.iter().all(|&p| of(p) > of(main)), "{name}");
+        }
+        assert_eq!(md.matches("\n### ").count(), 1, "{md}");
+        assert_eq!(
+            md.matches("**Also reported for this failed installation: ")
+                .count(),
+            2
+        );
+    }
+}
+
 /// The time note names every source an offset was taken from (#61).
 #[test]
 fn time_note_names_both_sources() {

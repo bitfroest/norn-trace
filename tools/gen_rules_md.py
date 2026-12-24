@@ -41,6 +41,9 @@ out = ["# Rules", "",
        "  confidence: probable        # confirmed | probable | possible: how well a hit supports the cause",
        "  repeat: { count: 5, days: 7 } # for the detectors of series: from how many on; days is not used for",
        "                               #   remediations, they count runs in a row",
+       "  installation: exit-code     # optional: reports a failed installation: action | exit-code | result, how exactly",
+       "                               #   it says why; per attempt the most exact finding is the main one, the others",
+       "                               #   stand under it",
        "  restart: true               # optional: say whether Windows was restarted afterwards",
        "  network: true               # optional: name the proxy settings found in the package",
        "  code_context: windows-update # optional: code table of the component, shown after the general text",
@@ -75,6 +78,8 @@ for r in rules:
         out.append(f"- Source: `{m['source']}`")
     if m.get("context"):
         out.append(f"- Context: {m['context']}")
+    if r.get("installation"):
+        out.append(f"- Failed installation: {r['installation']}")
     if r.get("detector"):
         out.append(f"- Detector: `{r['detector']}`")
     out.append(f"- Cause: {r['cause']}")

@@ -286,7 +286,7 @@ pub struct FlowResult {
     pub agent_starts: Vec<usize>,
 }
 
-fn is_app_source(src: &str) -> bool {
+pub(crate) fn is_app_source(src: &str) -> bool {
     matches!(
         src,
         "appworkload" | "intunemanagementextension" | "appactionprocessor"
@@ -946,6 +946,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
     }
     out.retain(|f| !f.steps.is_empty());
+    crate::installs::assign_msi_logs(events, &out, &mut subject);
     out.sort_by_key(|f| (outcome_rank(&f.outcome), std::cmp::Reverse(f.steps.len())));
     FlowResult {
         flows: out,
@@ -997,6 +998,36 @@ pub fn package_names(events: &[Event]) -> BTreeMap<String, String> {
 /// The name of the package per event with the exit code of a session.
 pub fn package_runs(events: &[Event]) -> BTreeMap<usize, String> {
     package_sessions(events).1
+}
+
+/// Per line with the exit code of a package the line its session begins with.
+pub(crate) fn package_starts(events: &[Event]) -> HashMap<usize, usize> {
+    let r = re();
+    // file and process -> first line, and whether the start itself was seen
+    let mut open: HashMap<(&str, &str), (usize, bool)> = HashMap::new();
+    let mut out = HashMap::new();
+    for e in events.iter().filter(|e| e.source == "psadt") {
+        let key = (e.file.as_str(), e.thread.as_str());
+        if r.psadt_exit.is_match(e.first_line()) {
+            out.extend(open.remove(&key).map(|(start, _)| (e.idx, start)));
+        } else if r.psadt_start.is_match(&e.message) {
+            let start = open.get(&key).filter(|(_, seen)| !seen);
+            open.insert(key, (start.map_or(e.idx, |s| s.0), true));
+        } else if r.psadt_divider.is_match(e.first_line()) {
+            open.insert(key, (e.idx, false));
+        }
+    }
+    out
+}
+
+/// The apps whose package folder a text names.
+pub(crate) fn package_folders(text: &str) -> Vec<String> {
+    // cheap test first: the logs of the Windows Installer are long
+    if !text.contains("IMECache") && !text.contains("imecache") {
+        return Vec::new();
+    }
+    let all = re().imecache.captures_iter(text);
+    all.map(|c| c[1].to_lowercase()).collect()
 }
 
 /// The user a line of a package log names as the one it runs as.

@@ -413,8 +413,8 @@ fn run_analyze(
         let s = &rep.summary;
         println!("{}", s.verdict);
         println!(
-            "Active: {} blockers, {} warnings · all: {} blockers, {} warnings, {} context · noise {} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
-            s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, s.flows, norn_core::render::failed_count(s), rep.gaps.len(), s.events, s.files, s.duration_ms
+            "Active: {} blockers, {} warnings · all: {} blockers, {} warnings, {} context · noise {}{} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
+            s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, match norn_core::render::counted(s).as_str() { "" => String::new(), t => format!(" ({t})") }, s.flows, norn_core::render::failed_count(s), rep.gaps.len(), s.events, s.files, s.duration_ms
         );
         for x in rep
             .remediations
@@ -426,7 +426,7 @@ fn run_analyze(
         for f in rep
             .findings
             .iter()
-            .filter(|f| f.severity == norn_core::model::Severity::Blocker)
+            .filter(|f| f.severity == norn_core::model::Severity::Blocker && f.belongs_to.is_none())
             .take(10)
         {
             println!(
@@ -444,6 +444,9 @@ fn run_analyze(
             }
             if !f.sources.is_empty() {
                 println!("      source: {}", report::source_line(f));
+            }
+            for x in f.parts.iter().filter_map(|&i| rep.findings.get(i)) {
+                println!("      also reported: {} ({}×)", x.title, x.count);
             }
         }
         if !mask {

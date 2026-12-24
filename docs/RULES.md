@@ -35,6 +35,9 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   confidence: probable        # confirmed | probable | possible: how well a hit supports the cause
   repeat: { count: 5, days: 7 } # for the detectors of series: from how many on; days is not used for
                                #   remediations, they count runs in a row
+  installation: exit-code     # optional: reports a failed installation: action | exit-code | result, how exactly
+                               #   it says why; per attempt the most exact finding is the main one, the others
+                               #   stand under it
   restart: true               # optional: say whether Windows was restarted afterwards
   network: true               # optional: name the proxy settings found in the package
   code_context: windows-update # optional: code table of the component, shown after the general text
@@ -221,6 +224,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Installation stopped: a newer version is already installed**
 
+- Failed installation: action
 - Detector: `msi_newer_version`
 - Cause: The Windows Installer package stopped because it found a newer version of the product. Without the message of the installer this follows from the name of the failed action only, and the vendor chooses that name.
 - Fix: Compare the installed version (Apps & features, or the uninstall key in the registry) with the one in the assignment. If the newer one is wanted, update or retire the assigned app and let its detection rule accept newer versions; otherwise remove the newer one first.
@@ -231,6 +235,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **MSI action failed (Return value 3)**
 
 - Match: `(?:Return value|Rückgabewert) 3\b`
+- Failed installation: action
 - Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation; the lines before it show why. The 3 is the result of the action (failed), not an error code.
 - Fix: In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem).
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
@@ -240,6 +245,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **PSAppDeployToolkit: error in the deploy script (60001)**
 
 - Match: `(?i)(exit code \[60001\]|lpExitCode[: ]+60001\b|lpExitCode: 60001 of app)`
+- Failed installation: result
 - Cause: PSADT exit code 60001: 'An error occurred in Invoke-AppDeployToolkit.ps1. Check your script syntax use.' The deploy script aborted with an exception.
 - Fix: Open the app's PSADT log (…_PSAppDeployToolkit_Install.log in the IME log folder or C:\Windows\Logs\Software) and read the last error message before the abort.
 - Ref: <https://psappdeploytoolkit.com/docs/reference/exit-codes>
@@ -250,6 +256,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 - Match: `(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]`
 - Not: `(?i)exit code \[(3010|1641|60001)\]`
+- Failed installation: result
 - Cause: The PSADT package exited with an error code.
 - Fix: In the PSADT log, read the lines before 'exit code'; look up the code (norn-trace codes <code>).
 - Ref: <https://psappdeploytoolkit.com/docs/reference/exit-codes>
@@ -290,6 +297,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Installation aborted with exit code 1603 (fatal error)**
 
 - Match: `(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)`
+- Failed installation: exit-code
 - Cause: Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. Common causes: missing prerequisite, a running process locking files, missing permissions in SYSTEM context, a failed custom action.
 - Fix: Check the installer's MSI log (msiexec /l*v) and find the first line with 'Return value 3'; the action just before it is usually the cause. Test the install command locally as SYSTEM (psexec -s).
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
@@ -299,6 +307,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Another version of the product is already installed (1638)**
 
 - Match: `(?i)(lpExitCode[: ]+1638\b|error status: 1638\b|exit code \[1638\])`
+- Failed installation: exit-code
 - Cause: ERROR_PRODUCT_VERSION: another version of this product is already installed; a side-by-side or downgrade installation is not possible.
 - Fix: Uninstall the old version first (supersedence with 'Uninstall previous version' or an uninstall step in the package) and verify that the detection rule targets the new version.
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
@@ -308,6 +317,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Unmapped exit code: Intune treats the installation as failed**
 
 - Match: `(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)`
+- Failed installation: result
 - Cause: The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping).
 - Fix: Look up the exit code (norn-trace codes <code>). If it is a legitimate vendor success code, add it under Return codes in Intune; otherwise look for the cause in the installer log (MSI/PSADT).
 - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32>
@@ -576,6 +586,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Another installation was in progress (1618)**
 
 - Match: `(?i)(lpExitCode[: ]+1618\b|error status: 1618\b|exit code \[1618\])`
+- Failed installation: exit-code
 - Cause: ERROR_INSTALL_ALREADY_RUNNING: another Windows Installer installation was active (e.g. Windows Update, another app or a user setup).
 - Fix: Usually resolves itself on the next attempt (by default Intune treats 1618 as 'Retry'). If it recurs, check dependencies/ordering and look for hung msiexec processes.
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
