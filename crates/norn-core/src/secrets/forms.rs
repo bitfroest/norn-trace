@@ -26,6 +26,7 @@ struct Forms {
     p_switch: Regex,
     prose: Regex,
     prose_here: Regex,
+    property: Regex,
     prefixed: Regex,
 }
 
@@ -82,6 +83,8 @@ fn forms() -> &'static Forms {
         p_switch: re(r#"(?i)(?:^|[\s"'`(,;])(?:--?|/)p(?:[ \t]+|[:=])(\\*["'])?"#),
         prose: re(&prose_form()),
         prose_here: re(&format!("^(?:{})", prose_form())),
+        // a verbose installer log: `PROPERTY CHANGE: Adding NAME property. Its value is '`
+        property: re(r#"(?i)([^\s"']+) property\. Its (?:current )?value is '"#),
         // access tokens whose issuer marks them with a prefix
         prefixed: re(concat!(
             r"\b(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}",
@@ -874,6 +877,83 @@ impl<'a> Told<'a> {
         let word = || &s[start..start + word_len(&s[start..])];
         end > start && (secret_like(&s[start..judged]) || (open && secret_like(word())))
     }
+}
+
+/// Between the values of a property that is modified.
+const NEW_VALUE: &str = "'. Its new value: '";
+
+/// `Adding NAME property. Its value is '<value>'.` and the sentences for a
+/// property that is modified or deleted, in a verbose log of the Windows
+/// Installer. Runs behind the steps for named values, so none of them loses a
+/// name to it.
+pub(super) fn mask_property_changes(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut found = forms().property.captures_iter(s).peekable();
+    while let Some(c) = found.next() {
+        let (Some(all), Some(property)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        let near = &property.as_str()[super::near_end(property.as_str())..];
+        let name = super::pats().name_end.captures(near).and_then(|c| c.get(1));
+        let Some(name) = name.filter(|n| is_secret_name(near, n.start(), n.as_str())) else {
+            continue;
+        };
+        // no further than to the next sentence of this kind: read once
+        let next = found.peek().and_then(|n| n.get(0));
+        let text = &s[all.end()..next.map_or(s.len(), |n| n.start())];
+        let text = &text[..property_end(text)];
+        let mut start = all.end();
+        for v in text.rsplitn(2, NEW_VALUE).collect::<Vec<_>>().iter().rev() {
+            if is_value(v) {
+                out.redact(start, start + v.len(), &kind_of(name.as_str()));
+            }
+            start += v.len() + NEW_VALUE.len();
+        }
+    }
+    out.done()
+}
+
+/// Where the last value of such a sentence ends: at the last `'.` of its line
+/// (the value may hold quotes itself), or at a line below that ends with one.
+/// Without it the line is all of it.
+fn property_end(text: &str) -> usize {
+    let line = &text[..line_len(text)];
+    // line breaks written with escapes
+    let escaped = ["'.\\r", "'.\\n"].iter().filter_map(|e| line.find(e));
+    let line = &line[..escaped.min().map_or(line.len(), |i| i + 2)];
+    let closes = |t: &str| {
+        let last = t.rfind("'.")?;
+        (!t[last..].starts_with(NEW_VALUE)).then_some(last)
+    };
+    if let Some(end) = closes(line) {
+        return end;
+    }
+    // the first piece is the end of the line itself
+    let mut at = line.len();
+    for below in text[at..]
+        .split_inclusive('\n')
+        .take(super::BELOW_LINES + 1)
+    {
+        let first = at == line.len();
+        let own = super::pats().entry.is_match(below) || starts_entry(below);
+        if !first && (own || at > super::BELOW_BYTES) {
+            break;
+        }
+        let t = below.trim_end();
+        if !first && t.ends_with("'.") {
+            return at + t.len() - 2;
+        }
+        at += below.len();
+    }
+    let line = line.trim_end();
+    line.strip_suffix('\'').unwrap_or(line).len()
+}
+
+/// A line of an installer log with an entry of its own.
+fn starts_entry(line: &str) -> bool {
+    ["MSI (", "Property(", "Action "]
+        .iter()
+        .any(|b| line.starts_with(b))
 }
 
 /// Length of a value in URL-encoded text (`password%3D<value>%26…`).

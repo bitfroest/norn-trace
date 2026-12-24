@@ -2351,3 +2351,123 @@ fn values_that_are_judged_again_take_linear_time() {
     takes_linear_time("", &format!("net user b '{S} /pass:\"{S}\n"), "");
     takes_linear_time("", &format!("the {P} is \"{S} net user b '{S} "), "");
 }
+
+// ---- #105: changes of a property in a verbose installer log
+
+/// The three sentences of the installer, for a property and its value(s).
+fn property_changes(name: &str, v: &str) -> [String; 3] {
+    let at = "MSI (s) (5C:44) [10:00:00:123]: PROPERTY CHANGE:";
+    [
+        format!("{at} Adding {name} property. Its value is '{v}'."),
+        format!(
+            "{at} Modifying {name} property. Its current value is '{v}'. Its new value: '{v}'."
+        ),
+        format!("{at} Deleting {name} property. Its current value is '{v}'."),
+    ]
+}
+
+#[test]
+fn a_changed_property_named_like_a_secret() {
+    let r = "<redacted:password>";
+    for name in [
+        "PASSWORD",
+        "DBPASSWORD",
+        "Sql_Pwd",
+        "SERVICE_PASSWORD2",
+        "PW",
+    ] {
+        // also a value that holds quotes, blanks or the end of the sentence
+        for v in [
+            S.to_string(),
+            format!("{S} it's"),
+            format!("a'. {S}"),
+            format!("'{S}'"),
+        ] {
+            for (text, expected) in property_changes(name, &v)
+                .iter()
+                .zip(property_changes(name, r))
+            {
+                for end in ["", "\r\nMSI (s) (5C:44): it's 'done'.", "\nnext"] {
+                    becomes(&format!("{text}{end}"), &format!("{expected}{end}"));
+                }
+            }
+        }
+    }
+    let [m, ..] = property_changes("CLIENT_SECRET", S);
+    assert!(gone(&m, S).ends_with("'<redacted:clientsecret>'."));
+}
+
+/// Several of them in one line, as in JSON or in a CMTrace record.
+#[test]
+fn changed_properties_on_one_line() {
+    let all = |v: &str| property_changes("PASSWORD", v).join("\\r\\n") + "\\r\\nit's 'done'.";
+    becomes(&all(S), &all("<redacted:password>"));
+    let mixed = |v: &str| {
+        let [a, ..] = property_changes("PASSWORD", v);
+        let [_, b, _] = property_changes("INSTALLDIR", "C:\\Program Files\\Tool");
+        format!("<![LOG[{a} {b}]LOG]!><time=\"10:00:00.000\" date=\"12-20-2026\">\nit's 'on'.")
+    };
+    becomes(&mixed(S), &mixed("<redacted:password>"));
+}
+
+#[test]
+fn a_changed_property_over_several_lines_or_cut_off() {
+    let r = "<redacted:password>";
+    let text = format!("one\r\n{S}\r\nthree");
+    for (t, e) in property_changes("PASSWORD", &text)
+        .iter()
+        .zip(property_changes("PASSWORD", r))
+    {
+        becomes(&format!("{t}\r\nnext 'x'."), &format!("{e}\r\nnext 'x'."));
+    }
+    // never closed: the line, not the entries behind it
+    let [t, ..] = property_changes("PASSWORD", S);
+    let cut = &t[..t.len() - 2];
+    let kept = cut.replace(S, r);
+    for next in [
+        "",
+        "\r\nMSI (s) (5C:44): 'x'.",
+        "\n2026-12-20 10:00:00 'x'.",
+        "\nProperty(S): A = 'x'.",
+    ] {
+        becomes(&format!("{cut}{next}"), &format!("{kept}{next}"));
+    }
+    becomes(&format!("{cut}'"), &format!("{kept}'"));
+}
+
+#[test]
+fn other_properties_and_hidden_values_stay() {
+    for name in ["INSTALLDIR", "BYPASS", "PublicKeyToken", "PASSWORDPOLICY"] {
+        property_changes(name, "C:\\Tool\\it's")
+            .iter()
+            .for_each(|t| same(t));
+    }
+    for v in [
+        "**********",
+        "",
+        "none",
+        "<redacted:password>",
+        "<redacted:token>",
+    ] {
+        property_changes("PASSWORD", v).iter().for_each(|t| same(t));
+    }
+    same("the password property. Its value is not logged");
+}
+
+#[test]
+fn changed_properties_take_linear_time() {
+    let [a, b, c] = property_changes("PASSWORD", S);
+    let open = a.trim_end_matches("'.");
+    for form in [
+        &a,
+        &format!("{b} "),
+        &format!("{c}\n"),
+        open,
+        &format!("{open}\n"),
+    ] {
+        takes_linear_time("", form, "");
+    }
+    takes_linear_time(open, "'. Its new value: '", "");
+    takes_linear_time(open, "x\n", "");
+    takes_linear_time("", " property. Its value is '", "");
+}
