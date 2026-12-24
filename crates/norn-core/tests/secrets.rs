@@ -2634,9 +2634,46 @@ fn an_open_value_by_position_ends_before_a_field() {
             let glued = format!("{command}\"{r}{rest}=\"5\"");
             becomes(&glued, &format!("{command}\"{r}\"5\""));
         }
+        // behind any other placeholder it may be the rest of a password, even
+        // when it is made of letters only
+        for other in ["<user-3>", "<redacted:token>"] {
+            for rest in ["status", "2026"] {
+                let glued = format!("{command}\"{other}{rest}=\"5\" and more");
+                becomes(&glued, &format!("{command}\"{r}\"5\" and more"));
+            }
+        }
         // a secret of its own behind that field
         let two = format!("{command}\"{S} status=\"5\" pwd=\"{S}\"");
         becomes(&two, &format!("{command}\"{r} status=\"5\" pwd=\"{r}\""));
+    }
+}
+
+/// The name of a field glued to a password that is replaced already is no part
+/// of it: it stays (#114). Whatever else stands there still goes.
+#[test]
+fn the_name_of_a_field_glued_to_a_replaced_password_stays() {
+    let r = "<redacted:password>";
+    for command in ["net use z: \\\\host\\share ", "net user bob "] {
+        for field in [
+            "status=\"5\"",
+            "exit-code: \"-5\" and more",
+            "a.b_c = \"5\"",
+        ] {
+            same(&format!("{command}\"{r}{field}"));
+        }
+        same(&format!("{command}'{r}status='5' x"));
+    }
+}
+
+/// No name, or a digit in it: it can be the rest of the password.
+#[test]
+fn what_is_no_plain_name_behind_a_replaced_password_goes() {
+    let r = "<redacted:password>";
+    for command in ["net use z: \\\\host\\share ", "net user bob "] {
+        for rest in ["status2=", "a#b=", "Zk7#vQ2pLm status#x="] {
+            let glued = format!("{command}\"{r}{rest}\"5\" and more");
+            becomes(&glued, &format!("{command}\"{r}\"5\" and more"));
+        }
     }
 }
 
@@ -2658,4 +2695,5 @@ fn open_values_by_position_before_a_field_take_linear_time() {
     takes_linear_time("", "net user b \"a ", "");
     takes_linear_time("", &format!("net user b \"{S} c=\"5\" "), "");
     takes_linear_time("", "net user b \"<redacted:password>c=\"5\" ", "");
+    takes_linear_time("net user b \"<redacted:password>", "c", "=\"5\"");
 }
