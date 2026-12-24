@@ -4,8 +4,8 @@
 //! left alone is not read again for the next match.
 
 use super::{
-    at_record_end, cut_at_name, ends_at_name, error_code, harmless, is_masked_name, is_secret_name,
-    kind_of, line_len, quoted, value_len, word_len, Put, ID, KEYS, LINE_END, SHORT,
+    at_record_end, before_field, cut_at_name, ends_at_name, error_code, harmless, is_masked_name,
+    is_secret_name, kind_of, line_len, quoted, value_len, word_len, Put, ID, KEYS, LINE_END, SHORT,
 };
 use regex::Regex;
 use std::sync::OnceLock;
@@ -742,6 +742,40 @@ fn line_before_names(v: &str) -> usize {
         .map(|m| m.start());
     let end = first.min().unwrap_or(line.len());
     line[..end].trim_end_matches([' ', '\t']).len()
+}
+
+/// A password by position that was never closed and ends at the quote of a field
+/// behind it, see `before_field`. A step of its own behind all others: the value
+/// may hold the name of another secret, whose value has to be replaced before
+/// that name goes.
+pub(super) fn mask_open_positional(s: &str, put: Put) -> Option<String> {
+    let mut out = Out::new(s, put);
+    let mut pos = 0;
+    // end of a value that was left alone, and how often the search began in it
+    let (mut outer, mut inside) = (0, 0);
+    while let Some(c) = forms().net.captures_at(s, pos) {
+        let start = c.get(0).map_or(pos, |m| m.end());
+        let quote = c.get(1).map(|m| m.as_str());
+        pos = start + value_len(s, start, quote);
+        if let Some(end) = quote.and_then(|q| before_field(s, start, pos, q)) {
+            let v = &s[start..end];
+            if !v.starts_with(['/', '*']) && is_value(v) {
+                out.redact(start, end, "password");
+                pos = end;
+                continue;
+            }
+        }
+        if start >= outer {
+            (outer, inside) = (pos, 0);
+        }
+        // the text may hold another command: the search begins a bounded number
+        // of times inside one such value
+        inside += 1;
+        if inside <= super::DOUBTFUL {
+            pos = start;
+        }
+    }
+    out.done()
 }
 
 /// `-p <password>` within this distance of `-u <user>`, on the same line.

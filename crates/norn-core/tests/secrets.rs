@@ -2587,3 +2587,64 @@ fn names_with_the_id_of_a_merge_module_take_linear_time() {
         takes_linear_time("", &form, "");
     }
 }
+
+// ---- #107: an open password by position before a field in quotes
+
+/// A password by position that is never closed ends at the quote of a field
+/// behind it: it goes up to the name of that field, which stays with its value.
+#[test]
+fn an_open_value_by_position_ends_before_a_field() {
+    let r = "<redacted:password>";
+    for command in [
+        "net use z: \\\\host\\share ",
+        "net use \\\\host\\share ",
+        "net user bob ",
+    ] {
+        for field in [
+            "status=\"5\"",
+            "status = \"5\" and more",
+            "exit-code: \"-5\"",
+            "PublicKeyToken=\"b77a5c561934e089\"",
+            "/add status=\"5\"",
+            "result=\"it's done\", id=\"7\"",
+        ] {
+            for v in [S.to_string(), format!("{S} it's"), format!("{S} and more")] {
+                let name = field.trim_start_matches("/add ");
+                becomes(
+                    &format!("{command}\"{v} {field}"),
+                    &format!("{command}\"{r} {name}"),
+                );
+            }
+        }
+        let single = format!("{command}'{S} status='5' x");
+        becomes(&single, &format!("{command}'{r} status='5' x"));
+        let json = format!("{command}\"{S} {{\"id\": 5}}");
+        becomes(&json, &format!("{command}\"{r}\"id\": 5}}"));
+        // glued to it: no telling where the name begins
+        gone(&format!("{command}\"{S}=\"5\""), S);
+        // the name of a field glued to a replaced value stays
+        same(&format!("{command}\"{r}status=\"5\""));
+        // a secret of its own behind that field
+        let two = format!("{command}\"{S} status=\"5\" pwd=\"{S}\"");
+        becomes(&two, &format!("{command}\"{r} status=\"5\" pwd=\"{r}\""));
+    }
+}
+
+/// A quote that closes something is no beginning of a password: the text behind
+/// it stays, and the value of a name in it still goes.
+#[test]
+fn a_closing_quote_behind_a_command_begins_no_value() {
+    same("he ran \"net user bob \" with status=\"5\" twice");
+    same("he ran 'net use z: \\\\host\\share ' and got result='x'");
+    let text = format!("he ran \"net user bob \" with id=\"5\" and pwd=\"{S}\"");
+    becomes(&text, &text.replace(S, "<redacted:password>"));
+}
+
+#[test]
+fn an_open_value_by_position_before_fields_takes_linear_time() {
+    takes_linear_time("", "net user b 'a ", "' x");
+    takes_linear_time("", "net user b \"a ", "");
+    takes_linear_time("", "net user b \"a c=\"5\" ", "");
+    takes_linear_time("net user b \"", "a c=", "\"5\"");
+    takes_linear_time("", &format!("net user b \"{S} c=\"5\" "), "");
+}
