@@ -96,6 +96,10 @@ impl<'a> Calendar<'a> {
         for d in hits.iter().filter_map(|e| self.clock.day(e)) {
             *per.entry(d).or_default() += 1;
         }
+        // no hit with a time: a bar without one would say there was none
+        if per.is_empty() {
+            return (Vec::new(), 0);
+        }
         let spans: Vec<_> = sources
             .iter()
             .filter_map(|s| self.logs.get(s))
@@ -231,6 +235,10 @@ mod tests {
         assert_eq!(s.matches("class=\"none\"").count(), 2);
         assert_eq!(s.matches("class=\"nolog\"").count(), 4);
         assert!(s.contains("2026-12-05: 2 hits") && s.contains("2026-12-03: 1 hit<"));
+        // hits without a time give no bar
+        let mut open = ev[1].clone();
+        (open.local, open.utc) = (None, None);
+        assert_eq!(c.count(&[&open], &["ime"]), (vec![], 0));
         // the other log covers all of it
         let (days, _) = c.count(&[&ev[0]], &["system", "ime"]);
         assert_eq!(text(&days), "10000000");

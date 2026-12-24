@@ -238,7 +238,8 @@ pub struct Finding {
     /// Last success of the same thing in the package, if one is recorded.
     pub last_success: Option<String>,
     /// Hits per day over the period of the package, at most its last 60 days;
-    /// empty if it covers one day only. Hits without a time are in none.
+    /// empty if it covers one day only or no hit has a time. Hits without a time
+    /// are in none.
     pub per_day: Vec<DayCount>,
     /// Hits before the first of these days.
     pub earlier_hits: usize,
