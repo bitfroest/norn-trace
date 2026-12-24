@@ -4482,6 +4482,135 @@ fn reports_show_every_attempt() {
     assert!(md.contains("dependency: Fabrikam Runtime (installed first)"));
 }
 
+/// The short timeline of a package: repeats are one row, a failure and its later
+/// success name each other, and every report shows it (#71).
+#[test]
+fn key_events_tell_what_happened() {
+    let id = |n: u8| format!("11111111-aaaa-4bbb-8ccc-00000000000{n}");
+    let attempt = |n: u8, hour: u8, code: u32, state: &str| {
+        let means = if code == 0 { "Success" } else { "Failed" };
+        [
+            ("00:00", format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {} and version: 1.", id(n))),
+            ("01:00", format!("[Win32App] lpExitCode {code}")),
+            ("01:10", format!("[Win32App] lpExitCode is defined as {means}")),
+            ("01:20", format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: {state}.", id(n))),
+        ]
+        .iter()
+        .map(|(t, m)| ime_at(&format!("{hour:02}:{t}"), "AppWorkload", m))
+        .collect::<String>()
+    };
+    let apps = ime_at("00:30:00", "AppWorkload", "[Win32App] profile C:\\Users\\kimdoe\\AppData")
+        + &ime_at("00:31:00", "AppWorkload", &format!("Get policies = [{{\"Id\":\"{}\",\"Name\":\"Widget of kimdoe\",\"Version\":1,\"Intent\":3}}]", id(1)))
+        + &attempt(1, 1, 1603, "NotDetected")
+        + &attempt(1, 2, 1603, "NotDetected")
+        + &attempt(1, 3, 0, "Detected")
+        + &attempt(2, 6, 0, "NotDetected");
+    let run = |hour: u8, code: u8, after: &str| {
+        [
+            (0, format!("[HS] Processing policy with id = {}", id(8))),
+            (1, "[HS] exit code of the script is 1".into()),
+            (
+                2,
+                format!(
+                    "[HS] the pre-remdiation detection script compliance result for {} is False",
+                    id(8)
+                ),
+            ),
+            (5, format!("[HS] remediation script exit code is {code}")),
+            (
+                7,
+                format!(
+                    "[HS] the post detection script result for {} is {after}",
+                    id(8)
+                ),
+            ),
+        ]
+        .iter()
+        .map(|(s, m)| ime_at(&format!("{hour:02}:30:0{s}"), "HealthScripts", m))
+        .collect::<String>()
+    };
+    let health = run(4, 0, "False") + &run(5, 0, "True");
+    let input = tmp("key-events").join("d.zip");
+    let files = [
+        ("Logs/IME/AppWorkload.log", apps.into_bytes()),
+        ("Logs/IME/HealthScripts.log", health.into_bytes()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [true, false] {
+        let r = crate::report::build(&a, masked);
+        let at = |t: &str| format!("2026-12-20 {t} local");
+        let of = |kind: crate::keyevents::Kind| -> Vec<_> {
+            (r.key_events.iter().filter(|x| x.kind == kind))
+                .map(|x| {
+                    (
+                        x.time.clone().unwrap_or_default(),
+                        x.count,
+                        x.text.clone(),
+                        x.pair.clone(),
+                    )
+                })
+                .collect()
+        };
+        let row = |t: &str, n: usize, text: &str, pair: String| (at(t), n, text.to_string(), pair);
+        assert_eq!(
+            of(crate::keyevents::Kind::App),
+            [
+                row(
+                    "01:01:20",
+                    2,
+                    "Install failed (Exit code: 1603)",
+                    format!("succeeded later: {}", at("03:01:20"))
+                ),
+                row(
+                    "03:01:20",
+                    1,
+                    "Install succeeded (Exit code: 0)",
+                    format!("failed before: {}", at("02:01:20"))
+                ),
+                // a good exit code is not what failed
+                row(
+                    "06:01:20",
+                    1,
+                    "Install failed (Detection afterwards: NotDetected)",
+                    String::new()
+                ),
+            ]
+        );
+        let ran = of(crate::keyevents::Kind::Remediation);
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert!(
+            ran[0].3.starts_with("succeeded later: 2026-12-20 05:30:0"),
+            "{ran:?}"
+        );
+        assert!(
+            ran[1].3.starts_with("failed before: 2026-12-20 04:30:0"),
+            "{ran:?}"
+        );
+        assert!(!of(crate::keyevents::Kind::Finding).is_empty());
+        // oldest first, every row with its time
+        assert!(r.key_events.windows(2).all(|w| w[0].event <= w[1].event));
+        assert!(r.key_events.iter().all(|x| x.time.is_some()));
+        assert_eq!(r.key_events_left_out, 0);
+        for text in [crate::render::markdown(&r), crate::render::html(&r)] {
+            assert!(text.contains("Key events"), "{text}");
+            assert!(
+                text.contains(&format!("2× until {}", at("02:01:20"))),
+                "{text}"
+            );
+            assert_eq!(text.contains("kimdoe"), !masked);
+        }
+        assert_eq!(
+            times_without_zone(&serde_json::to_string(&r.key_events).unwrap()),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// A remediation without a name shows the query for its id and what tells it
 /// apart (#74): in the reports the ones that failed, in the data every one.
 #[test]

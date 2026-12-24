@@ -1,0 +1,32 @@
+# Event-log entries that belong to the short timeline of the report ("Key
+# events"). Restarts, app attempts, remediation runs and findings come from the
+# analysis itself (keyevents.rs), not from here.
+#
+#   kind     sync | update
+#   source   regex on the logical source name
+#   regex    the entries, on the message
+#   failed   of these, the ones that failed; all others succeeded
+#   text     what it was, in front of "succeeded" or "failed"
+#   code     group 1: error code, shown with a failure
+#   subject  group 1: name of what it was about
+#   key      group 1: tells one thing from another; entries with the same key and
+#            the same result are one row, a failure and a later success a pair
+#
+# An entry can only be found when the reader of the event logs keeps it
+# (`kept` in parse/evtx.rs).
+
+- kind: sync
+  source: '^evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider'
+  regex: '(?i)\[EventID 209\][^\n]*HRESULT=0x[0-9a-f]'
+  failed: '(?i)HRESULT=0x0*[1-9a-f]'
+  text: MDM sync
+  code: '(?i)HRESULT=(0x[0-9a-f]+)'
+
+- kind: update
+  source: '^evtx:system'
+  regex: '\[EventID (?:19|20)\] Microsoft-Windows-WindowsUpdateClient'
+  failed: '\[EventID 20\]'
+  text: Update installation
+  code: '(?i)errorCode=(0x[0-9a-f]+)'
+  subject: 'updateTitle=([^;\n]+)'
+  key: '(?i)updateGuid=\{?([0-9a-f-]{36})'
