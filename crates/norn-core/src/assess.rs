@@ -111,6 +111,10 @@ pub fn confidence(r: &Rule, h: &Hit) -> (Confidence, String) {
     }
     let why = match base {
         Confidence::Confirmed => "The entries themselves name the result and its reason.",
+        // a cause confirmed by an entry can stand above it: it is not what is meant
+        Confidence::Probable if r.def.observation.is_some() => {
+            "The entries show what happened; the interpretation given is the usual one, not proven by this package."
+        }
         Confidence::Probable => {
             "The entries show what happened; the cause given is the usual one, not proven by this package."
         }
@@ -832,6 +836,20 @@ mod tests {
         e.offset_min = Some(0);
         e
     }
+    /// A start at the very moment of a hit is not the next one after it.
+    #[test]
+    fn the_next_start_is_a_later_one() {
+        let t: DateTime<Utc> = "2026-03-10T10:00:00Z".parse().unwrap();
+        let later = t + chrono::Duration::minutes(5);
+        let boots = Boots {
+            starts: vec![t, later],
+            down: Vec::new(),
+            log: None,
+        };
+        assert_eq!(boots.next(t), Some(later));
+        assert_eq!(boots.next(later), None);
+    }
+
     fn wu(day: u32, h: u32, msg: &str) -> Event {
         at("etl:windowsupdate", "WUTraceLogging", "", day, (h, 0), msg)
     }

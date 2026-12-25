@@ -115,6 +115,9 @@ fn an_entry_of_the_same_attempt_confirms_or_rules_out() {
             "Not confirmed"
         ]
     );
+    // what is not proven is the interpretation, not the cause above it
+    let why = "the interpretation given is the usual one, not proven by this package";
+    assert!(f.confidence_reason.contains(why), "{}", f.confidence_reason);
     let f = &findings(run(APP, 20, 10, &["GRANTED"]))[0];
     assert_eq!(states(f), [(State::RuledOut, [1, 0, 1, 0]), OPEN]);
     assert_eq!(labels(f)[2], "Ruled out");
@@ -168,18 +171,28 @@ fn a_line_about_another_user_within_the_attempt_confirms_nothing() {
 
 #[test]
 fn an_entry_outside_the_window_confirms_nothing() {
-    let near = |minutes: u32| {
+    let judged = |side: &str, minutes: u32, log: String| {
         let rule = RULE.replace(
             "confirmed_by: { regex: 'DENIED' }",
-            &format!("before: {minutes}\n      confirmed_by: {{ regex: 'DENIED' }}"),
+            &format!("{side}: {minutes}\n      confirmed_by: {{ regex: 'DENIED' }}"),
         );
-        let r = report(&rule, &[("AppWorkload.log", run(APP, 20, 10, &["DENIED"]))]);
+        let r = report(&rule, &[("AppWorkload.log", log)]);
         let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
         states(f)[0]
     };
+    let confirmed = (State::Confirmed, [1, 1, 0, 0]);
     // the entry is eight minutes older than the failure
-    assert_eq!(near(8), (State::Confirmed, [1, 1, 0, 0]));
-    assert_eq!(near(7), OPEN);
+    let old = |minutes| judged("before", minutes, run(APP, 20, 10, &["DENIED"]));
+    assert_eq!((old(8), old(7)), (confirmed, OPEN));
+    // or eight minutes younger, in the same attempt
+    let whole = run(APP, 20, 10, &[]);
+    let l: Vec<&str> = whole.split_inclusive('\n').collect();
+    let log = l[0].to_string()
+        + &line(20, "10:01:00", "[Win32App] lpExitCode 1603")
+        + &line(20, "10:09:00", "[Win32App] DENIED")
+        + &l[2..].concat();
+    let young = |minutes| judged("after", minutes, log.clone());
+    assert_eq!((young(8), young(7)), (confirmed, OPEN));
 }
 
 #[test]
@@ -228,6 +241,12 @@ fn confirmed_and_ruled_out_at_once_is_a_contradiction() {
 }
 
 #[test]
+fn ruled_out_in_one_case_of_two_is_open() {
+    let log = run(APP, 20, 10, &["GRANTED"]) + &run(APP, 21, 10, &[]);
+    assert_eq!(first(log), (State::Open, [2, 0, 1, 0]));
+}
+
+#[test]
 fn two_confirmed_hypotheses_are_both_listed_and_none_is_preferred() {
     let f = &findings(run(APP, 20, 10, &["DENIED", "FULL"]))[0];
     assert!(states(f).iter().all(|x| x.0 == State::Confirmed));
@@ -254,9 +273,14 @@ fn a_rule_with_only_a_cause_stays_as_it_was() {
     let md = crate::render::markdown(&r);
     assert!(md.contains(&format!("- **{}:** {}", old.cause_label, old.cause)));
     assert!(!serde_json::to_string(&old).unwrap().contains("statements"));
-    // with hypotheses nothing else about the finding changes
+    // with hypotheses nothing else about the finding changes, except that the reason
+    // names the interpretation
     let (mut new, _) = of(RULE);
     assert!(new.statements.take().is_some());
+    let given = "the interpretation given is the usual one";
+    assert!(new.confidence_reason.contains(given), "{new:?}");
+    assert!(old.confidence_reason.contains("the cause given is"));
+    new.confidence_reason = old.confidence_reason.clone();
     let json = |f: &Finding| serde_json::to_string(f).unwrap();
     assert_eq!(json(&new), json(&old));
 }

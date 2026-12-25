@@ -286,6 +286,14 @@ mod tests {
             system("12", "16 10:05:00"),
         ];
         assert_eq!(spans(&quick), ["10:00:00-10:02:00", "10:04:00-10:05:00"]);
+        // a shutdown between two starts makes them two, also without the entry of
+        // the kernel for the second
+        let quick = [
+            restart(16, 10),
+            system("109", "16 10:04:00"),
+            system("6005", "16 10:05:00"),
+        ];
+        assert_eq!(starts(&numbered(&quick)).len(), 2);
         // announced an hour before: the device was still in use
         let l = [
             system("1074", "16 09:00:00"),

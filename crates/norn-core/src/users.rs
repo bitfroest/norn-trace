@@ -183,6 +183,21 @@ mod tests {
     const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
     const CODE: &str = "WIN32-EXIT-1603";
 
+    /// A success nobody can be told for proves nothing for a certain user.
+    #[test]
+    fn a_success_without_an_owner_helps_no_certain_user() {
+        use super::Owner::{Device, SomeUser, Unknown, User};
+        for (by, helps) in [
+            (User("user 1"), true),
+            (Device, true),
+            (User("user 2"), false),
+            (SomeUser, false),
+            (Unknown, false),
+        ] {
+            assert_eq!(User("user 1").helped_by(by), helps, "{by:?}");
+        }
+    }
+
     fn log(day: u32, lines: &[(&str, String)]) -> Vec<Event> {
         let text: String = lines
             .iter()
