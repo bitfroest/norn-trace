@@ -160,7 +160,8 @@
   password behind an account in quotes with a blank in it
   (`net use \\server\share /user:"DOMAIN\two words" ...`) stayed readable and is
   removed now. A plain name that is an ordinary word (`/user:install`) is masked
-  there only, not all over the logs (#136).
+  there only, not all over the logs (#136). One such switch inside the quotes of
+  another one no longer ends the program.
 - "Secrets removed" no longer counts the placeholders norn-collect has set
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as

@@ -752,6 +752,15 @@ fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
             found.push(u);
         }
     }
+    // `/user:"CONTOSO\a /user:b"`: the first one holds the second
+    let mut end = 0;
+    found.retain(|u| {
+        let apart = u.start >= end;
+        if apart {
+            end = u.end;
+        }
+        apart
+    });
     found
 }
 
@@ -2403,6 +2412,20 @@ mod tests {
             let m = Masker::build([text.as_str()], &[]);
             assert_eq!(m.mask(&text), "runas /user:<account-1> x");
             assert_eq!(m.mask(&log), log);
+        }
+    }
+
+    /// A switch inside the quoted value of another one: the ranges overlap, which
+    /// ended the program.
+    #[test]
+    fn a_user_switch_inside_the_account_of_another_one() {
+        for text in [
+            r#"/user:"FABRIKAM\ann /user:bob" x"#,
+            r#""/user:FABRIKAM\ann /u:CONTOSO\kim" x"#,
+        ] {
+            let out = Masker::build([text], &[]).mask(text);
+            assert!(!out.contains("ann") && !out.contains("FABRIKAM"), "{out}");
+            assert!(out.ends_with(">\" x"), "{out}");
         }
     }
 
