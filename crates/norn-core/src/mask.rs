@@ -2880,14 +2880,16 @@ mod tests {
         assert_eq!(m.mask("the install failed"), "the install failed");
     }
 
-    /// One line of 16 000 of these switches takes about as long as eight lines of
-    /// 2000; read to its end for every switch it takes up to eight times as long. Both
+    /// One line of `n` of these switches takes about as long as 32 lines that share
+    /// them, up to 32 times as long if it is read to its end for every switch. Both
     /// sides are the same amount of work, so a busy machine slows both down, and what
     /// it adds goes away with the best of several rounds. Only a factor that stays
     /// through them fails: three at least, no more once they took half a minute.
-    fn takes_linear_time(switch: &str) {
-        const N: usize = 2_000;
-        let (short, long) = (switch.repeat(N), switch.repeat(8 * N));
+    ///
+    /// Measured on a busy machine: 0.9 to 1.2, one time 1.9. Without the limit of
+    /// `ACCOUNT_LEN`: 3 for 16 000 tasks, 9 for 64 000, 26 for 1000 accounts.
+    fn takes_linear_time(switch: &str, n: usize) {
+        let (short, long) = (switch.repeat(n / 32), switch.repeat(n / 32 * 32));
         let time = |text: &str, n: usize, times: usize| {
             let t0 = std::time::Instant::now();
             for _ in 0..times {
@@ -2895,31 +2897,31 @@ mod tests {
             }
             t0.elapsed()
         };
-        let (mut eight, mut one) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        let (mut many, mut one) = (std::time::Duration::MAX, std::time::Duration::MAX);
         let began = std::time::Instant::now();
         for round in 1..=8 {
-            eight = eight.min(time(&short, N, 8));
-            one = one.min(time(&long, 8 * N, 1));
+            many = many.min(time(&short, n / 32, 32));
+            one = one.min(time(&long, n / 32 * 32, 1));
             // not before the short side had its chance as well
-            if round >= 3 && one * 2 < eight * 5 {
+            if round >= 3 && one < many * 3 {
                 return;
             }
             if round >= 3 && began.elapsed().as_secs() >= 30 {
                 break;
             }
         }
-        panic!("eight short lines {eight:?}, one long line {one:?}");
+        panic!("32 short lines {many:?}, one long line {one:?}");
     }
 
     #[test]
     fn accounts_of_scheduled_tasks_on_a_long_line_take_linear_time() {
-        takes_linear_time(r"/tn a /ru CONTOSO\kim /rp none ");
+        takes_linear_time(r"/tn a /ru CONTOSO\kim /rp none ", 48_000);
     }
 
     /// A long line is not read to its end for every switch on it.
     #[test]
     fn user_switches_on_a_long_line_take_linear_time() {
-        takes_linear_time(r"/user:CONTOSO\kim password=none ");
+        takes_linear_time(r"/user:CONTOSO\kim password=none ", 2_000);
     }
 
     #[test]
