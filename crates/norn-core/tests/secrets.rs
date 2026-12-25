@@ -4226,3 +4226,75 @@ fn commands_over_several_lines_take_linear_time() {
 // ---- UTF-16 text inside an ANSI log
 
 /// What stands behind a character outside Latin-1 is part of the value.
+const WIDE_VALUES: [&str; 8] = [
+    "Zk7#v\u{416}Q2pLm",
+    "Zk7#\u{20AC}vQ2pLm",
+    "Zk7#v\u{4E2D}\u{6587}Q2pLm",
+    "Zk7#v\u{1F511}Q2pLm",
+    "Zk7\u{141}\u{105}#vQ2\u{2022}pLm",
+    "\u{416}\u{44F}Zk7#vQ2pLm",
+    "\u{E4}Zk7\u{2019}\u{E9}Q2pLm",
+    "Zk7#vQ2pLm\u{416}\u{44F}",
+];
+
+#[test]
+fn a_value_with_letters_of_any_script_in_utf16_behind_ansi() {
+    let ansi = |b: &[u8]| {
+        let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(b);
+        text.into_owned()
+    };
+    let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let file = |s: &str| format!("{HEAD}{}", ansi(&wide(s)));
+    let r = "<redacted:password>";
+    for value in WIDE_VALUES {
+        for (before, after) in [
+            ("Password=", " next\r\nlast line"),
+            ("Password=\"", "\" next"),
+            (
+                "the first line\r\nPassword: ",
+                "\r\nthe \u{416}\u{44F} last line",
+            ),
+            ("run schtasks /create /ru bob /rp ", " /f"),
+            ("Password=", ""),
+        ] {
+            let text = file(&format!("{before}{value}{after}"));
+            let want = file(&format!("{before}{r}{after}"));
+            let (m, hits) = mask_text(&text);
+            assert_eq!(m, want, "{value}{after}");
+            assert_eq!(hits["password"], 1);
+            assert_eq!(mask_text(&m).0, want);
+        }
+        // as a file is read
+        let bytes = [
+            &encoding_rs::WINDOWS_1252.encode(HEAD).0[..],
+            &wide(&format!("Password={value} next")),
+        ]
+        .concat();
+        let (m, _) = clean_text(norn_core::text::decode(&bytes));
+        assert!(m.contains(r) && !m.contains("Q2"), "{value}: {m:?}");
+    }
+    // nothing to replace: not a byte is different
+    for text in WIDE_VALUES {
+        let text = file(&format!("a line with {text} in it\r\n"));
+        assert_eq!(mask_text(&text).0, text);
+    }
+}
+
+#[test]
+fn utf16_in_ansi_takes_linear_time() {
+    for form in [
+        "a\0",
+        "\0",
+        "a\0\0",
+        "a\0\u{16}\u{4}",
+        "\u{16}\u{4}\0",
+        "a\0= ",
+        "a\0\0\u{D8}",
+        "p\0w\0d\0=\0\u{16}\u{4}",
+        "a\0 b",
+        "aaaa\0",
+    ] {
+        takes_linear_time("", form, "");
+        takes_linear_time("a\0b\0c\0d\0e\0f\0g\0h\0i\0", form, "x\0");
+    }
+}

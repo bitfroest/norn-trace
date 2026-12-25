@@ -252,7 +252,8 @@
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).
 - UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed
-  as a whole, not only up to that letter (#141).
+  as a whole, not only up to that letter (#141). The same for characters outside
+  Latin-1, such as Greek, Chinese or an emoji (#145).
 - "Secrets removed" no longer counts the placeholders norn-collect has set
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as

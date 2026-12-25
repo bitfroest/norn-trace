@@ -143,6 +143,12 @@ needs a reason in its pull request.
      below it would no longer belong to the command.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
+   - UTF-16 in an ANSI text (`secrets/wide.rs`) begins with a Latin character and
+     needs 8 of them. Others count while Latin ones follow, at most 64 in a row, or
+     8 before there are 8 Latin ones: binary data has NULs, too, and each is tried.
+     The rest of a file counts as well when it ends in such characters.
+     Two bytes that hold the end of a line of 8-bit text end it: that text is read as
+     it stands.
    - A value that is text only after decoding is scanned then: ETW values
      stay whole (up to 64 KB each) until the event is rendered and are cut to
      600 characters after the scan; registry strings written as bytes
