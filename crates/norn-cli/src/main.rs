@@ -1,7 +1,9 @@
 //! norn-trace command line.
 
 use clap::{Parser, Subcommand};
-use norn_core::{analyze, codes, eventlog, render, report, rules, sample, timeline, update};
+use norn_core::{
+    action, analyze, codes, eventlog, render, report, rules, sample, timeline, update,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -414,6 +416,9 @@ fn run_analyze(
     if !quiet {
         let s = &rep.summary;
         println!("{}", s.verdict);
+        if !s.overview.is_empty() {
+            println!("Overview: {}", action::overview_text(&s.overview));
+        }
         println!(
             "Active: {} blockers, {} warnings · all: {} blockers, {} warnings, {} context · noise {}{} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
             s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, match norn_core::render::counted(s).as_str() { "" => String::new(), t => format!(" ({t})") }, s.flows, norn_core::render::failed_count(s), rep.gaps.len(), s.events, s.files, s.duration_ms
@@ -428,11 +433,15 @@ fn run_analyze(
         for f in rep
             .findings
             .iter()
-            .filter(|f| f.severity == norn_core::model::Severity::Blocker && f.belongs_to.is_none())
+            .filter(|f| {
+                let blocker = f.severity == norn_core::model::Severity::Blocker;
+                (blocker || f.action == action::Need::Yes) && f.belongs_to.is_none()
+            })
             .take(10)
         {
             println!(
-                "  [BLOCKER, {}] {}{} ({}×)",
+                "  [{}, {}] {}{} ({}×)",
+                f.severity.as_str().to_uppercase(),
                 f.standing.as_str(),
                 f.title,
                 f.subject
@@ -441,6 +450,7 @@ fn run_analyze(
                     .unwrap_or_default(),
                 f.count
             );
+            println!("      {}", render::action_text(f));
             if !f.assessment.is_empty() {
                 println!("      {}", f.assessment);
             }

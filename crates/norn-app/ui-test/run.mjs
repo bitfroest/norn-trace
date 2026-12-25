@@ -170,6 +170,38 @@ const tests = {
     }
     return bad;
   } },
+  // the invented findings come in the order of the report: need, then severity
+  "the overview shows what has to be done": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const f = (title, severity, action, effect, group, more) => ({ rule_id: "R-" + title, title, severity, severity_reason: "", cause: "c", fix: "f", cause_label: "Cause", refs: [], subject: null,
+      count: 1, first: null, last: null, last_success: null, per_day: [], earlier_hits: 0, codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
+      confidence: "probable", confidence_reason: "", gaps: [], assessment: "", action, effect, action_reason: `Why ${title}.`, group, ...more });
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = async (a) => {
+      const r = await open(a);
+      r.findings = [f("script", "warning", "yes", "limited", "action required"), f("newer", "blocker", "check first", "none", "check first", { parts: [2] }),
+        f("code", "blocker", "check first", "none", "check first", { belongs_to: { finding: 1, rule_id: "R-newer" } }),
+        f("old", "blocker", "no", "blocks", "historical"), f("info", "context", "no", "none", "informational"), f("hum", "noise", "no", "none", "noise")];
+      r.summary.overview = [["action required", 1], ["check first", 1], ["historical", 1], ["informational", 1]].map(([group, count]) => ({ group, count }));
+      return r;
+    };
+    await load("a.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    eq("overview", [...document.querySelectorAll("#summary .overview .chip")].map((c) => c.textContent), ["1 action required", "1 check first", "1 historical", "1 informational"]);
+    const groups = [...document.querySelectorAll("#finding-list > details")];
+    // an empty group is not shown, also the one that has no entries yet
+    eq("groups", groups.map((g) => [g.querySelector(".gt").textContent, g.open, g.querySelectorAll(":scope > .grp-body > details").length]),
+      [["Action required", true, 1], ["Check first", true, 1], ["Historical", false, 1], ["Informational", false, 1], ["Noise", false, 1]]);
+    const cards = [...document.querySelectorAll("#finding-list .card .todo")].map((c) => c.textContent);
+    eq("cards", cards.length, 6);
+    eq("text", cards[0], "Action needed: yes · effect on the device: limited · Why script.");
+    eq("only an open blocker that needs action is unfolded", document.querySelectorAll("#finding-list details.card[data-k^='f:'][open]").length, 0);
+    document.querySelector("#summary [data-group=historical]").click();
+    eq("a click opens the group", groups[2].open, true);
+    return bad;
+  } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

@@ -92,9 +92,16 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     «reveal» zeigt sie seit 0.6.2 in allen Ansichten des Fensters (vorher nur
     in der Leiste), bis man wieder zuklappt. Berichte und
     Exporte bleiben maskiert.
-  - **Overview** nach Schweregrad gegliedert: zuerst Fehler und fehlgeschlagene
-    Abläufe, dann Warnungen; wiederholte Fehler, Lücken, Info und Noise sind
-    eingeklappt. Jede Gruppe zeigt ihre Anzahl, leere Gruppen fallen weg.
+  - **Overview** danach gegliedert, was zu tun ist: Handlung nötig («action
+    required»), fehlgeschlagene Abläufe, zuerst prüfen («check first»); wiederholte
+    Fehler, Lücken, historische, erledigte und rein informative Befunde und Noise
+    sind eingeklappt. Jede Gruppe zeigt ihre Anzahl, leere Gruppen fallen weg.
+    Jeder Befund sagt, ob jemand handeln muss (yes, no, check first), was er am
+    Gerät bewirkt (none, limited, blocks, unknown) und warum. Das ist kein zweiter
+    Schweregrad: Ein Skript mit einem Fehler blockiert nichts und braucht trotzdem
+    jemanden. Die Kopfzeile nennt, was zu beheben ist. Berichte, Kommandozeile und
+    JSON (`effect`, `action`, `action_reason`, `group`, `summary.overview`) sagen
+    dasselbe.
   - Klappbare Abschnitte überall (Befunde, Belege, Abläufe, Quellen & Lücken)
     mit «Expand all / Collapse all»; das Fenster merkt sich, was offen war.
   - Dieselben Koordinaten stehen oben in den HTML-/Markdown-Berichten und im

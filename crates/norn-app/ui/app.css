@@ -218,7 +218,8 @@ details.sub > :not(summary) { margin-left: 14px; }
 .chip.b { color: var(--blocker); border-color: var(--blocker); }
 .chip.w { color: var(--warning); border-color: var(--warning); }
 .chip.i { color: var(--context); border-color: var(--context); }
-.chip[data-goto] { cursor: pointer; }
+.chip[data-goto], .chip[data-group] { cursor: pointer; }
+details.card > .todo { margin-top: 6px; }
 .line { padding: 2px 0; }
 .line[data-flow] { cursor: pointer; }
 .line[data-flow]:hover { background: var(--sel); }

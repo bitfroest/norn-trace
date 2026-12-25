@@ -1983,8 +1983,8 @@ fn a_package_read_in_part_says_so() {
             "{name}: {head}"
         );
         let words = match n {
-            1 => "1 file in it could not be read completely, see the gaps.",
-            _ => "2 files in it could not be read completely, see the gaps.",
+            1 => "1 file in the package could not be read completely, see the gaps.",
+            _ => "2 files in the package could not be read completely, see the gaps.",
         };
         let html = crate::render::html(&r);
         assert_eq!(html.contains("<div class=\"verdict o\">"), n == 0, "{name}");
@@ -5822,7 +5822,9 @@ fn every_section_of_a_report_stands_once() {
         for c in h2.captures_iter(&text) {
             assert!(seen.insert(c[0].to_string()), "{name}: {} twice", &c[0]);
         }
-        assert!(seen.len() > 2, "{name}: {seen:?}");
+        // the sample fills the LLM export up to its size limit, what comes last is cut
+        let least = if name == "llm" { 2 } else { 3 };
+        assert!(seen.len() >= least, "{name}: {seen:?}");
     }
     drop(a);
     std::fs::remove_dir_all(&dir).ok();

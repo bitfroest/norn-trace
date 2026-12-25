@@ -420,7 +420,9 @@ const oldFlows = (n) => n ? ` (${n} historical)` : "";
 function renderSummary() {
   const s = report.summary;
   const chip = (n, cls, label, view) => n ? `<span class="chip ${cls}"${view ? ` data-goto="${view}"` : ""}>${n} ${label}</span>` : "";
+  const groups = (s.overview || []).map((c) => { const g = groupOf(c.group); return `<span class="chip ${g.badge}" data-group="${esc(c.group)}" title="${esc(g.note)}">${c.count} ${esc(c.group)}</span>`; }).join("");
   $("summary").innerHTML = `<div class="verdict">${esc(s.verdict)}</div>
+    ${groups ? `<div class="chips overview">${groups}</div>` : ""}
     <div class="chips">
       ${chip(s.active_blockers, "b", s.active_blockers === 1 ? "active error" : "active errors")}
       ${chip(s.flows_failed, s.flows_failed > s.flows_failed_historical ? "b" : "", "failed flows" + oldFlows(s.flows_failed_historical), "flows")}
@@ -434,6 +436,8 @@ function renderSummary() {
 $("summary").addEventListener("click", (e) => {
   const c = e.target.closest("[data-goto]");
   if (c) show(c.dataset.goto);
+  const g = e.target.closest("[data-group]");
+  if (g) revealGroup(report.findings.findIndex((f) => f.group === g.dataset.group && !f.belongs_to));
 });
 
 // ---------- origin of a message (file in the package, channel/provider, line)
@@ -479,6 +483,7 @@ function headSources(f) {
 // text block of a finding for the clipboard (values as shown, i.e. masked with Mask on)
 function findingFacts(f) {
   const l = [`${sevLabel(f.severity)}: ${f.title}${f.subject ? " – " + f.subject : ""}`,
+    actionText(f),
     ...(f.assessment ? [f.assessment] : []),
     `State: ${f.standing} · evidence: ${f.confidence} (${f.confidence_reason})`,
     ...(f.gaps.length ? [`Gaps: ${f.gaps.join("; ")}`] : []),
@@ -498,13 +503,20 @@ function codesHtml(codes) {
   return codes.map((c) => `<div><b>${esc(c.hex)}</b> ${esc(c.name)} – ${esc(c.text)}</div>`).join("");
 }
 
-// Severity groups of the overview: errors first, info and noise folded.
+// Groups of the overview by what has to be done (action.rs, Group). What needs action
+// or a look stands open, the rest is folded.
 const GROUPS = [
-  { sev: "blocker", key: "grp:blocker", title: "Errors", note: "blockers: stop the app, policy or enrollment", open: true, badge: "b" },
-  { sev: "warning", key: "grp:warning", title: "Warnings", note: "may cause or explain the problem", open: true, badge: "w" },
-  { sev: "context", key: "grp:context", title: "Info", note: "context for the analysis", open: false, badge: "i" },
-  { sev: "noise", key: "grp:noise", title: "Noise", note: "known harmless messages", open: false, badge: "" },
+  { id: "action required", key: "grp:action", title: "Action required", note: "open, somebody has to do something", open: true, badge: "b", sev: "blocker" },
+  { id: "investigation recommended", key: "grp:investigate", title: "Investigation recommended", note: "repeated errors without a rule, their effect is not known", open: true, badge: "w", sev: "warning" },
+  { id: "check first", key: "grp:check", title: "Check first", note: "not known whether anything has to be done", open: true, badge: "w", sev: "warning" },
+  { id: "historical", key: "grp:historical", title: "Historical", note: "last seen well before the end of the package", open: false, badge: "" },
+  { id: "resolved", key: "grp:resolved", title: "Resolved", note: "a later success is recorded", open: false, badge: "" },
+  { id: "informational", key: "grp:info", title: "Informational", note: "background, nothing to do", open: false, badge: "i", sev: "context" },
+  { id: "noise", key: "grp:noise", title: "Noise", note: "known harmless messages", open: false, badge: "" },
 ];
+const groupOf = (id) => GROUPS.find((g) => g.id === id) || { title: id, note: "", badge: "" };
+// what has to be done, in the words of the reports (render.rs, action_text)
+const actionText = (f) => `Action needed: ${f.action} · effect on the device: ${f.effect} · ${f.action_reason}`;
 
 // "(see RULE-ID)" in an assessment leads to that finding
 function linkRules(html) {
@@ -533,7 +545,7 @@ function partsHtml(f) {
 }
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}${f.belongs_to ? "|" + f.belongs_to.rule_id : ""}`;
-  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${headSources(f)}${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
+  const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="badge ${f.action === "yes" ? "b" : f.action === "no" ? "" : "w"}">action: ${esc(f.action)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${headSources(f)}${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
   const details = `<dl>
       ${f.severity_reason ? `<dt>Rating</dt><dd>${esc(f.severity_reason)}</dd>` : ""}
       <dt>Rule</dt><dd>${esc(f.rule_id)}</dd>
@@ -542,34 +554,33 @@ function findingCard(f, i) {
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `<dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
+  const body = `<div class="todo">${esc(actionText(f))}</div><dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}
     ${partsHtml(f)}`;
-  return fold("f:" + id, f.severity === "blocker" && !f.belongs_to, head, body, `card ${f.severity}" data-fi="${i}`);
+  return fold("f:" + id, f.severity === "blocker" && f.action === "yes" && !f.belongs_to, head, body, `card ${f.severity}" data-fi="${i}`);
 }
 
 function renderFindings() {
   const out = [];
-  const bySev = (sev) => report.findings.map((f, i) => [f, i]).filter(([f]) => f.severity === sev && !f.belongs_to);
-  const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev}`) : "";
-  const [gErr, gWarn, gInfo, gNoise] = GROUPS;
-  const errs = bySev("blocker");
-  out.push(group(gErr, errs.length, errs.map(([f, i]) => findingCard(f, i)).join("")));
+  const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev || ""}`) : "";
+  const findings = (...ids) => {
+    for (const id of ids) {
+      const list = report.findings.map((f, i) => [f, i]).filter(([f]) => f.group === id && !f.belongs_to);
+      out.push(group(groupOf(id), list.length, list.map(([f, i]) => findingCard(f, i)).join("")));
+    }
+  };
+  findings("action required", "investigation recommended");
   const failed = report.flows.map((f, i) => [f, i]).filter(([f]) => failedOutcome(f.outcome));
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
-  const warns = bySev("warning");
-  out.push(group(gWarn, warns.length, warns.map(([f, i]) => findingCard(f, i)).join("")));
+  findings("check first");
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
     report.clusters.map((c, k) => fold(`c:${k}`, false, `<b>${c.count}×</b> ${c.example && c.example.source ? srcBadge(c.example.source, false) : `<span class="muted">${esc(c.source)}</span>`} ${withCodes(c.pattern)}`,
       `<div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}`, "card")).join("")));
   out.push(group({ sev: "warning", key: "grp:gaps", title: "Gaps", note: "missing or undecoded sources: details in Sources & gaps", open: false, badge: "" }, report.gaps.length,
     report.gaps.map((g, i, l) => `${gapHead(g, l[i - 1])}<div class="line"><b>${esc(g.what)}</b> <span class="muted">${esc(g.why)}</span></div>`).join("")));
-  const info = bySev("context");
-  out.push(group(gInfo, info.length, info.map(([f, i]) => findingCard(f, i)).join("")));
-  const noise = bySev("noise");
-  out.push(group(gNoise, noise.length, noise.map(([f, i]) => findingCard(f, i)).join("")));
+  findings("historical", "resolved", "informational", "noise");
   $("finding-list").innerHTML = out.join("") || `<p class="muted">${report.summary.analysed ? "No findings." : "No findings, because nothing could be analysed."}</p>`;
 }
 $("finding-list").addEventListener("click", async (e) => {
@@ -602,6 +613,16 @@ function revealFinding(i) {
   if (!card) return;
   for (let d = card; d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
   card.scrollIntoView({ block: "start" });
+}
+
+/// Open the group of a finding in the overview and scroll to its head.
+function revealGroup(i) {
+  show("findings");
+  const card = document.querySelector(`#finding-list [data-fi="${i}"]`);
+  const grp = card && card.parentElement.closest("details");
+  if (!grp) return;
+  grp.open = true;
+  grp.scrollIntoView({ block: "start" });
 }
 
 // the account something ran with, in the words of the reports (model.rs, ExecContext::label)

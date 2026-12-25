@@ -145,7 +145,7 @@ fn a_script_can_tell_not_analysed_from_nothing_found() {
     let (code, stdout, _) = run(&out, &[&part]);
     assert_eq!(code, Some(0), "{stdout}");
     assert!(
-        stdout.contains("1 file in it could not be read completely"),
+        stdout.contains("1 file in the package could not be read completely"),
         "{stdout}"
     );
     // a blocker is one, whatever else was not readable
@@ -160,5 +160,50 @@ fn a_script_can_tell_not_analysed_from_nothing_found() {
         (vec!["analyze", "--format", "pdf"], good.clone()),
     ] {
         assert_eq!(run(&args, &[&path]).0, Some(2), "{args:?}");
+    }
+}
+
+/// What has to be done does not move the exit code: it follows the blockers (#69).
+#[test]
+fn the_need_for_action_changes_no_exit_code() {
+    let d = Dir::new("action");
+    let log = d.file("AppWorkload.log", &line("[Win32App] lpExitCode 4711"));
+    let rules = d.0.join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    let out = d.0.join("out");
+    let args = [
+        "analyze",
+        "--out",
+        out.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+    ];
+    for (severity, action, code, words) in [
+        (
+            "warning",
+            "yes",
+            0,
+            "No blockers. 1 thing to fix: Own rule.",
+        ),
+        (
+            "blocker",
+            "yes",
+            1,
+            "1 active blocker(s). 1 thing to fix: Own rule.",
+        ),
+        ("blocker", "no", 1, "1 active blocker(s)."),
+    ] {
+        let rule = format!("- id: OWN\n  title: Own rule\n  severity: {severity}\n  action: {action}\n  effect: limited\n  match: {{ regex: 'lpExitCode 4711' }}\n");
+        std::fs::write(rules.join("own.yaml"), rule).unwrap();
+        let (got, stdout, stderr) = run(&args, &[&log]);
+        assert_eq!(got, Some(code), "{severity} {action}: {stdout}{stderr}");
+        assert!(stdout.starts_with(words), "{stdout}");
+        assert!(stdout.contains("\nOverview: 1 "), "{stdout}");
+        assert!(
+            stdout.contains(&format!(
+                "Action needed: {action} · effect on the device: limited"
+            )),
+            "{stdout}"
+        );
     }
 }

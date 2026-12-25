@@ -98,9 +98,14 @@ Since 0.4.0 the window and the CLI are in English.
     buttons copy the real values; "reveal" shows them in all views of the
     window until closed (since 0.6.2; before only in the bar). Reports and
     exports stay masked.
-  - **Overview** grouped by severity: errors and failed flows first,
-    then warnings; repeated errors, gaps, info and noise are folded. Every
-    group shows its count; empty groups are hidden.
+  - **Overview** grouped by what has to be done: action required, failed flows,
+    check first; repeated errors, gaps, historical, resolved and informational
+    findings and noise are folded. Every group shows its count; empty groups are
+    hidden. Each finding says whether it needs action (yes, no, check first), what
+    it does to the device (none, limited, blocks, unknown) and why. That is no
+    second severity: a script with an error blocks nothing and still needs action.
+    The head names what has to be fixed. Reports, command line and JSON
+    (`effect`, `action`, `action_reason`, `group`, `summary.overview`) say the same.
   - Foldable sections everywhere (findings, evidence, flows, sources & gaps)
     with "Expand all / Collapse all"; the window remembers what was open.
   - The same coordinates are at the top of the HTML/Markdown reports and in

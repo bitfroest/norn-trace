@@ -832,7 +832,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             limits.push(some_not_analysed(&not_analysed, a.inputs.len()));
         }
         if a.incomplete_files > 0 {
-            let text = read_in_part(a.incomplete_files, " in it");
+            let text = read_in_part(a.incomplete_files, " in the package");
             limits.push(format!("{text}, see the gaps."));
         }
         head(&findings, &limits.join(" "))
@@ -1216,7 +1216,7 @@ mod tests {
         use Standing::{Active as A, Historical as H, Resolved as R};
         let fix = |t| f(t, W, Need::Yes, A);
         let old = f("old", W, Need::No, H);
-        let part = "1 file in it could not be read completely, see the gaps.";
+        let part = "1 file in the package could not be read completely, see the gaps.";
         let mut app = f("fails", B, Need::Yes, A);
         app.subject = Some("Contoso".into());
         let mut below = fix("below");
@@ -1247,10 +1247,10 @@ mod tests {
             (vec![old.clone()], "", "No blockers. Nothing open that needs action."),
             (vec![f("over", C, Need::No, R)], "", "No blockers and no warnings in the available sources."),
             // what was not read stands before every "nothing"
-            (vec![], part, "1 file in it could not be read completely, see the gaps. No blockers and no warnings in the available sources."),
-            (vec![old], part, "1 file in it could not be read completely, see the gaps. No blockers. Nothing open that needs action."),
-            (vec![f("x", W, Need::CheckFirst, A)], part, "1 file in it could not be read completely, see the gaps. No blockers. 1 to check first: x."),
-            (vec![fix("a")], part, "No blockers. 1 thing to fix: a. 1 file in it could not be read completely, see the gaps."),
+            (vec![], part, "1 file in the package could not be read completely, see the gaps. No blockers and no warnings in the available sources."),
+            (vec![old], part, "1 file in the package could not be read completely, see the gaps. No blockers. Nothing open that needs action."),
+            (vec![f("x", W, Need::CheckFirst, A)], part, "1 file in the package could not be read completely, see the gaps. No blockers. 1 to check first: x."),
+            (vec![fix("a")], part, "No blockers. 1 thing to fix: a. 1 file in the package could not be read completely, see the gaps."),
         ] {
             assert_eq!(head(&list, limits), want);
         }

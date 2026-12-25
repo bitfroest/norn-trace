@@ -1,5 +1,6 @@
 //! Markdown and self-contained HTML output.
 
+use crate::action::{overview_text, Counted, Group, Need};
 use crate::assess::Standing;
 use crate::keyevents::{KeyEvent, Outcome};
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
@@ -78,6 +79,27 @@ fn parts<'a>(r: &'a Report, f: &'a Finding) -> impl Iterator<Item = &'a Finding>
     f.parts.iter().filter_map(|&i| r.findings.get(i))
 }
 
+/// What has to be done, in the words every output uses.
+pub fn action_text(f: &Finding) -> String {
+    format!(
+        "Action needed: {} · effect on the device: {} · {}",
+        f.action.as_str(),
+        f.effect.as_str(),
+        f.action_reason
+    )
+}
+
+/// Findings worth all their details: open ones, and those that need a look
+/// whatever their severity is.
+fn in_full(f: &Finding) -> bool {
+    f.severity <= Severity::Warning || f.action != Need::No
+}
+
+/// The main findings of a group.
+fn group_of(r: &Report, group: Group) -> Vec<&Finding> {
+    main_findings(r).filter(|f| f.group == group).collect()
+}
+
 const PARTS: &str = "Also reported for this failed installation";
 
 /// Markdown: suitable as ticket text.
@@ -86,6 +108,9 @@ pub fn markdown(r: &Report) -> String {
     let s = &r.summary;
     let _ = writeln!(o, "# norn-trace report\n");
     let _ = writeln!(o, "**Result:** {}\n", md_text(&s.verdict));
+    if !s.overview.is_empty() {
+        let _ = writeln!(o, "**Overview:** {}\n", overview_text(&s.overview));
+    }
     if !r.coords.is_empty() {
         let line: Vec<String> = r
             .coords
@@ -127,52 +152,23 @@ pub fn markdown(r: &Report) -> String {
     if !r.secrets.is_empty() {
         let _ = writeln!(o, "Secrets removed: {}\n", counts(&r.secrets));
     }
-    for sev in [Severity::Blocker, Severity::Warning] {
-        let list: Vec<&Finding> = main_findings(r).filter(|f| f.severity == sev).collect();
+    for group in Group::ALL {
+        let list = group_of(r, group);
         if list.is_empty() {
             continue;
         }
-        let _ = writeln!(
-            o,
-            "## {}\n",
-            if sev == Severity::Blocker {
-                "Blockers"
-            } else {
-                "Warnings"
-            }
-        );
-        for f in list {
+        let _ = writeln!(o, "## {} ({})\n", group.title(), list.len());
+        let _ = writeln!(o, "{}.\n", group.note());
+        let (full, short): (Vec<_>, Vec<_>) = list.into_iter().partition(|f| in_full(f));
+        for f in full {
             md_finding(&mut o, r, f);
         }
-    }
-    let ctx: Vec<&Finding> = main_findings(r)
-        .filter(|f| f.severity == Severity::Context)
-        .collect();
-    if !ctx.is_empty() {
-        let _ = writeln!(o, "## Context\n");
-        for f in ctx {
-            let _ = writeln!(
-                o,
-                "- **{}**{} ({}×): {}",
-                md_text(&f.title),
-                f.subject
-                    .as_ref()
-                    .map(|x| format!(" – {}", md_text(x)))
-                    .unwrap_or_default(),
-                f.count,
-                md_text(&f.assessment)
-            );
-            for x in parts(r, f) {
-                let _ = writeln!(
-                    o,
-                    "  - {PARTS}: {} (`{}`, {}×)",
-                    md_text(&x.title),
-                    x.rule_id,
-                    x.count
-                );
-            }
+        for f in &short {
+            md_short(&mut o, r, f);
         }
-        let _ = writeln!(o);
+        if !short.is_empty() {
+            let _ = writeln!(o);
+        }
     }
     md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
@@ -973,7 +969,7 @@ pub fn llm(r: &Report) -> String {
         "# norn-trace handoff: Intune/Windows diagnostics package\n\n\
          > Instructions for the assistant: this is an offline analysis of a device diagnostics package by norn-trace {}. \
          Findings come from rules with sources; \"Unmatched errors\" are event-log errors no rule explains, \
-         sorted by closeness in time to a blocker. Explain the most likely root cause and the order of events, \
+         sorted by closeness in time to a blocker. \"Action needed\" says whether somebody has to do something, apart from the severity; \"check first\" means that it is not known. Explain the most likely root cause and the order of events, \
          name the evidence (file, event ID, time) for every claim, separate facts from assumptions, \
          and propose concrete next steps. Personal data is {}.\n",
         r.version,
@@ -982,8 +978,12 @@ pub fn llm(r: &Report) -> String {
     let s = &r.summary;
     let _ = writeln!(
         o,
-        "- Result: {}\n- Period: {} to {}\n- Active now: {} blockers, {} warnings\n- All: {} blockers, {} warnings, {} context{}\n",
+        "- Result: {}\n- Overview: {}\n- Period: {} to {}\n- Active now: {} blockers, {} warnings\n- All: {} blockers, {} warnings, {} context{}\n",
         md_text(&s.verdict),
+        match overview_text(&s.overview).as_str() {
+            "" => "no findings",
+            text => text,
+        },
         s.first.as_deref().unwrap_or("?"),
         s.last.as_deref().unwrap_or("?"),
         s.active_blockers,
@@ -1003,9 +1003,7 @@ pub fn llm(r: &Report) -> String {
         let _ = writeln!(o);
     }
     let _ = writeln!(o, "## Findings\n");
-    for f in
-        main_findings(r).filter(|f| matches!(f.severity, Severity::Blocker | Severity::Warning))
-    {
+    for f in main_findings(r).filter(|f| in_full(f)) {
         md_finding(&mut o, r, f);
     }
     md_failed_flows(&mut o, r);
@@ -1117,12 +1115,38 @@ fn md_evidence(o: &mut String, f: &Finding) {
     let _ = writeln!(o, "```");
 }
 
+/// A finding of the background in one line.
+fn md_short(o: &mut String, r: &Report, f: &Finding) {
+    let _ = writeln!(
+        o,
+        "- **{}**{} ({}×): {} {}",
+        md_text(&f.title),
+        f.subject
+            .as_ref()
+            .map(|x| format!(" – {}", md_text(x)))
+            .unwrap_or_default(),
+        f.count,
+        md_text(&f.assessment),
+        md_text(&action_text(f))
+    );
+    for x in parts(r, f) {
+        let _ = writeln!(
+            o,
+            "  - {PARTS}: {} (`{}`, {}×)",
+            md_text(&x.title),
+            x.rule_id,
+            x.count
+        );
+    }
+}
+
 /// A finding that belongs to the one above it: what it says, without the links.
 fn md_part(o: &mut String, f: &Finding) {
     let _ = writeln!(
         o,
-        "\n**{PARTS}: {}** · {} · Rule `{}` · {}× · {} to {}\n",
+        "\n**{PARTS}: {}** · {} · {} · Rule `{}` · {}× · {} to {}\n",
         md_text(&f.title),
+        f.severity.as_str(),
         f.standing.as_str(),
         f.rule_id,
         f.count,
@@ -1132,6 +1156,7 @@ fn md_part(o: &mut String, f: &Finding) {
     if !f.assessment.is_empty() {
         let _ = writeln!(o, "{}\n", md_text(&f.assessment));
     }
+    let _ = writeln!(o, "- {}", md_text(&action_text(f)));
     for c in &f.codes {
         let _ = writeln!(
             o,
@@ -1164,7 +1189,9 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
     }
     let _ = writeln!(
         o,
-        "- **{}** · Rule `{}` · {}× · {} to {}{}",
+        "- **{}**\n- **{}** · {} · Rule `{}` · {}× · {} to {}{}",
+        md_text(&action_text(f)),
+        f.severity.as_str(),
         f.standing.as_str(),
         f.rule_id,
         f.count,
@@ -1448,6 +1475,7 @@ main{padding:20px 28px;max-width:1400px}
 h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding-bottom:4px}
 .verdict{font-size:16px;font-weight:600;padding:14px 16px;border-radius:8px;background:var(--card);border:1px solid var(--line)}
 .verdict.b{border-left:6px solid var(--blk)}.verdict.w{border-left:6px solid var(--wrn)}.verdict.o{border-left:6px solid var(--ok)}.verdict.n{border:2px solid var(--blk)}
+.overview{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0}.overview b{font-size:16px}.todo{margin:4px 0 8px}
 .kpis{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:110px}
 .kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
@@ -1529,6 +1557,18 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</div>");
     }
     let _ = write!(o, "<div class=\"verdict {cls}\">{}</div>", esc(&s.verdict));
+    if !s.overview.is_empty() {
+        let one = |c: &Counted| {
+            let (n, g) = (c.count, c.group);
+            format!(
+                "<span title=\"{}\"><b>{n}</b> {}</span>",
+                g.note(),
+                g.as_str()
+            )
+        };
+        let list: Vec<String> = s.overview.iter().map(one).collect();
+        let _ = write!(o, "<div class=\"overview\">{}</div>", list.join(""));
+    }
     let failed_old = match s.flows_failed_historical {
         0 => String::new(),
         n => format!("<br>{n} of them historical"),
@@ -1582,24 +1622,22 @@ pub fn html(r: &Report) -> String {
     } else if r.findings.is_empty() {
         let _ = write!(o, "<p>No rule matched.</p>");
     }
-    // what needs a look stands open; background and noise are folded
-    for f in main_findings(r) {
-        if matches!(f.severity, Severity::Blocker | Severity::Warning) {
-            html_finding(&mut o, r, f);
-        }
-    }
-    for (sev, title) in [
-        (Severity::Context, "Context: background and resolved"),
-        (Severity::Noise, "Noise: nothing to do"),
-    ] {
-        let list: Vec<&Finding> = main_findings(r).filter(|f| f.severity == sev).collect();
+    // what needs action or a look stands open; the rest is folded
+    for group in Group::ALL.into_iter().chain([Group::Noise]) {
+        let list = group_of(r, group);
         if list.is_empty() {
             continue;
         }
+        let open = match group {
+            Group::ActionRequired | Group::Investigate | Group::CheckFirst => " open",
+            _ => "",
+        };
         let _ = write!(
             o,
-            "<details class=\"fgrp\"><summary>{title} ({})</summary>",
-            list.len()
+            "<details class=\"fgrp\"{open}><summary>{} ({}) <span class=\"muted\">{}</span></summary>",
+            group.title(),
+            list.len(),
+            group.note()
         );
         for f in list {
             html_finding(&mut o, r, f);
@@ -2065,6 +2103,7 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
             link_rules(&esc(&f.assessment))
         );
     }
+    let _ = write!(o, "<p class=\"todo\">{}</p>", esc(&action_text(f)));
     let _ = write!(
         o,
         "<div class=\"muted\"><b>{}</b> · evidence: <span title=\"{}\">{}</span> · Rule {} · {}× · {} to {}{}</div>",

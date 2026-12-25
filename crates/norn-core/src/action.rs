@@ -418,6 +418,23 @@ mod tests {
         assert!(parse_rules(wrong).is_err());
     }
 
+    /// What is over under a finding is no reason to leave the finding alone.
+    #[test]
+    fn a_resolved_part_does_not_decide() {
+        let main = "severity: blocker\n  installation: exit-code\n  effect: blocks\n  action: yes";
+        let part =
+            "severity: blocker\n  installation: action\n  effect: none\n  action: check first";
+        let rules = [rule(main), rule(part)];
+        let rate = |standing| {
+            let mut hits = [hit(), Hit::new(1, None, vec![0], 1)];
+            (hits[1].belongs_to, hits[1].standing) = (Some(0), standing);
+            apply(&rules, &Attempts::of(&[], &[]), &mut hits);
+            hits.map(|h| h.rating.unwrap().need)
+        };
+        assert_eq!(rate(Standing::Active), [Need::CheckFirst; 2]);
+        assert_eq!(rate(Standing::Resolved), [Need::Yes, Need::No]);
+    }
+
     #[test]
     fn what_needs_action_comes_first() {
         let rating = |need| Rating {
@@ -440,5 +457,160 @@ mod tests {
         assert_eq!(rules, [1, 3, 2, 0, 4]);
         let main = hits.iter().find_map(|h| h.belongs_to).unwrap();
         assert_eq!(hits[main].rule, 0);
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("norn-action-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// JSON, Markdown, HTML and the LLM export carry the same values, each at its
+    /// finding; so does the window, which shows the JSON in the same words.
+    #[test]
+    fn every_output_has_the_same_values() {
+        use crate::render::{action_text, esc, html, llm, markdown};
+        let dir = folder("outputs");
+        let line = |day: u32, t: &str, m: &str| {
+            format!("<![LOG[{m}]LOG]!><time=\"{t}.0000000+000\" date=\"12-{day}-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n")
+        };
+        // one finding for every group: 1603 stays open, 1618 has to be watched, an
+        // old one, one with a later success of the app, and background
+        let run = |app: u32, day: u32, code: u32| {
+            let id = format!("11111111-aaaa-4bbb-8ccc-{app:012}");
+            let (word, state) = match code {
+                0 => ("Success", "Detected"),
+                _ => ("Failed", "NotDetected"),
+            };
+            [
+                line(day, "10:00:00", &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {id} and version: 1.")),
+                line(day, "10:09:00", &format!("[Win32App] lpExitCode {code}")),
+                line(day, "10:09:01", &format!("[Win32App] lpExitCode is defined as {word}")),
+                line(day, "10:10:00", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {id} resulted in action status: Success and detection state: {state}.")),
+            ]
+            .concat()
+        };
+        let log = [
+            run(1, 2, 1603),
+            run(2, 17, 1603),
+            run(2, 18, 0),
+            run(3, 19, 1603),
+            run(4, 20, 1618),
+            run(5, 21, 3010),
+            // for a rule that calls it background and asks for a look
+            run(6, 22, 4712),
+        ];
+        std::fs::write(dir.join("AppWorkload.log"), log.concat()).unwrap();
+        // the log of the installer: a finding under the exit code of app 3
+        let msi = "=== Verbose logging started: 12/19/2026  10:02:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nMSI (s) (58:1C) [10:02:01:000]: Original package ==> C:\\Windows\\IMECache\\11111111-aaaa-4bbb-8ccc-000000000003_1\\app.msi\r\nAction ended 10:02:02: CA_WriteLicense. Return value 3.\r\nAction ended 10:02:02: INSTALL. Return value 3.\r\n";
+        std::fs::write(dir.join("app_install.log"), msi).unwrap();
+        let rules = folder("outputs-rules");
+        std::fs::write(rules.join("own.yaml"), "- id: OWN\n  title: t\n  severity: context\n  reason: r\n  action: check first\n  match: { regex: 'lpExitCode 4712' }\n").unwrap();
+        let a = crate::analyze::run(&crate::analyze::Options {
+            inputs: vec![dir.clone()],
+            rules_dir: Some(rules.clone()),
+            ..Default::default()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&rules).unwrap();
+        let r = crate::report::build(&a.unwrap(), true);
+        assert!(r.findings.iter().any(|f| f.belongs_to.is_some()));
+        let look = |f: &Finding| f.severity == Severity::Context && f.action == Need::CheckFirst;
+        assert!(r.findings.iter().any(look));
+        let seen: Vec<Group> = r.summary.overview.iter().map(|c| c.group).collect();
+        let want: Vec<Group> = (Group::ALL.into_iter())
+            .filter(|g| *g != Group::Investigate)
+            .collect();
+        assert_eq!(seen, want);
+
+        let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+        let (md, page, handoff) = (markdown(&r), html(&r), llm(&r));
+        let line = overview_text(&r.summary.overview);
+        assert!(
+            line.starts_with("1 action required · 2 check first"),
+            "{line}"
+        );
+        assert!(md.contains(&format!("**Overview:** {line}\n")), "{md}");
+        assert!(handoff.contains(&format!("- Overview: {line}\n")));
+        for (i, c) in r.summary.overview.iter().enumerate() {
+            assert_eq!(json["summary"]["overview"][i]["group"], c.group.as_str());
+            assert_eq!(json["summary"]["overview"][i]["count"], c.count);
+            assert!(page.contains(&format!("<b>{}</b> {}</span>", c.count, c.group.as_str())));
+            let (title, n) = (c.group.title(), c.count);
+            assert!(page.contains(&format!("<summary>{title} ({n})")), "{title}");
+            assert!(md.contains(&format!("## {title} ({n})\n")), "{title}");
+        }
+        let plain = |s: &str| s.replace('\\', "");
+        for (i, f) in r.findings.iter().enumerate() {
+            let j = &json["findings"][i];
+            assert_eq!(j["effect"], f.effect.as_str());
+            assert_eq!(j["action"], f.action.as_str());
+            assert_eq!(j["action_reason"], f.action_reason.as_str());
+            assert_eq!(j["group"], f.group.as_str());
+            let text = action_text(f);
+            // as often as there are findings that say so
+            let same = |f: &&Finding| action_text(f) == text;
+            let n = r.findings.iter().filter(same).count();
+            assert_eq!(page.matches(&esc(&text)).count(), n, "{text}");
+            assert_eq!(plain(&md).matches(&text).count(), n, "{text}");
+            let shown = |f: &&Finding| f.severity <= Severity::Warning || f.action != Need::No;
+            let n = r.findings.iter().filter(same).filter(shown).count();
+            assert_eq!(plain(&handoff).matches(&text).count(), n, "{text}");
+        }
+        // the findings stand in the order of the need
+        let needs: Vec<Need> = (r.findings.iter())
+            .filter(|f| f.belongs_to.is_none())
+            .map(|f| f.action)
+            .collect();
+        assert!(needs.is_sorted(), "{needs:?}");
+        // the window has the words of the groups in its own list
+        let window = include_str!("../../norn-app/ui/app.js");
+        for g in Group::ALL.into_iter().chain([Group::Noise]) {
+            let (id, title, note) = (g.as_str(), g.title(), g.note());
+            let start = format!("{{ id: \"{id}\", ");
+            let line = window
+                .lines()
+                .find(|l| l.trim().starts_with(&start))
+                .unwrap();
+            let words = format!("title: \"{title}\", note: \"{note}\"");
+            assert!(line.contains(&words), "{line}");
+        }
+        assert!(window.contains(
+            "`Action needed: ${f.action} · effect on the device: ${f.effect} · ${f.action_reason}`"
+        ));
+    }
+
+    /// The reason of a rule somebody wrote can hold a name; it is masked like the
+    /// rest.
+    #[test]
+    fn the_reason_is_masked() {
+        let dir = folder("masked");
+        let rules = dir.join("rules");
+        std::fs::create_dir(&rules).unwrap();
+        std::fs::write(rules.join("own.yaml"), "- id: OWN\n  title: t\n  severity: warning\n  action: \"yes\"\n  action_reason: Ask kim.meier@contoso.example first.\n  match: { regex: 'lpExitCode 4711' }\n").unwrap();
+        let log = dir.join("AppWorkload.log");
+        std::fs::write(&log, "<![LOG[[Win32App] lpExitCode 4711]LOG]!><time=\"10:00:01.0000000+000\" date=\"12-16-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n").unwrap();
+        let a = crate::analyze::run(&crate::analyze::Options {
+            inputs: vec![log],
+            rules_dir: Some(rules),
+            ..Default::default()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        let a = a.unwrap();
+        for masked in [true, false] {
+            let r = crate::report::build(&a, masked);
+            let f = r.findings.iter().find(|f| f.rule_id == "OWN").unwrap();
+            assert_eq!((f.action, f.effect), (Need::Yes, Effect::Unknown));
+            assert_eq!(f.action_reason.contains("kim.meier"), !masked);
+            for text in [
+                crate::render::html(&r),
+                crate::render::markdown(&r),
+                crate::render::llm(&r),
+                crate::report::to_json(&r),
+            ] {
+                assert_eq!(text.contains("kim.meier"), !masked);
+            }
+        }
     }
 }
