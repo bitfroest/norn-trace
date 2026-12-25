@@ -683,6 +683,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             last_success: h.last_success.and_then(|i| fmt_time(a, i)),
             per_day,
             earlier_hits,
+            during_shutdown: h.during_shutdown,
             codes: code_info,
             source_groups: source_groups(&sources),
             source_line: String::new(),

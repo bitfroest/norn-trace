@@ -5,6 +5,7 @@
 //! the two signs of Windows itself the state is unknown.
 
 pub mod needed;
+pub mod shutdown;
 
 use crate::analyze::Hit;
 use crate::model::{instant_text, offset_text};

@@ -15,6 +15,12 @@
   REBOOT-PENDING-3010, too (#43), also where the toolkit keeps the code to itself
   or no app is known. The same installation in several logs is one hit, with the
   lines of each log as evidence.
+- **Errors during a shutdown** (#43): network errors and failed installations that
+  Windows wrote between going down and starting again say so, with both times.
+  Severity and action stay as they are until a later success of the same app for
+  the same user is in the package, as before. No shutdown is assumed after a
+  crash, with fast startup or hibernation, or where the log is cut off. JSON:
+  `during_shutdown` per finding.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

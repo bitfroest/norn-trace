@@ -320,6 +320,18 @@ Graph resource `deviceHealthScript` (beta,
   the log of the installer and spans it; the same time joins nothing. Without a
   System log there is no finding, and none for a line without a time zone up to 14
   hours before or any time after the last start of Windows: it can be off by that.
+- **Shutdowns** (`restarts/shutdown.rs`) are spans in `Boots`: from the request
+  (User32 1074, if the shutdown follows within 5 minutes) or else the first of
+  Kernel-Power 109, event log service 6006 and Kernel-General 13, up to
+  Kernel-General 12. Both ends must be in the System log. 41 or 6008 at the start
+  means a crash and there is no span; fast startup and hibernation write no 12 and
+  give none either; a shutdown without a start for 30 minutes and then more entries
+  of one begins anew.
+- A hit of a rule with `network`, `installation` or `resolved_by: app` in such a
+  span gets a sentence, a line whose time zone is unknown never. The span lowers
+  nothing: `resolved_by` alone moves a hit to context, by a later success of the
+  same app for the same user. A network rule without `resolved_by` therefore keeps
+  its severity, since nothing in the package can prove it over.
 - PendingFileRenameOperations alone is a weak sign with a rule of its own
   (context): many programs leave entries there.
 

@@ -259,6 +259,8 @@ pub struct Finding {
     pub per_day: Vec<DayCount>,
     /// Hits before the first of these days.
     pub earlier_hits: usize,
+    /// Hits written during a shutdown of Windows, as `assessment` says.
+    pub during_shutdown: usize,
     pub codes: Vec<CodeInfo>,
     /// Origins of all hits of this finding, grouped by file and
     /// channel/provider, most hits first.

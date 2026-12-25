@@ -10,6 +10,7 @@ use crate::analyze::Hit;
 use crate::codes;
 use crate::flows;
 use crate::model::{instant_text, offset_text, Event, Flow, Severity, TzBasis};
+use crate::restarts::shutdown::{self, Shutdown};
 use crate::rules::Rule;
 use crate::users::{self, Owner};
 use chrono::{DateTime, Utc};
@@ -175,6 +176,8 @@ fn lifecycle(events: &[Event], end: Option<DateTime<Utc>>, h: &mut Hit) {
 /// System starts and the part of the time the System event log covers.
 pub struct Boots {
     pub starts: Vec<DateTime<Utc>>,
+    /// The clean shutdowns whose begin and end are in the log.
+    pub down: Vec<Shutdown>,
     pub log: Option<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
@@ -202,11 +205,15 @@ impl Boots {
         };
         Boots {
             starts,
+            down: (shutdown::starts(events).iter())
+                .filter_map(|s| s.shutdown)
+                .collect(),
             log: sys().min().zip(sys().max()),
         }
     }
     pub fn next(&self, t: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        self.starts.iter().copied().find(|b| *b > t)
+        let i = self.starts.partition_point(|b| *b <= t);
+        self.starts.get(i).copied()
     }
     /// The System log covers `t`, so a missing start afterwards means none.
     pub fn covers(&self, t: DateTime<Utc>) -> bool {
@@ -370,6 +377,8 @@ pub fn assess(
     }
     needs(rules, events, hits);
     echoes(rules, events, hits);
+    // last: an echo gets a note of its own
+    shutdown::note(rules, events, &boots.down, &at, hits);
     for h in hits.iter_mut() {
         lifecycle(events, end, h);
     }

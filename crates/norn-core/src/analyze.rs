@@ -92,6 +92,8 @@ pub struct Hit {
     pub note: String,
     /// Why the entries cannot answer the question ("" if they can).
     pub unsure: String,
+    /// How many of `events` were written during a shutdown of Windows.
+    pub during_shutdown: usize,
     /// The last success of the same thing in the package, before or after.
     pub last_success: Option<usize>,
     /// The event that resolved it.
@@ -120,6 +122,7 @@ impl Hit {
             standing: Default::default(),
             note: String::new(),
             unsure: String::new(),
+            during_shutdown: 0,
             last_success: None,
             proof: None,
             confidence: None,
