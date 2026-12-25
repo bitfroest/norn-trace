@@ -74,7 +74,7 @@
   the same exit code and no success in between have one main finding with the
   right last date, the same as in the flow of the app. An MSI log that is left of
   one attempt only gives a part of that finding; it made a second blocker before.
-  Two apps, two codes and failures before and after a success stay apart, and what
+  Two apps, two codes, two users and failures before and after a success stay apart, and what
   failed before the success is resolved. A part shows its assessment in the
   Markdown report and on the command line, and the LLM export has the rows around
   an attempt that only a part is about.

@@ -1142,20 +1142,38 @@ pub fn success_after(f: &Flow, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
     }
 }
 
+/// The user an attempt was for; "" for the device and if the logs do not tell.
+pub fn user_of(a: &AppAttempt) -> &str {
+    match a.session.starts_with("user ") {
+        true => &a.session,
+        false => "",
+    }
+}
+
+/// The user of the attempt a line is in.
+pub fn user_at(f: &Flow, event: usize) -> &str {
+    let mut all = (f.attempts.iter()).filter(|a| (a.first..=a.last).contains(&event));
+    all.next().map_or("", user_of)
+}
+
 /// Event of the last time the app was in the wanted state, whatever happened
 /// after it: found by a detection, or installed as only the log of its package
 /// tells. The detection before an uninstallation finds the app
-/// without a success, so with one only the attempts count.
-pub fn last_time_good(f: &Flow) -> Option<usize> {
+/// without a success, so with one only the attempts count. `user`: what the logs
+/// show for another user does not count; "" if it is not known.
+pub fn last_time_good(f: &Flow, user: &str) -> Option<usize> {
     if !is_app(f) {
         return None;
     }
     let uninstall = |a: &AppAttempt| a.action.eq_ignore_ascii_case("uninstall");
     let removed = f.attempts.iter().any(uninstall);
+    let other = |of: &str| !user.is_empty() && !of.is_empty() && of != user;
     let found = (f.steps.iter())
         .filter(|s| !removed && s.kind == "detection" && s.status == "Detected")
-        .map(|s| s.event);
+        .map(|s| s.event)
+        .filter(|&e| !other(user_at(f, e)));
     let done = (f.attempts.iter())
+        .filter(|a| !other(user_of(a)))
         .filter(|a| match a.state {
             AttemptState::Succeeded => true,
             AttemptState::Failed => false,

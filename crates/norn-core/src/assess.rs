@@ -14,7 +14,7 @@ use crate::rules::Rule;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 /// Lifecycle of a finding, from the times of its hits and later successes.
@@ -457,16 +457,24 @@ fn earlier_failure(
     if !app || r.def.installation.is_none() {
         return None;
     }
-    let good = flows::last_time_good(flow?)?;
-    let t = events.get(good)?.utc?;
-    let before = |&i: &usize| i < good && events[i].utc.is_some_and(|x| x <= t);
-    h.events.iter().all(before).then(|| {
-        let at = events[good].time_text(local_only).unwrap_or_default();
-        let words = format!(
-            "the app was installed or found at {at}; what came after that is judged on its own"
-        );
-        (good, words)
-    })
+    let flow = flow?;
+    let mut goods: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    for &i in &h.events {
+        let user = flows::user_at(flow, i);
+        let good = *(goods.entry(user)).or_insert_with(|| flows::last_time_good(flow, user));
+        let (e, g) = (&events[i], &events[good?]);
+        // at the same moment only the order in one file says what came first
+        let before = e.utc? < g.utc? || e.utc == g.utc && e.file == g.file && i < good?;
+        if !before {
+            return None;
+        }
+    }
+    let good = goods.into_values().flatten().max()?;
+    let at = events[good].time_text(local_only).unwrap_or_default();
+    let words = format!(
+        "the app was installed or found at {at}; what came after that is judged on its own"
+    );
+    Some((good, words))
 }
 
 fn split_resolved(
@@ -752,6 +760,30 @@ mod tests {
     }
     fn of<'a>(r: &'a [Row], id: &str) -> Vec<&'a Row> {
         r.iter().filter(|x| x.0 == id).collect()
+    }
+
+    /// A failure at the moment of the success is over only if it is above it in
+    /// the same file; of two files nobody knows what came first.
+    #[test]
+    fn a_failure_at_the_moment_of_the_success() {
+        let run = |file: &str| {
+            let mut ev = attempt(16, "Install", "0", "Detected");
+            let mut line = ime(16, "10:01:20", "a failure");
+            line[0].file = file.into();
+            ev.splice(ev.len() - 1..ev.len() - 1, line);
+            crate::timeline::resolve_utc(&mut ev, Some(0), &[]);
+            for (i, e) in ev.iter_mut().enumerate() {
+                e.idx = i;
+            }
+            let flows = crate::flows::build(&ev, false).flows;
+            let flow = flows.iter().find(|f| f.id == APP).unwrap();
+            let rules = crate::rules::load(None).unwrap();
+            let rule = (rules.iter().position(|r| r.def.id == "WIN32-EXIT-1603")).unwrap();
+            let h = Hit::new(rule, Some(APP.into()), vec![ev.len() - 2], 1);
+            earlier_failure(&rules[rule], &ev, Some(flow), false, &h).is_some()
+        };
+        assert!(run("AppWorkload.log"));
+        assert!(!run("App_Install.log"));
     }
 
     #[test]

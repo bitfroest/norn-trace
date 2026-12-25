@@ -5,7 +5,8 @@
 //! Where that cannot be told, the findings stay apart.
 //!
 //! Attempts of one app that failed with the same exit code, without a success in
-//! between, are the same failure again and have one main finding.
+//! between, are the same failure again and have one main finding. Two users are
+//! two failures.
 
 use crate::analyze::Hit;
 use crate::flows;
@@ -28,6 +29,8 @@ struct Span {
     code: Option<u32>,
     /// The app was installed or found later on.
     over: bool,
+    /// The user it was for; "" if the logs do not tell.
+    user: String,
 }
 
 impl Span {
@@ -59,14 +62,19 @@ impl Attempts {
             missing: crate::attempts::not_found(a),
             code: crate::attempts::exit_code(a),
             over: success.is_some_and(|s| s >= a.last),
+            user: flows::user_of(a).to_string(),
         };
         let list = flows.iter().filter(|f| !f.attempts.is_empty());
         Attempts {
             timed: events.iter().map(|e| e.utc.is_some()).collect(),
             spans: list
                 .map(|f| {
-                    let success = flows::last_time_good(f);
-                    let spans = f.attempts.iter().map(|a| span(a, success));
+                    let mut good = HashMap::new();
+                    let mut success = |user| {
+                        *(good.entry(user)).or_insert_with(|| flows::last_time_good(f, user))
+                    };
+                    let spans = f.attempts.iter();
+                    let spans = spans.map(|a| span(a, success(flows::user_of(a))));
                     (f.id.clone(), spans.collect())
                 })
                 .collect(),
@@ -253,11 +261,17 @@ fn mains<'a>(
     let mut out = HashMap::new();
     for (app, reports) in reports {
         let spans = &attempts.spans[app];
+        // with one user an attempt that does not say whose it is, is theirs, too
+        let users: BTreeSet<&str> = (reports.values().flatten())
+            .map(|&i| spans[i].user.as_str())
+            .filter(|u| !u.is_empty())
+            .collect();
         let mut series: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
         for &i in reports.values().flatten() {
             // without a code nothing says that it is the same failure
             let alone = spans[i].code.is_none().then_some(i);
-            let key = (spans[i].code, spans[i].over, alone);
+            let user = (users.len() > 1).then_some(spans[i].user.as_str());
+            let key = (spans[i].code, spans[i].over, alone, user);
             series.entry(key).or_default().insert(i);
         }
         for all in series.into_values() {
@@ -722,6 +736,70 @@ mod tests {
         }
     }
 
+    fn user(n: u32, day: u32) -> Vec<Event> {
+        log("appworkload", "AppWorkload.log", day, "09:59", &[format!("[Win32App] ..................... Processing user session {n}, userId: 22222222-aaaa-4bbb-8ccc-{n:012}, userSID:  ..................... ")])
+    }
+
+    /// The same code for two users is not the same failure again: what only the
+    /// log of one of them shows is not put under the other one.
+    #[test]
+    fn two_users_stay_apart() {
+        let fail = |u: u32, day: u32| {
+            let names = format!("app_{day}.log");
+            let parts = [
+                user(u, day),
+                agent_start(1, day),
+                toolkit(1, day, &names, 1603),
+                agent_end(day, 1603, "Failed"),
+            ];
+            parts.concat()
+        };
+        let log = msi("Logs/app_18.log", 18, "10:02", "");
+        let r = rows(vec![fail(1, 16), fail(2, 18), log.clone()]);
+        let main: Vec<_> = (r.iter().filter(|x| x.main.is_none()))
+            .map(|x| (x.rule.as_str(), x.count))
+            .collect();
+        assert_eq!(main, [(ACTION, 1), (CODE, 3)]);
+        // the same user: one finding, also when one attempt does not say whose it is
+        let r = rows(vec![fail(2, 16), fail(2, 18), log.clone()]);
+        assert_eq!(r.iter().filter(|x| x.main.is_none()).count(), 1, "{r:?}");
+        let nobody = fail(2, 16).split_off(1);
+        let r = rows(vec![nobody, fail(2, 18), log]);
+        assert_eq!(r.iter().filter(|x| x.main.is_none()).count(), 1, "{r:?}");
+    }
+
+    /// That another user got the app does not end the failure of the first one,
+    /// when it failed again later.
+    #[test]
+    fn the_success_of_another_user_ends_nothing() {
+        let run = |u: u32, day: u32, code: u32, result: &str| {
+            let mut v = [
+                user(u, day),
+                agent_start(1, day),
+                agent_end(day, code, result),
+            ]
+            .concat();
+            if code == 0 {
+                v.extend(detection(1, day, "Detected"));
+            }
+            v
+        };
+        let r = |second: u32| {
+            rows(vec![
+                run(1, 16, 1603, "Failed"),
+                run(second, 18, 0, "Success"),
+                run(second, 20, 1603, "Failed"),
+            ])
+        };
+        let done = |r: &[Row]| {
+            r.iter()
+                .filter(|x| x.standing == Standing::Resolved)
+                .count()
+        };
+        assert_eq!(done(&r(2)), 0, "{:?}", r(2));
+        assert_ne!(done(&r(1)), 0, "{:?}", r(1));
+    }
+
     const REPORTED: &str = "INSTALL-NOT-DETECTED";
     const SEEN: &str = "DETECTION-AFTER-SUCCESS";
 
@@ -833,6 +911,7 @@ mod tests {
                     missing: true,
                     code: Some(0),
                     over: false,
+                    user: String::new(),
                 }],
             )]),
             timed: vec![true, true, timed],
