@@ -377,3 +377,16 @@ fn the_same_thing_by_the_rule_is_an_operation() {
     assert_eq!(of("A"), (State::Confirmed, [1, 1, 0, 0]));
     assert_eq!(of("b"), OPEN);
 }
+
+/// The handoff has a limit: what nothing decides is written out once.
+#[test]
+fn the_handoff_lists_open_reasons_once() {
+    let log = run(APP, 20, 10, &[]) + &run(OTHER, 20, 11, &[]);
+    let r = report(RULE, &[("AppWorkload.log", log)]);
+    let count = |text: String, what: &str| text.matches(what).count();
+    let open = "The account may not install; The disk is full";
+    assert_eq!(count(crate::render::markdown(&r), open), 2);
+    assert_eq!(count(crate::render::llm(&r), open), 1);
+    let short = "- **Not confirmed:** the same reasons as at the first finding of rule `T-FAILED`";
+    assert_eq!(count(crate::render::llm(&r), short), 1);
+}

@@ -1182,8 +1182,25 @@ pub fn llm(r: &Report) -> String {
         let _ = writeln!(o);
     }
     let _ = writeln!(o, "## Findings\n");
+    // the room is limited: reasons nothing decides are listed once
+    let mut listed: std::collections::HashMap<String, &str> = Default::default();
     for f in main_findings(r).filter(|f| in_full(f)) {
-        md_finding(&mut o, r, f);
+        let mut text = String::new();
+        md_finding(&mut text, r, f);
+        let rows = f.statements.iter().flat_map(|s| &s.rows);
+        for x in rows.filter(|x| x.label == crate::evidence::OPEN) {
+            let line = format!("- **{}:** {}\n", x.label, md_text(&x.text));
+            if let Some(rule) = listed.get(&line) {
+                let short = format!(
+                    "- **{}:** the same reasons as at the first finding of rule `{rule}`\n",
+                    x.label
+                );
+                text = text.replacen(&line, &short, 1);
+            } else {
+                listed.insert(line, &f.rule_id);
+            }
+        }
+        o.push_str(&text);
     }
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);

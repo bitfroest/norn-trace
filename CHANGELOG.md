@@ -19,7 +19,8 @@
   listed. Findings have `statements` for this in the JSON report, and the same rows
   in Markdown, HTML, the handoff for an assistant, the command line and the window.
   Each names its lines with file and line number, also those that rule something
-  out: up to three, and how many more there are.
+  out: up to three, and how many more there are. The handoff, whose size is
+  limited, writes the same undecided reasons out once.
   Severity, state, numbers and exit code do not change.
 - **Contradicting evidence is shown, with file and line of both sides** (#46), in a
   section of its own in every report and as `contradictions` in the JSON report:

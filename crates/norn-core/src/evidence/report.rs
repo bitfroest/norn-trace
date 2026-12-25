@@ -10,6 +10,9 @@ const LINES: usize = 3;
 /// Characters of a line in a row.
 const TEXT: usize = 200;
 
+/// Label of the hypotheses nothing decides.
+pub const OPEN: &str = "Not confirmed";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Statements {
     /// What the entries say.
@@ -171,7 +174,7 @@ fn rows(s: &Statements, judged: Option<&Judged>) -> Vec<Row> {
             "{}. No entry of the same operation decides it.",
             open.join("; ")
         );
-        out.push(row("Not confirmed", text));
+        out.push(row(OPEN, text));
     }
     out
 }
