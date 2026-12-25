@@ -9,7 +9,7 @@ use crate::model::{first_line, instant_text, Event, Level, Severity};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 /// Most groups listed in "Unmatched errors".
@@ -172,17 +172,32 @@ fn nearness(minutes: Option<i64>) -> u8 {
     }
 }
 
+/// Entries of one provider, event ID and process or code that no rule covers.
+#[derive(Debug, Clone, Default)]
+pub struct Raw {
+    pub provider: String,
+    pub event_id: String,
+    pub detail: String,
+    /// Positions in the list of events, ascending.
+    pub events: Vec<usize>,
+    pub source: String,
+    /// The first entry that names an app or update that failed, and the text
+    /// shown for it.
+    pub named: Option<(usize, String)>,
+}
+
+/// Every group, by provider, event ID and detail.
+#[derive(Debug, Clone, Default)]
+pub struct Collected {
+    pub groups: Vec<Raw>,
+    pub total_errors: usize,
+    pub covered: usize,
+}
+
 /// Event-log entries (level Error, incl. Critical) that no rule covers,
-/// grouped by provider + event ID (+ process/code). First what is not
-/// historical, then what names a failed app or update, then what is nearest to a
-/// blocker.
-pub fn unmatched_errors(
-    events: &[Event],
-    covered: &HashSet<usize>,
-    around: &Around,
-    masked: bool,
-    mask: &dyn Fn(&str) -> String,
-) -> Unmatched {
+/// grouped by provider + event ID (+ process/code). Holds positions, no text of
+/// an entry.
+pub fn collect(events: &[Event], covered: &HashSet<usize>, around: &Around) -> Collected {
     let finder = around.finder();
     let failed = |i: usize| -> Option<&String> {
         if finder.is_empty() {
@@ -192,16 +207,15 @@ pub fn unmatched_errors(
         let key = finder.iter().find_map(|r| r.captures(&text))?;
         around.failed.get(&key[1])
     };
-    let mut groups: HashMap<(String, String, String), (Vec<usize>, String)> = HashMap::new();
-    let mut total = 0usize;
-    let mut cov = 0usize;
+    let mut groups: BTreeMap<(String, String, String), Raw> = BTreeMap::new();
+    let mut out = Collected::default();
     for e in events
         .iter()
         .filter(|e| e.level == Level::Error && e.source.starts_with("evtx:"))
     {
-        total += 1;
+        out.total_errors += 1;
         if covered.contains(&e.idx) {
-            cov += 1;
+            out.covered += 1;
             continue;
         }
         let id = re_id()
@@ -213,12 +227,54 @@ pub fn unmatched_errors(
             .and_then(|c| c.get(1).or(c.get(2)).or(c.get(3)))
             .map(|m| m.as_str().to_string())
             .unwrap_or_default();
-        groups
+        let g = groups
             .entry((e.component.clone(), id, detail))
-            .or_insert_with(|| (Vec::new(), e.source.clone()))
-            .0
-            .push(e.idx);
+            .or_insert_with(|| Raw {
+                source: e.source.clone(),
+                ..Default::default()
+            });
+        g.events.push(e.idx);
+        if g.named.is_none() {
+            g.named = failed(e.idx).map(|label| (e.idx, label.clone()));
+        }
     }
+    out.groups = (groups.into_iter())
+        .map(|((provider, event_id, detail), g)| Raw {
+            provider,
+            event_id,
+            detail,
+            ..g
+        })
+        .collect();
+    out
+}
+
+/// [`collect`] and [`listed`] in one.
+pub fn unmatched_errors(
+    events: &[Event],
+    covered: &HashSet<usize>,
+    around: &Around,
+    masked: bool,
+    mask: &dyn Fn(&str) -> String,
+) -> Unmatched {
+    listed(
+        events,
+        &collect(events, covered, around),
+        around,
+        masked,
+        mask,
+    )
+}
+
+/// The groups as the report lists them. First what is not historical, then what
+/// names a failed app or update, then what is nearest to a blocker.
+pub fn listed(
+    events: &[Event],
+    all: &Collected,
+    around: &Around,
+    masked: bool,
+    mask: &dyn Fn(&str) -> String,
+) -> Unmatched {
     let dist = |t: Option<DateTime<Utc>>| -> Option<i64> {
         let t = t?;
         around
@@ -227,25 +283,24 @@ pub fn unmatched_errors(
             .map(|b| (t - *b).num_minutes().abs())
             .min()
     };
-    let mut out: Vec<ErrGroup> = groups
-        .into_iter()
-        .map(|((provider, event_id, detail), (idx, source))| {
+    let mut out: Vec<ErrGroup> = (all.groups.iter())
+        .map(|g| {
+            let idx = &g.events;
             let times: Vec<DateTime<Utc>> = idx.iter().filter_map(|&i| events[i].utc).collect();
             let near = times.iter().filter_map(|t| dist(Some(*t))).min();
-            let named = idx.iter().find_map(|&i| Some((i, failed(i)?)));
             let historical = match (times.iter().max(), around.end) {
                 (Some(last), Some(end)) => is_historical(*last, end),
                 _ => false,
             };
             // example: the entry that names what failed, else the one closest to
             // a blocker
-            let ex = named.map(|(i, _)| i).unwrap_or_else(|| {
+            let ex = g.named.as_ref().map(|(i, _)| *i).unwrap_or_else(|| {
                 idx.iter()
                     .copied()
                     .min_by_key(|&i| dist(events[i].utc).unwrap_or(i64::MAX))
                     .unwrap_or(idx[0])
             });
-            let in_finding = around.components.contains(&provider);
+            let in_finding = around.components.contains(&g.provider);
             let mut example = events[ex].text(masked).replace(['\r', '\n'], " ");
             if example.len() > MAX_EXAMPLE {
                 let mut end = MAX_EXAMPLE;
@@ -257,17 +312,17 @@ pub fn unmatched_errors(
                 example.push('…');
             }
             ErrGroup {
-                provider: mask(&provider),
-                event_id,
-                detail: mask(&detail),
+                provider: mask(&g.provider),
+                event_id: g.event_id.clone(),
+                detail: mask(&g.detail),
                 count: idx.len(),
                 first: fmt(times.iter().min().copied()),
                 last: fmt(times.iter().max().copied()),
                 minutes_to_blocker: near,
                 historical,
-                failed: named.map(|(_, label)| mask(label)),
+                failed: g.named.as_ref().map(|(_, label)| mask(label)),
                 in_finding,
-                source: source.clone(),
+                source: g.source.clone(),
                 example: mask(&example),
             }
         })
@@ -290,8 +345,8 @@ pub fn unmatched_errors(
             .then(a.detail.cmp(&b.detail))
     });
     let mut u = Unmatched {
-        total_errors: total,
-        covered: cov,
+        total_errors: all.total_errors,
+        covered: all.covered,
         ..Default::default()
     };
     if out.len() > MAX_GROUPS {

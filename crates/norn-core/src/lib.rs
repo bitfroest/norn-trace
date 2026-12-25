@@ -20,6 +20,7 @@ pub mod flows;
 pub mod handoff;
 pub mod input;
 pub mod installs;
+pub mod investigate;
 pub mod keyevents;
 pub mod mask;
 pub mod model;

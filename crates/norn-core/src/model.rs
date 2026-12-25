@@ -90,6 +90,10 @@ pub struct Event {
     /// (ETW value maps); rules match both forms.
     #[serde(skip)]
     pub raw_message: Option<String>,
+    /// Activity ID of an error or a warning of an event log: entries of one
+    /// operation carry the same. In a box, because most entries have none.
+    #[serde(skip)]
+    pub activity: Option<Box<u128>>,
 }
 
 /// A point in time with its zone, for texts that stand for no single entry.
@@ -121,6 +125,7 @@ impl Event {
             message,
             original: None,
             raw_message: None,
+            activity: None,
         }
     }
     /// What to call `utc`: "local" or "?" where its zone is not known (then it is

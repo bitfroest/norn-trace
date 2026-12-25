@@ -58,6 +58,10 @@ needs a reason in its pull request.
    ("Unmatched errors"), next to the app deployment state and the OS/patch
    level, so a person or an assistant can find causes the rule set does not
    know yet.
+   Groups of them are tied to one entry (`investigate.rs`) only by what the
+   entries themselves show: the activity ID of a request, or the same provider
+   and code within seconds. More than half of the entries on both sides must have
+   their counterpart; in doubt they stay apart, and the entry says what ties it.
 7. **Tests are synthetic and cover several scenarios.** Every mechanism is
    tested with invented data and with more than one failure scenario (for the
    handoff: a hotpatch/MSI case, a Win32 1603 install with failed detection,

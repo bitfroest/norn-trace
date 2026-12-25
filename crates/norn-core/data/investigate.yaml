@@ -1,0 +1,25 @@
+# What the group "Needs investigation" knows about providers and fields
+# (investigate.rs). Knowledge about providers belongs here, not into the code.
+#
+#   reporters  providers that write about others: that a finding rests on one of
+#              their entries does not tie their other entries to it
+#   processes  group 1: the service or process an entry is about, on the message
+#              of an entry; the first pattern that matches counts
+#   parts      a part of Windows, the providers that belong to it, and the rules
+#              that say that it fails
+
+reporters: '^(?:Application (?:Error|Hang|Popup)|Windows Error Reporting|\.NET Runtime|Service Control Manager|MsiInstaller|SideBySide|Microsoft-Windows-DistributedCOM|DCOM)$'
+
+processes:
+  - '(?i)\b(?:Caller)?Process(?:Image)?(?:Name|Path)\s*[=:]\s*([^;\n]+)'
+  - '(?i)\b(?:AppName|ServiceName)\s*=\s*([^;\n]+)'
+  - '(?i)Faulting application name:\s*([^,;\n]+)'
+  - '\] Service Control Manager[^\n]*?\bparam1=([^;\n]+)'
+
+parts:
+  - name: sign-in
+    providers: '^Microsoft-Windows-(?:AAD|User Device Registration|HelloForBusiness)$'
+    rules: [DSREG-NO-PRT, ETL-MDM-USER-TOKEN]
+  - name: updates
+    providers: '^Microsoft-Windows-(?:WindowsUpdateClient|Servicing)$'
+    rules: [WU-ERROR, WU-EVENT-INSTALL-FAILED, WU-EVENT-APP-IN-USE, ETL-WU-INSTALL-FAILED, ETL-WU-SCAN-FAILED, ETL-WU-DOWNLOAD-FAILED]

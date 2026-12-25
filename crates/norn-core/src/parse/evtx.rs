@@ -144,6 +144,9 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
             3 => Level::Warning,
             _ => Level::Info,
         };
+        if ev.level != Level::Info {
+            ev.activity = activity(sys).map(Box::new);
+        }
         events.push(ev);
     }
     let computer = computers
@@ -159,6 +162,16 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
         computer,
         secrets,
     })
+}
+
+/// The activity ID of a record: entries of one operation carry the same.
+fn activity(sys: &Value) -> Option<u128> {
+    let id = sys["Correlation"]["#attributes"]["ActivityID"].as_str()?;
+    let hex: String = (id.chars())
+        .filter(|c| !matches!(c, '{' | '}' | '-'))
+        .collect();
+    let id = (hex.len() == 32).then(|| u128::from_str_radix(&hex, 16).ok())?;
+    id.filter(|&x| x != 0)
 }
 
 /// Longest value kept of one field.
@@ -269,6 +282,20 @@ mod tests {
             let got = kept(provider, "System", id, level);
             assert_eq!(got, want, "{provider} {id} {level}");
         }
+    }
+
+    /// Only a real ID ties entries together (#70).
+    #[test]
+    fn activity_ids() {
+        let of = |v: Value| activity(&json!({ "Correlation": v }));
+        let id = |s: &str| of(json!({ "#attributes": { "ActivityID": s } }));
+        let want = Some(0x0000_0001_0002_4003_8004_0000_0000_0005);
+        assert_eq!(id("00000001-0002-4003-8004-000000000005"), want);
+        assert_eq!(id("{00000001-0002-4003-8004-000000000005}"), want);
+        assert_eq!(id("00000000-0000-0000-0000-000000000000"), None);
+        assert_eq!(id("0002-4003"), None);
+        assert_eq!(id("0000000g-0002-4003-8004-000000000005"), None);
+        assert_eq!(of(Value::Null), None);
     }
 
     /// Records as the event logs hold them: named fields, insertion strings,
