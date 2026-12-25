@@ -192,8 +192,15 @@ fn a_short_loss_of_the_connection_is_no_warning() {
     let (severity, note) = rated(&two(kim(), 0));
     assert_eq!(severity, Severity::Context);
     assert!(note.contains("errors of the connection"), "{note}");
-    // again hours later, or one of them says something else
-    assert_eq!(rated(&two(two(kim(), 0), 200)).0, Severity::Warning);
+    // offline once more hours later is no more than that
+    assert_eq!(rated(&two(two(kim(), 0), 200)).0, Severity::Context);
+    // it does not pass, or one of them says something else
+    let hours = (0..4).fold(kim(), |p, k| two(p, k * 40));
+    assert_eq!(rated(&hours).0, Severity::Warning);
+    assert_eq!(
+        rated(&mdm(two(two(kim(), 0), 200), 205)).0,
+        Severity::Warning
+    );
     assert_eq!(rated(&mdm(two(kim(), 0), 9)).0, Severity::Warning);
 }
 
@@ -312,4 +319,53 @@ fn a_proxy_that_wants_a_sign_in() {
     );
     let (_, h, _) = found(&p).unwrap();
     assert_eq!(line(&h, "Proxy").unwrap().events.len(), 1);
+}
+
+/// Entries of the sign-in all the time: everything stands near one of them, before
+/// and after, and that is no order.
+#[test]
+fn no_order_among_entries_that_come_all_the_time() {
+    let often = |step: i64| {
+        let p = (0..40).fold(kim(), |p, k| wam(p, k * step, "0xCAA20003", Some(KIM)));
+        [9, 41, 73].iter().fold(p, |p, m| schannel(p, *m))
+    };
+    assert!(none(&often(4)));
+}
+
+/// What the line of a supporting group says is about entries of this finding.
+#[test]
+fn a_link_to_an_entry_outside_the_finding_does_not_count() {
+    // the same code, but 50 minutes before the first of the two that stand together
+    let p = wam(kim(), 0, "0xCAA82EE7", Some(KIM));
+    let p = mdm(wam(p, 100, "0xCAA20003", Some(KIM)), 105);
+    assert_eq!(found(&service(p, 50, "0x80072EE7")).unwrap().0.len(), 2);
+}
+
+/// Trouble of the network, a proxy, DNS and certificates at once, all of it tied
+/// to the sign-in: with one component it is never a warning, without one nothing.
+#[test]
+fn all_of_the_background_with_one_component() {
+    let all = |p: Package, m: i64| {
+        let p = dns(p, m, "login.microsoftonline.com");
+        let p = service(p, m + 1, "0x80072EE7 login.microsoftonline.com");
+        let p = service(p, m + 2, "0x80072F87 login.microsoftonline.com");
+        service(
+            schannel(p, m + 3),
+            m + 3,
+            "0x80072F8F login.microsoftonline.com",
+        )
+    };
+    let often = |p: Package| (0..4).fold(p, |p, k| all(p, k * 100));
+    assert!(none(&often(kim())));
+    let one: [&dyn Fn(Package, i64) -> Package; 3] = [
+        &|p, m| wam(p, m, "0xCAA20003", Some(KIM)),
+        &|p, m| prt(p, m, None),
+        &mdm,
+    ];
+    for f in one {
+        let p = (0..4).fold(often(kim()), |p, k| f(p, k * 100 + 4));
+        let (names, h, rules) = found(&p).unwrap();
+        assert!(names.len() > 2, "{names:?}");
+        assert_eq!(h.severity(&rules), Severity::Context);
+    }
 }

@@ -276,6 +276,75 @@ fn right_before_the_sign_in() {
     assert!(none(&p.logon(KIM, 10).beta(9, None).alpha(11, None)));
 }
 
+/// The others who sign in right after it make the user of an entry uncertain.
+#[test]
+fn several_sign_ins_right_after_an_entry() {
+    let gone = || Package::default().logon(ALEX, -90).logoff(ALEX, -80);
+    let two = |p: Package| p.alpha(9, None).beta(12, None);
+    let who = |p: &Package| joint(p).into_iter().next().and_then(|h| h.subject);
+    assert_eq!(who(&two(gone().logon(KIM, 10))).as_deref(), Some(KIM));
+    // both within two minutes, or at the same moment
+    for other in [10, 11] {
+        let p = gone().logon(KIM, 10).logon(ALEX, other).logoff(ALEX, 12);
+        assert!(none(&two(p)), "{other}");
+    }
+    // later than that it is no longer about this entry
+    let p = gone().logon(KIM, 10).logon(ALEX, 13);
+    assert_eq!(who(&two(p)).as_deref(), Some(KIM));
+}
+
+/// The switch to another user: Kim is signed in, Alex signs in at the lock
+/// screen. An attempt right before it can be about either.
+#[test]
+fn a_fast_switch_to_another_user() {
+    let p = Package::default().logon(KIM, 0).logon(ALEX, 20);
+    let left = |p: Package| joint(&p).into_iter().next().map(|h| h.note);
+    assert!(left(p.clone().alpha(18, None).beta(15, Some(KIM))).is_none());
+    // the record names its user, or it is long before
+    assert!(left(p.clone().alpha(18, Some(KIM)).beta(15, None)).is_some());
+    assert!(left(p.clone().alpha(17, None).beta(15, None)).is_some());
+    // Beta fails in the session, not at the sign-in
+    assert!(left(p.beta(19, None).alpha(15, None)).is_some());
+    // the same user once more is nobody else
+    let p = Package::default().logon(KIM, 0).logon(KIM, 20);
+    assert!(left(p.alpha(18, None).beta(15, None)).is_some());
+}
+
+#[test]
+fn at_the_very_moment_of_a_sign_in_or_sign_out() {
+    let two = |p: Package, m: i64| groups(&p.beta(m, None).alpha(m, None)).len();
+    let p = Package::default().logon(KIM, 0).logoff(KIM, 30);
+    assert_eq!([0, 29, 30].map(|m| two(p.clone(), m)), [2, 2, 0]);
+}
+
+/// Without the record of the sign-out both are there, so it can be either; a
+/// start of Windows clears it up.
+#[test]
+fn a_sign_out_that_is_not_in_the_log() {
+    let p = Package::default().logon(KIM, 0).logon(ALEX, 60);
+    assert!(none(&p.clone().alpha(90, None).beta(91, None)));
+    let boot = "[EventID 12] Microsoft-Windows-Kernel-General (System): x";
+    let mut p = p.entry("evtx:system", 100, boot, None).logon(ALEX, 101);
+    p.last().component = "Microsoft-Windows-Kernel-General".into();
+    p.last().thread = "12".into();
+    let h = joint(&p.alpha(102, None).beta(103, None)).remove(0);
+    assert_eq!(h.subject.as_deref(), Some(ALEX));
+}
+
+/// The clock is set back while Kim leaves and Alex comes: by their times both
+/// are there, and no entry goes to the wrong one.
+#[test]
+fn a_clock_that_is_set_back() {
+    // in the order they were written: Kim 0 to 100, back by 95, Alex from 6
+    let p = Package::default()
+        .logon(KIM, 0)
+        .logoff(KIM, 100)
+        .logon(ALEX, 6);
+    assert!(none(&p.clone().alpha(20, None).beta(21, None)));
+    let h = joint(&p.alpha(20, Some(ALEX)).beta(21, Some(ALEX))).remove(0);
+    assert_eq!(h.subject.as_deref(), Some(ALEX));
+}
+
 #[test]
 fn without_a_network() {
     let both = |p: Package| p.alpha(10, Some(KIM)).beta(11, Some(KIM));
@@ -516,6 +585,23 @@ fn every_output_shows_the_same_lines() {
         ..Default::default()
     })
     .unwrap();
+    // the user of a finding, as an account of Entra ID and of a domain
+    let mut a = a;
+    let at = |h: &Hit| !h.components.is_empty();
+    let i = a.hits.iter().position(at).unwrap();
+    for sid in [KIM, "S-1-5-21-1111111111-2222222222-3333333333-1234"] {
+        a.hits[i].subject = Some(sid.into());
+        for masked in [true, false] {
+            let r = crate::report::build(&a, masked);
+            let json = serde_json::to_string(&r).unwrap();
+            let (md, html) = (crate::render::markdown(&r), crate::render::html(&r));
+            for out in [md, html, crate::render::llm(&r), json] {
+                assert_eq!(out.contains(sid), !masked, "{sid}");
+                assert_eq!(out.contains("kim.muster"), !masked);
+            }
+        }
+    }
+    a.hits[i].subject = None;
     for masked in [true, false] {
         let r = crate::report::build(&a, masked);
         assert_eq!(crate::check::contradictions(&r), []);

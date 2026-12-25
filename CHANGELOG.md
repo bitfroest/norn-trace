@@ -62,7 +62,9 @@
   of them fail for the same user within an hour. A warning at most, the root cause is
   not established. No finding from one of them alone, from the token of the device,
   while nobody was signed in, without a network, or where the user or the time is not
-  known. Nothing but errors of the connection within one hour is context.
+  known. Nothing but errors of the connection, each time for no longer than an hour, is
+  context. Who signs in within two minutes after a failed PRT counts for it, too: two
+  possible users are none.
 - **Network, proxy, DNS and certificates** stand in the same finding (#42) when
   something ties them to the sign-in: the same error code, the name of a sign-in
   server, or the same order three times within five minutes. The line of the group

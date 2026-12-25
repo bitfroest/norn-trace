@@ -45,8 +45,8 @@ pub struct Def {
     pub linked_by: Option<LinkDef>,
 }
 
-/// If every entry has only such codes and all of them stand in one window, the
-/// finding is context, with `text`.
+/// If every entry has only such codes and none of it goes on for longer than the
+/// window, however often it comes, the finding is context, with `text`.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct PassingDef {
@@ -584,11 +584,16 @@ impl Presence {
         Some(&self.steps[i.checked_sub(1)?].1)
     }
 
-    /// The only one that comes within `span` after `t`, where nothing was there.
-    fn next(&self, t: DateTime<Utc>, span: Duration) -> Option<&String> {
+    /// What comes within `span` after `t` and was not there at `t`.
+    fn coming(&self, t: DateTime<Utc>, span: Duration) -> BTreeSet<&String> {
         let i = self.steps.partition_point(|(from, _)| *from <= t);
-        let (_, set) = self.steps.get(i).filter(|(from, _)| *from - t <= span)?;
-        set.first().filter(|_| set.len() == 1)
+        let there = self.at(t);
+        let soon = self.steps[i..]
+            .iter()
+            .take_while(|(from, _)| *from - t <= span);
+        soon.flat_map(|(_, set)| set)
+            .filter(|x| there.is_none_or(|s| !s.contains(*x)))
+            .collect()
     }
 }
 
@@ -724,7 +729,9 @@ impl Together {
         out
     }
 
-    /// Whom an entry is about, and whether the sign-ins had to tell it.
+    /// Whom an entry is about, and whether the sign-ins had to tell it. With
+    /// `before_sign_in` those who sign in right after it count, too: the entry can
+    /// be about their attempt, whoever is signed in already.
     fn user_at(
         &self,
         signed_in: &Presence,
@@ -733,19 +740,20 @@ impl Together {
         group: usize,
     ) -> Result<(String, bool), LeftOut> {
         let there = signed_in.at(at);
-        let only = match there {
-            Some(set) if set.is_empty() => {
-                let span = Duration::minutes(self.groups[group].def.before_sign_in);
-                let next = signed_in.next(at, span);
-                let next = next.filter(|n| own.is_none_or(|o| o == n.as_str()));
-                Some(next.ok_or(LeftOut::Nobody)?)
-            }
-            Some(set) => set.first().filter(|_| set.len() == 1),
-            None => None,
+        let coming = match self.groups[group].def.before_sign_in {
+            0 => BTreeSet::new(),
+            m => signed_in.coming(at, Duration::minutes(m)),
         };
-        match (own, only) {
-            (Some(user), _) => Ok((user.into(), false)),
-            (None, Some(user)) if is_person(user) => Ok((user.clone(), true)),
+        let mine = |user: &&String| own.is_none_or(|o| o == user.as_str());
+        if there.is_some_and(BTreeSet::is_empty) && !coming.iter().any(mine) {
+            return Err(LeftOut::Nobody);
+        }
+        if let Some(user) = own {
+            return Ok((user.into(), false));
+        }
+        let can_be: Vec<&String> = there.into_iter().flatten().chain(coming).collect();
+        match can_be[..] {
+            [user] if there.is_some() && is_person(user) => Ok((user.clone(), true)),
             _ => Err(LeftOut::User),
         }
     }
@@ -838,15 +846,22 @@ impl Together {
         out
     }
 
-    /// The sentence for what passes by itself, if `lines` are nothing else.
+    /// The sentence for what passes by itself, if `lines` are nothing else and it
+    /// did pass: each time it was over within the window.
     fn passes(&self, lines: &[Line], events: &[Event]) -> Option<&str> {
         let p = self.passing.as_ref()?;
-        let (first, last) = (lines.first()?, lines.last()?);
+        let mut from = lines.first()?.at;
+        let over = lines.windows(2).all(|l| {
+            if l[1].at - l[0].at > self.within {
+                from = l[1].at;
+            }
+            l[1].at - from <= self.within
+        });
         let only = |l: &Line| {
             let codes = crate::codes::extract_codes(&events[l.event].message);
             !codes.is_empty() && codes.iter().all(|c| p.codes.contains(c))
         };
-        (last.at - first.at <= self.within && lines.iter().all(only)).then_some(p.text.trim())
+        (over && lines.iter().all(only)).then_some(p.text.trim())
     }
 
     fn components(&self, lines: &[Line], why: &BTreeMap<usize, String>) -> Vec<Component> {
@@ -923,12 +938,13 @@ fn sequence(by: &LinkDef, mine: &[Line], own: &[&Line]) -> Option<(String, Vec<T
     let (mut before, mut after) = (Vec::new(), Vec::new());
     for l in own {
         let i = mine.partition_point(|m| m.at < l.at);
-        let next = mine.get(i).filter(|m| m.at - l.at <= span);
-        let last = i.checked_sub(1).map(|i| &mine[i]);
-        if next.is_some() {
-            before.push(*l);
-        } else if last.is_some_and(|m| l.at - m.at <= span) {
-            after.push(*l);
+        let next = mine.get(i).is_some_and(|m| m.at - l.at <= span);
+        let last = i.checked_sub(1).is_some_and(|i| l.at - mine[i].at <= span);
+        // with one on either side there is no order
+        match (next, last) {
+            (true, false) => before.push(*l),
+            (false, true) => after.push(*l),
+            _ => {}
         }
     }
     let (order, part) = match before.len() >= after.len() {
@@ -968,18 +984,16 @@ pub fn hits(
         let all = t.lines(rules, events, signs, hits);
         for (user, lines) in &all.of {
             let mut close = t.close(lines);
-            let mut linked = t.linked(lines, &all.device, events);
             // one group of the user alone: the others are the background at most
             let alone = close.is_empty();
+            // a link names entries of the finding, not others of the same user
+            let own = if alone { lines } else { &close };
+            let linked = t.linked(own, &all.device, events);
             if alone {
                 let mut both = [lines.as_slice(), &linked.lines].concat();
                 both.sort_by_key(|l| (l.at, l.event));
                 close = t.close(&both);
             } else {
-                linked.lines.retain(|x| {
-                    let i = close.partition_point(|l| l.at < x.at - t.within);
-                    close.get(i).is_some_and(|l| l.at - x.at <= t.within)
-                });
                 close.extend(linked.lines);
                 close.sort_by_key(|l| (l.at, l.event));
             }
@@ -1064,8 +1078,10 @@ pub fn lines(
             _ if !c.link.is_empty() => " · about the device, not one user",
             (false, _) => "",
             (_, 0) => " · user named in the entry",
-            (_, n) if n == events.len() => " · user known from the sign-in at that time",
-            _ => " · user named in the entry or known from the sign-in at that time",
+            (_, n) if n == events.len() => {
+                " · names no user, the only one signed in or signing in then"
+            }
+            _ => " · user named in the entry, or the only one signed in or signing in then",
         };
         let n = events.len();
         let link = match c.link.as_str() {

@@ -73,7 +73,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
       field: UserSid           #   the field that names the user by SID
     only_while: []             # optional: a list of the same form; an entry does not count while the thing is
                                #   known to be missing (nobody signed in rules an entry out by itself)
-    passing:                   # optional: nothing but these codes within one window is context
+    passing:                   # optional: nothing but these codes, each time over within one window, is context
       codes: [0x80072EE7]
       text: "..."             #   the sentence for it
     linked_by:                 # needed with a supporting group: what ties it to the others, besides `names`
@@ -85,7 +85,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
         rules: [OTHER-RULE]    #   the hits of these rules, unless resolved, noise or unsure; and/or:
         match: { regex: '...', source: '...' } # the same fields as `match` above
         codes: [0x80070005]    #   optional, with match: only entries with one of these codes
-        before_sign_in: 2      #   optional: an entry up to so many minutes before a sign-in is about this user
+        before_sign_in: 2      #   optional: an entry up to so many minutes before a sign-in is about this user;
+                               #   not known if somebody else is signed in or signs in, too
         supporting: true       #   optional: about the device; counts only with a link to the other groups and
                                #   never makes a finding of its own, with one other group it is context
         names: '(...)'         #   optional, supporting: the name in capture group 1 is such a link
@@ -687,7 +688,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
   - Certificates (supporting, only with a link): match `(?i)(^\[EventID (36876|3688[1-4])\] Schannel\b|0x80072F(05|06|0D|8F)\b)`
   - Network (supporting, only with a link): rules MDM-SYNC-NETWORK, NETWORK-TIMEOUT
   - Entries without a network connection do not count
-- Cause: Not established: several components of Windows failed to get a token for the same user within an hour. Each entry alone is often harmless, and that they stand together does not show that one led to the other.
+- Cause: Not established: several components of Windows failed to get a token for the same user within an hour. Each entry alone is often harmless, and that they stand together does not show that one led to the other. Some entries name no user and count for the one who was signed in: a failed attempt of somebody else at the lock screen looks the same.
 - Fix: Ask the user whether apps ask for the sign-in again and again or cannot sign in. Run dsregcmd /status as this user and read the section SSO State; look up the user and the times in the sign-in logs of Entra ID. If the user is not affected, there is nothing to do.
 - Ref: <https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-primary-refresh-token>
 - Ref: <https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token>

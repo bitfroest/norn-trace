@@ -35,12 +35,18 @@ needs a reason in its pull request.
      entries stay and are not counted once more (`belongs_to`). Both fields are
      taken while the file is read; only blocks that can hold them are decoded a
      second time, the events are not kept twice.
-     `passing`: codes that go away by themselves; if there is nothing else within
-     one window, the finding is context.
+     `before_sign_in`: an entry right before a sign-in can be about it; if somebody
+     else is signed in already (a switch of users), its user is not known. A failed
+     attempt at the lock screen without a sign-in after it cannot be told from one of
+     the user who is signed in; the finding says so.
+     `passing`: codes that go away by themselves; if there is nothing else and it was
+     over within the window each time, the finding is context.
      Groups with `supporting` are about the device (network, proxy, DNS,
      certificates). Standing close is not enough for them: `linked_by` and `names`
      say what ties an entry to the others (the same error code, a name in the text, a
-     sequence that comes again and again), and the line of the group names it. They
+     sequence that comes again and again), and the line of the group names it, always
+     by entries of the same finding. Where the others stand on both sides there is no
+     order, so what comes all the time makes no sequence. They
      never make a finding, or a warning, on their own.
      What counts as a failed sign-in is in the rule `SIGN-IN-USER`. The result of
      dsregcmd states no time and the name of its user, not the SID, so it never

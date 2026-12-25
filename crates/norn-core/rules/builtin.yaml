@@ -1550,7 +1550,7 @@
   action_reason: "Several components had trouble with the sign-in of the same user; whether the user is affected, the entries do not show."
   confidence: possible
   title: "Possible sign-in problem of the user"
-  cause: "Not established: several components of Windows failed to get a token for the same user within an hour. Each entry alone is often harmless, and that they stand together does not show that one led to the other."
+  cause: "Not established: several components of Windows failed to get a token for the same user within an hour. Each entry alone is often harmless, and that they stand together does not show that one led to the other. Some entries name no user and count for the one who was signed in: a failed attempt of somebody else at the lock screen looks the same."
   fix: "Ask the user whether apps ask for the sign-in again and again or cannot sign in. Run dsregcmd /status as this user and read the section SSO State; look up the user and the times in the sign-in logs of Entra ID. If the user is not affected, there is nothing to do."
   together:
     at_least: 2
@@ -1571,8 +1571,9 @@
           no_match:
             - '[EventID 1098] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=0xCAA10001; ErrorMessage=Need user interaction to continue.'
             - '[EventID 1099] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=0xCAA20003'
-      # 212 names the results for the user and the device, 224 says with its second
-      # field that it was the token of the device
+      # 212 names the results for the user and the device. 224: the text of the event
+      # calls its second field "Device" and speaks of the token of the user. That 0
+      # there means the user is read from this text, no page of Microsoft says so.
       - name: "MDM sync: token of the user"
         match:
           source: '^(evtx|etl):'
@@ -1631,7 +1632,7 @@
       minutes: 5
     passing:
       codes: [0xCAA82EE2, 0xCAA82EE7, 0xCAA82EFD, 0xCAA82EFE, 0x80072EE2, 0x80072EE7, 0x80072EFD, 0x80072EFE, 0xC000023C, 0xC00000BE, 0xC00000C4]
-      text: "All of it are errors of the connection within one hour: that fits a device that was offline for a while and passes by itself."
+      text: "All of it are errors of the connection, each time for no longer than an hour: that fits a device that was offline for a while and passes by itself."
   refs:
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-primary-refresh-token
     - https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token
