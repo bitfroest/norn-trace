@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Added
+- **The order of the sources that answer one question is data** (#47)
+  (`data/source-order.yaml`, listed in docs/RULES.md): is the app installed, did the
+  update install, is the user signed in to Entra ID, is a restart still due. Each
+  place has its reason and, where there is one, the documentation; what is not
+  documented stands there as an assumption.
 - **Rules can part what they observe from what may have caused it** (#46):
   `observation`, and `hypotheses` with a pattern that confirms or rules each one
   out, its source in the documentation and test lines. A rule with `cause` alone

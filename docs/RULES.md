@@ -1209,3 +1209,64 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Source: `^etl:`
 - Cause: Housekeeping of the download folder.
 - Fix: No action needed.
+
+## Order of the sources
+
+From `crates/norn-core/data/source-order.yaml`. Where several sources answer a question, the report follows the first one of this order. The order decides only for the same thing, the same user and the same moment; further apart, the newer result counts. A source without a time never stands against an entry with one. No rule and no finding changes because of it.
+
+### Is the app installed?
+
+Same moment: the same attempt of an app, or 5 minutes.
+
+1. **Detection by the agent** (state). It looks for the app itself, by the rules of its assignment, and Intune offers the app again when it is not found. An exit code only says how an installer ended.
+   - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+2. **Exit code the agent got** (change). The result Intune goes by, read with the return codes of the assignment.
+   - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+3. **Exit code in the log of the package** (change). What the deployment toolkit wrote before it ended. The agent may get another code, and only that one counts for Intune.
+   - Assumption: That the agent stands above the toolkit is an assumption.
+4. **Windows Installer in the Application log** (change). Windows Installer writes the result of every product itself, with a time. It is read for apps the MDM client installs, which are known by their product code.
+   - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/event-logging>
+5. **Log of the Windows Installer** (change, followed only where no other source answers). A package can run several installers, so the result of one of them is not the one of the app.
+   - Assumption: Which installer of a package is the app itself the log does not say.
+   - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+6. **State stored in the registry** (state). The last result that was reported. It carries no time: it can be older than everything in the logs.
+   - Assumption: The meaning of the values of the Intune agent (Win32Apps) is not documented.
+   - Ref: <https://learn.microsoft.com/en-us/windows/client-management/mdm/enterprisedesktopappmanagement-csp>
+
+### Did the update install?
+
+Same moment: the same attempt of an app, or 10 minutes.
+
+1. **Windows servicing in the Setup log** (change). Servicing changes the packages of Windows itself and writes the state a package has afterwards; Windows Update only hands it the work.
+   - Assumption: The order of servicing and Windows Update is an assumption, no documentation of these events was found.
+2. **Windows Update in the System log** (change). One entry per update with its result (19 installed, 20 failed), as the update history shows it.
+   - Assumption: The meaning of the event IDs is read from their texts, no documentation of them was found.
+3. **Trace of Windows Update** (change). It logs single steps of the installation for diagnosis. A step that failed can be repeated, and one that succeeded is not the end.
+   - Assumption: That a step says less than the entry in the System log is an assumption.
+   - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs>
+
+### Is the user signed in to Entra ID?
+
+Same moment: the same attempt of an app, or 5 minutes.
+
+1. **dsregcmd /status, run as the user** (state). It asks Windows for the Primary Refresh Token of the user who runs it. Run as SYSTEM it says nothing about a user and is not read here.
+   - Ref: <https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd>
+2. **Token request of the MDM client (event 224)** (state). The MDM client asked for a token of the user and got none at that moment. It names no user, and a request that succeeds is not logged.
+   - Assumption: The meaning of the entry is read from its code, no documentation of the event was found.
+3. **User session of the Intune agent** (state). The agent works for a user with an Entra ID account who has a session. Whether the token of this user is still valid it does not say.
+   - Assumption: The line of the agent is not documented.
+
+### Is a restart still due?
+
+Same moment: the same attempt of an app, or 0 minutes.
+
+1. **Signs of Windows in system.json** (state). What Windows servicing, Windows Update and others had set when the package was made. It is the latest look at the device, and such a sign goes away with the restart.
+   - Assumption: That these signs stand above the logs is an assumption.
+2. **Start of Windows in the System log** (change). A start after the request did what was asked for. It is named only where something asked for a restart.
+   - Assumption: That a start satisfies every request before it is an assumption.
+3. **Windows asks for a restart (event logs)** (change). Windows Update (21, 22) or servicing (4) needs a restart to finish an update.
+   - Assumption: The meaning of the event IDs is read from their texts, no documentation of them was found.
+4. **Exit code 3010 of an installation** (change). The installer asked for a restart to finish. Windows itself keeps no sign of it.
+   - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+5. **No sign of Windows in system.json** (state, followed only where no other source answers). No sign is no proof: an installer that ends with 3010 need not leave one, and norn-collect writes "not set" also where it could not read one.
+   - Assumption: How often a sign is missing although a restart is due was not measured.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render docs/RULES.md from crates/norn-core/rules/builtin.yaml (python3 -I tools/gen_rules_md.py)."""
+"""Render docs/RULES.md from rules/builtin.yaml and data/source-order.yaml of norn-core (python3 -I tools/gen_rules_md.py)."""
 import os, sys
 import yaml  # PyYAML
 
@@ -120,6 +120,22 @@ for r in rules:
     out.append(f"- Fix: {r['fix']}")
     for ref in r.get("refs") or []:
         out.append(f"- Ref: <{ref}>")
+    out.append("")
+questions = yaml.safe_load(open(os.path.join(root, "crates/norn-core/data/source-order.yaml"), encoding="utf-8"))
+out += ["## Order of the sources", "",
+        "From `crates/norn-core/data/source-order.yaml`. Where several sources answer a question, the report "
+        "follows the first one of this order. The order decides only for the same thing, the same user and the "
+        "same moment; further apart, the newer result counts. A source without a time never stands against an "
+        "entry with one. No rule and no finding changes because of it.", ""]
+for q in questions:
+    out += [f"### {q['question']}", "", f"Same moment: the same attempt of an app, or {q['within']} minutes.", ""]
+    for n, s in enumerate(q["sources"], 1):
+        weak = ", followed only where no other source answers" if s.get("weak") else ""
+        out.append(f"{n}. **{s['name']}** ({s['kind']}{weak}). {s['why']}")
+        if s.get("assumed"):
+            out.append(f"   - Assumption: {s['assumed']}")
+        for ref in s.get("refs") or []:
+            out.append(f"   - Ref: <{ref}>")
     out.append("")
 os.makedirs(os.path.join(root, "docs"), exist_ok=True)
 open(os.path.join(root, "docs/RULES.md"), "w", encoding="utf-8").write("\n".join(out))

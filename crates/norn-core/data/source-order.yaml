@@ -1,0 +1,181 @@
+# Which source answers a question of the report, best one first (sources.rs).
+#
+#   id        of the question or the source; a source is read by the code behind
+#             its id, or by `entries`
+#   question  what is asked; `yes` and `no`: the answer in words
+#   within    minutes: results so close together are about the same moment, and
+#             the order decides between them. In the same attempt of an app it
+#             always does. Further apart, the newer result counts.
+#   why       why the source stands at this place
+#   refs      documentation the reason rests on
+#   assumed   what no documentation says: an assumption of norn-trace. A source
+#             has `refs`, `assumed` or both.
+#   kind      state: how it was when the source looked. A change after it makes
+#             it out of date, however close.
+#             change: something was done, and this is its result.
+#   weak      says too little to stand against another source; followed only
+#             where no other one answers
+#   package   regex on the logical names of the sources: is it in the package?
+#   entries   for sources read by pattern: `source`, then `yes`, `no` and `key`
+#             (group 1: what it is about) on the message
+#
+# Only sources norn-trace reads are listed. One without a time (a registry
+# export) never stands against an entry with a time, whatever its place.
+
+- id: app-installed
+  question: Is the app installed?
+  "yes": installed
+  "no": not installed
+  within: 5
+  sources:
+    - id: detection
+      name: Detection by the agent
+      kind: state
+      package: '^(appworkload|intunemanagementextension|appactionprocessor)$'
+      why: "It looks for the app itself, by the rules of its assignment, and Intune offers the app again when it is not found. An exit code only says how an installer ended."
+      refs:
+        - https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32
+    - id: agent-exit
+      name: Exit code the agent got
+      kind: change
+      package: '^(appworkload|intunemanagementextension|appactionprocessor)$'
+      why: "The result Intune goes by, read with the return codes of the assignment."
+      refs:
+        - https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32
+    - id: package-exit
+      name: Exit code in the log of the package
+      kind: change
+      package: '^psadt$'
+      why: "What the deployment toolkit wrote before it ended. The agent may get another code, and only that one counts for Intune."
+      assumed: "That the agent stands above the toolkit is an assumption."
+    - id: msi-events
+      name: Windows Installer in the Application log
+      kind: change
+      package: '^evtx:application'
+      why: "Windows Installer writes the result of every product itself, with a time. It is read for apps the MDM client installs, which are known by their product code."
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/event-logging
+    - id: msi-log
+      name: Log of the Windows Installer
+      kind: change
+      weak: true
+      package: '^msi$'
+      why: "A package can run several installers, so the result of one of them is not the one of the app."
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
+      assumed: "Which installer of a package is the app itself the log does not say."
+    - id: stored-state
+      name: State stored in the registry
+      kind: state
+      package: '^registry$'
+      why: "The last result that was reported. It carries no time: it can be older than everything in the logs."
+      refs:
+        - https://learn.microsoft.com/en-us/windows/client-management/mdm/enterprisedesktopappmanagement-csp
+      assumed: "The meaning of the values of the Intune agent (Win32Apps) is not documented."
+
+- id: update-installed
+  question: Did the update install?
+  "yes": installed
+  "no": not installed
+  within: 10
+  sources:
+    - id: servicing
+      name: Windows servicing in the Setup log
+      kind: change
+      package: '^evtx:setup'
+      why: "Servicing changes the packages of Windows itself and writes the state a package has afterwards; Windows Update only hands it the work."
+      assumed: "The order of servicing and Windows Update is an assumption, no documentation of these events was found."
+      entries:
+        source: '^evtx:'
+        "yes": '\[EventID 2\] Microsoft-Windows-Servicing\b[^\n]*IntendedPackageStateTextized=Installed;[^\n]*ErrorCode=(?:0x)?0+(?:;|\s|$)'
+        "no": '\[EventID 2\] Microsoft-Windows-Servicing\b[^\n]*IntendedPackageStateTextized=Installed;[^\n]*ErrorCode=(?:0x)?0*[1-9A-Fa-f]'
+        key: 'PackageIdentifier=[^;\n]*?\b(KB\d{6,8})\b'
+    - id: update-events
+      name: Windows Update in the System log
+      kind: change
+      package: '^evtx:system'
+      why: "One entry per update with its result (19 installed, 20 failed), as the update history shows it."
+      assumed: "The meaning of the event IDs is read from their texts, no documentation of them was found."
+      entries:
+        source: '^evtx:'
+        "yes": '\[EventID 19\] Microsoft-Windows-WindowsUpdateClient'
+        "no": '\[EventID 20\] Microsoft-Windows-WindowsUpdateClient'
+        key: '(?i)\bupdateGuid=\{?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})'
+    - id: update-trace
+      name: Trace of Windows Update
+      kind: change
+      package: '^etl:'
+      why: "It logs single steps of the installation for diagnosis. A step that failed can be repeated, and one that succeeded is not the end."
+      refs:
+        - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs
+      assumed: "That a step says less than the entry in the System log is an assumption."
+      entries:
+        source: '^etl:'
+        "yes": '(?i)WuProvider · (?:Commit|Install): wilActivity\.hresult=0(?:x0+)?;[^\n]*disposition=succeeded'
+        "no": '(?i)WuProvider · (?:Commit|Install|InstallResult|DriverInstallResult): [^\n]*\b(?:hr|hresult|installResult)=0x[8C][0-9A-F]{7}'
+        key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})'
+
+- id: user-signed-in
+  question: Is the user signed in to Entra ID?
+  "yes": signed in
+  "no": not signed in
+  within: 5
+  sources:
+    - id: dsregcmd
+      name: dsregcmd /status, run as the user
+      kind: state
+      package: '^dsregcmd$'
+      why: "It asks Windows for the Primary Refresh Token of the user who runs it. Run as SYSTEM it says nothing about a user and is not read here."
+      refs:
+        - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
+    - id: mdm-token
+      name: Token request of the MDM client (event 224)
+      kind: state
+      package: '(?i)devicemanagement-enterprise-diagnostics-provider|^etl:'
+      why: "The MDM client asked for a token of the user and got none at that moment. It names no user, and a request that succeeds is not logged."
+      assumed: "The meaning of the entry is read from its code, no documentation of the event was found."
+    - id: agent-session
+      name: User session of the Intune agent
+      kind: state
+      package: '^(appworkload|intunemanagementextension|appactionprocessor)$'
+      why: "The agent works for a user with an Entra ID account who has a session. Whether the token of this user is still valid it does not say."
+      assumed: "The line of the agent is not documented."
+
+- id: restart-due
+  question: Is a restart still due?
+  "yes": a restart is due
+  "no": no restart is due
+  within: 0
+  sources:
+    - id: signs-set
+      name: Signs of Windows in system.json
+      kind: state
+      package: '^system\.json$'
+      why: "What Windows servicing, Windows Update and others had set when the package was made. It is the latest look at the device, and such a sign goes away with the restart."
+      assumed: "That these signs stand above the logs is an assumption."
+    - id: start
+      name: Start of Windows in the System log
+      kind: change
+      package: '^evtx:system'
+      why: "A start after the request did what was asked for. It is named only where something asked for a restart."
+      assumed: "That a start satisfies every request before it is an assumption."
+    - id: windows-asks
+      name: Windows asks for a restart (event logs)
+      kind: change
+      package: '^evtx:(system|setup)'
+      why: "Windows Update (21, 22) or servicing (4) needs a restart to finish an update."
+      assumed: "The meaning of the event IDs is read from their texts, no documentation of them was found."
+    - id: exit-3010
+      name: Exit code 3010 of an installation
+      kind: change
+      package: '^(appworkload|intunemanagementextension|appactionprocessor|psadt|msi)$'
+      why: "The installer asked for a restart to finish. Windows itself keeps no sign of it."
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
+    - id: signs-none
+      name: No sign of Windows in system.json
+      kind: state
+      weak: true
+      package: '^system\.json$'
+      why: "No sign is no proof: an installer that ends with 3010 need not leave one, and norn-collect writes \"not set\" also where it could not read one."
+      assumed: "How often a sign is missing although a restart is due was not measured."

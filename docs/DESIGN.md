@@ -10,7 +10,8 @@ needs a reason in its pull request.
    failure (a provider, an event ID, a code, a known issue) lives in data:
    `rules/builtin.yaml`, `data/error-codes.yaml`, `data/areas.yaml` (sources
    a package is expected to hold, areas that need them), `data/key-events.yaml`
-   (event-log entries of the short timeline), `data/restarts.yaml` (programs
+   (event-log entries of the short timeline), `data/source-order.yaml` (which
+   source answers a question first), `data/restarts.yaml` (programs
    and reasons of Windows Update in a restart), the ETW schema and map
    tables. Rust code only implements mechanisms that every rule can use.
 2. **Correlation is a rule field, not code.** The mechanisms are:
