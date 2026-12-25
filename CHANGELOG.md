@@ -90,7 +90,6 @@
   no longer take room until the end; that was the largest part of all. The members
   of a CAB are taken over one by one, not all of a folder at once. The last check
   of the report looks at it part by part, not at a second copy of the whole.
-  of a CAB are taken over one by one, not all of a folder at once.
 - **The head says what has to be done** (#69): "No blockers. 3 things to fix: ..."
   instead of "No blockers, 4 active warning(s)", then how many findings have to be
   checked first. What could not be read stands before every sentence that says that
