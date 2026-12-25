@@ -3,6 +3,7 @@
 use crate::action::{Counted, Need};
 use crate::analyze::Analysis;
 use crate::assess::Standing;
+use crate::certainty::TimeBasis;
 use crate::codes;
 use crate::model::{
     first_line, BelongsTo, CodeInfo, Event, Evidence, ExecContext, Finding, Flow, Gap, Level,
@@ -236,6 +237,8 @@ pub struct ClusterOut {
 pub struct TimelineRow {
     pub event: usize,
     pub time: Option<String>,
+    /// What `time` rests on.
+    pub time_basis: TimeBasis,
     pub severity: String,
     pub source: String,
     pub subject: Option<String>,
@@ -551,6 +554,7 @@ pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
         },
         line: e.line,
         time: fmt_time(a, idx),
+        time_basis: TimeBasis::of(e),
         source: origin(a, idx, masked),
         text: if masked { a.masker.mask(&text) } else { text },
     }
@@ -840,6 +844,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         rows.push(TimelineRow {
             event: e.idx,
             time: fmt_time(a, e.idx),
+            time_basis: TimeBasis::of(e),
             severity,
             source: ms(&e.source),
             subject: a

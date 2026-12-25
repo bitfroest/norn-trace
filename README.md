@@ -61,7 +61,11 @@ Since 0.4.0 the window and the CLI are in English.
     object: `label`, `name` (file name), `path` (path in the package),
     `kind` (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` and
     `provider` (evtx/ETL only), `unit` (`line`, `record`, `event`),
-    `lines`, `count`, `first`, `last`.
+    `lines`, `count`, `first`, `last`. `time_basis` says what the time of an
+    evidence line or a timeline row (`timeline`, `key_events`) rests on:
+    `stated` (UTC or an offset in the entry), `assumed_user` (`--tz`),
+    `assumed_package` (offset of other sources in the package), `unknown` (local
+    time of the device) or `no_time`.
   - Findings of one failed installation stand together: the most exact one is
     the main finding, the others are under it. Attempts of an app that failed
     with the same exit code, without a success in between, share one: the most

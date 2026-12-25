@@ -9,7 +9,7 @@ use crate::model::GapKind;
 use std::io::Write;
 use std::path::PathBuf;
 
-fn tmp(name: &str) -> PathBuf {
+pub(crate) fn tmp(name: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!(
         "norn-e2e-{}-{}-{}",
         name,
@@ -25,7 +25,7 @@ fn tmp(name: &str) -> PathBuf {
 
 /// The report as every test here wants it: without a contradiction (#126). Only
 /// a test that provokes one calls `report::build` itself.
-fn checked_report(a: &analyze::Analysis, masked: bool) -> crate::report::Report {
+pub(crate) fn checked_report(a: &analyze::Analysis, masked: bool) -> crate::report::Report {
     let r = crate::report::build(a, masked);
     assert_eq!(crate::check::contradictions(&r), [], "masked: {masked}");
     assert_eq!(unnamed_results(&r), Vec::<String>::new());
@@ -139,7 +139,7 @@ fn synthetic_etl() -> Vec<u8> {
     b.finish()
 }
 
-fn zip_with(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn zip_with(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut w = zip::ZipWriter::new(&mut buf);
@@ -4796,7 +4796,7 @@ fn evtx_with_a_corrupt_record() -> Vec<u8> {
 
 /// An event log with an empty event at each of these times (seconds since
 /// 1970); None is a record that cannot be read.
-fn evtx_with(records: &[Option<i64>]) -> Vec<u8> {
+pub(crate) fn evtx_with(records: &[Option<i64>]) -> Vec<u8> {
     let put = |b: &mut [u8], at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
     let mut f = vec![0u8; 4096];
     put(&mut f, 0, b"ElfFile\0");
@@ -4989,7 +4989,7 @@ fn the_transcript_of_a_remediation_is_shown_and_masked() {
 }
 
 /// Line of an IME log at a local time without a zone.
-fn ime_at(time: &str, component: &str, msg: &str) -> String {
+pub(crate) fn ime_at(time: &str, component: &str, msg: &str) -> String {
     format!("<![LOG[{msg}]LOG]!><time=\"{time}.0000000\" date=\"12-20-2026\" component=\"{component}\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\r\n")
 }
 

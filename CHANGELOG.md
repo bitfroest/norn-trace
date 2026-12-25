@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- **The JSON report says what the time of an entry rests on** (#51): `time_basis`
+  at each line of evidence, in `timeline` and in `key_events`. `stated`: the entry
+  names UTC or its offset. `assumed_user`: the offset of `--tz`. `assumed_package`:
+  the offset of other sources of the package. `unknown`: the local time of the
+  device, the "?" or "local" of the other reports. `no_time`: the entry has none.
+  The other fields are as before.
 - **The report says which source it follows where several answer one question**
   (#47): is the app installed, did the update install, is the user signed in to
   Entra ID, is a restart still due. The order of the sources is data

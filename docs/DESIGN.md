@@ -198,6 +198,12 @@ needs a reason in its pull request.
      forms are replaced last, so that accounts and hosts with the same word in
      them keep their own kind.
 
+## How certain a statement is (`certainty.rs`)
+
+- **Time of an entry.** `TimeBasis::of` turns the zone the timeline settled on
+  (`TzBasis`) and a missing time into one word for the JSON report, at evidence and
+  timeline rows. It is taken from the event, never read back from the shown time.
+
 ## App attempts (IME Win32/WinGet apps)
 
 `flows.rs` reads the lines, `attempts.rs` is the state machine over them.

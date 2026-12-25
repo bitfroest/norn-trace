@@ -228,6 +228,8 @@ pub struct Evidence {
     pub file: String,
     pub line: usize,
     pub time: Option<String>,
+    /// What `time` rests on.
+    pub time_basis: crate::certainty::TimeBasis,
     /// Where the line comes from (file, channel/provider, line).
     pub source: SourceRef,
     pub text: String,
