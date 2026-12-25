@@ -305,6 +305,40 @@ mod tests {
         assert_eq!(pending(&two), [(true, 2, 10)]);
     }
 
+    /// Minutes apart, in the same logs, by the same process: still two.
+    #[test]
+    fn two_installations_in_a_row_are_two() {
+        let run = |m: u32| {
+            [
+                (format!("10:{m:02}:00"), "[Contoso_Tool_1.0] install started.".to_string()),
+                (format!("10:{m:02}:20"), "Execution completed successfully with exit code [3010]. A reboot is required.".into()),
+                (format!("10:{m:02}:30"), "[Contoso_Tool_1.0] installation completed in [30] seconds with exit code [3010].".into()),
+            ]
+        };
+        let two = [run(1), run(2)].concat();
+        let two: Vec<_> = two.iter().map(|(t, m)| (t.as_str(), m.clone())).collect();
+        let sys = system(16, 8, "7036");
+        let logs = log(16, &two, "PSADT", "Tool.log");
+        assert_eq!(pending(&[sys.clone(), logs]), [(false, 2, 4)]);
+        // one log of the installer, written on
+        let run = |m: u32| {
+            format!(
+                "=== Verbose logging started: 12/16/2026  10:{m:02}:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\n\
+                 MSI (s) (A8:BC) [10:{m:02}:20:000]: MainEngineThread is returning 3010\r\n"
+            )
+        };
+        let logs = plain::parse_msi(&(run(1) + &run(2)), "msi", MSI);
+        assert_eq!(pending(&[sys.clone(), logs]), [(false, 2, 2)]);
+        // two attempts of the agent
+        let mut late = agent(16, 3010);
+        for e in &mut late {
+            let by = chrono::Duration::minutes(11);
+            (e.utc, e.local) = (e.utc.map(|t| t + by), e.local.map(|t| t + by));
+            e.line += 5;
+        }
+        assert_eq!(pending(&[sys, agent(16, 3010), late]), [(true, 2, 2)]);
+    }
+
     /// The toolkit can keep the code to itself: Intune hears of a success.
     #[test]
     fn a_code_the_toolkit_keeps_back_still_needs_a_restart() {
