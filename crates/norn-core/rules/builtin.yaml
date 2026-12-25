@@ -395,9 +395,9 @@
 
 - id: NETWORK-TIMEOUT
   severity: context
-  effect: none
+  effect: unknown
   action: "no"
-  action_reason: "The service tries again on its own."
+  action_reason: "The service tries again on its own; the line alone does not show that anything is missing."
   reason: "A service of Windows got no answer in time and tries again on its own. It matters when it goes on, or when other findings show the same connection problem."
   title: "A service did not answer in time (0x80072EE2)"
   match:
@@ -533,9 +533,9 @@
 
 - id: REQUIREMENT-NOT-MET
   severity: context
-  effect: none
+  effect: limited
   action: "no"
-  action_reason: "The app is not meant for this device by its own requirement rule."
+  action_reason: "The app is not installed because its own requirement rule leaves this device out."
   reason: "Intended behavior when the requirement is set deliberately; explains the 'Not applicable' status."
   title: "Requirement rule not met: app will not be installed"
   match:
@@ -764,9 +764,9 @@
 
 - id: IME-WEB-ERROR
   severity: context
-  effect: none
+  effect: unknown
   action: "no"
-  action_reason: "The agent repeats such requests on its own."
+  action_reason: "The agent repeats such requests on its own; an app that does not arrive has a finding of its own."
   reason: "Individual IME web errors are common and are retried; only clusters are noteworthy."
   title: "IME: web request to the Intune service failed"
   match:
@@ -1332,9 +1332,9 @@
 
 - id: SCRIPT-STDERR-EXIT-0
   severity: context
-  effect: none
-  action: "no"
-  action_reason: "The script ended with exit code 0, and the agent takes that as success."
+  effect: unknown
+  action: check first
+  action_reason: "The agent takes exit code 0 as success; the error text shows whether the script did its work."
   reason: "Error output alone is no failure: the script ended with exit code 0."
   detector: script_stderr_exit_0
   title: "Script wrote to the error stream and ended with exit code 0"

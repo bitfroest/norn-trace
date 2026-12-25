@@ -786,7 +786,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **IME: web request to the Intune service failed**
 
 - Severity reason: Individual IME web errors are common and are retried; only clusters are noteworthy.
-- Effect: none. Action needed: no. The agent repeats such requests on its own.
+- Effect: unknown. Action needed: no. The agent repeats such requests on its own; an app that does not arrive has a finding of its own.
 - Match: `(?i)(Web Exception occurs when sending network request|Non-retriable web exception)`
 - Cause: The Intune Management Extension received an error from the service or could not reach it.
 - Fix: If it recurs, check network/proxy and reachability of the Intune endpoints.
@@ -797,7 +797,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **A service did not answer in time (0x80072EE2)**
 
 - Severity reason: A service of Windows got no answer in time and tries again on its own. It matters when it goes on, or when other findings show the same connection problem.
-- Effect: none. Action needed: no. The service tries again on its own.
+- Effect: unknown. Action needed: no. The service tries again on its own; the line alone does not show that anything is missing.
 - Match: `(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT)`
 - Not: `(?i)Enterprise-Diagnostics-Provider/Sync`
 - Source: `^(evtx:|plain|text|defender|mp)`
@@ -845,7 +845,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Requirement rule not met: app will not be installed**
 
 - Severity reason: Intended behavior when the requirement is set deliberately; explains the 'Not applicable' status.
-- Effect: none. Action needed: no. The app is not meant for this device by its own requirement rule.
+- Effect: limited. Action needed: no. The app is not installed because its own requirement rule leaves this device out.
 - Match: `(?i)(result of requirementMet: False|applicability state: NotApplicable|applicability: NotApplicable)`
 - Cause: A requirement rule (script, registry, file, OS, architecture) is not met on this device.
 - Fix: If the app is expected on this device, check its requirement rules against the device.
@@ -867,7 +867,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Script wrote to the error stream and ended with exit code 0**
 
 - Severity reason: Error output alone is no failure: the script ended with exit code 0.
-- Effect: none. Action needed: no. The script ended with exit code 0, and the agent takes that as success.
+- Effect: unknown. Action needed: check first. The agent takes exit code 0 as success; the error text shows whether the script did its work.
 - Detector: `script_stderr_exit_0`
 - Cause: The script produced error output (stderr), but its exit code is 0. The IME takes the exit code as the result.
 - Fix: Read the error text in the evidence line: check that the script really reached its result and does not report 0 after an exception.

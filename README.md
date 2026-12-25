@@ -300,7 +300,7 @@ like app names.
 
 ## Rules
 
-83 YAML rules (25 blocker, 29 warning, 21 context, 8 noise) are embedded;
+84 YAML rules (26 blocker, 29 warning, 21 context, 8 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. `effect` and `action` say what it does
 to the device and whether somebody has to do something; a rule of your own
