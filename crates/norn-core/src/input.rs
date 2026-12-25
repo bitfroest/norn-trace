@@ -1273,6 +1273,41 @@ mod tests {
         assert!(b.gaps[0].why.contains("CAB"));
     }
 
+    /// Of a CAB that is cut off the members before the cut are taken over once,
+    /// the one behind it is a gap.
+    #[test]
+    fn cab_cut_off_in_a_member() {
+        let mut builder = cab::CabinetBuilder::new();
+        let folder = builder.add_folder(cab::CompressionType::MsZip);
+        folder.add_file("first.log");
+        folder.add_file("second.log");
+        let mut w = builder.build(Cursor::new(Vec::new())).unwrap();
+        // does not compress well, so that the cut is in the second one
+        let mut x = 1u32;
+        let mut noise = |n: usize| -> Vec<u8> {
+            let mut next = || {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                b'!' + (x >> 24) as u8 % 90
+            };
+            (0..n).map(|_| next()).collect()
+        };
+        for n in [40_000, 200_000] {
+            w.next_file()
+                .unwrap()
+                .unwrap()
+                .write_all(&noise(n))
+                .unwrap();
+        }
+        let mut data = w.finish().unwrap().into_inner();
+        data.truncate(data.len() / 2);
+        let mut b = Bundle::default();
+        add_member(&mut b, "x.cab", FileKind::Log, data, 0);
+        let names: Vec<&str> = b.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["x.cab/first.log"]);
+        let gaps: Vec<&str> = b.gaps.iter().map(|g| g.what.as_str()).collect();
+        assert_eq!(gaps, ["x.cab/second.log"], "{:?}", b.gaps);
+    }
+
     #[test]
     fn cab_roundtrip() {
         let mut builder = cab::CabinetBuilder::new();
