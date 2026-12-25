@@ -67,6 +67,40 @@ out = ["# Rules", "",
        "    context: user              # optional: system | user | elevated | not-elevated: who ran it; lines of an",
        "                               #   app attempt or remediation run that names no account are no hits, but a gap",
        "  # or instead of match: detector: <built-in detector>",
+       "  # or instead of match: entries of several components that count only together. Such a rule is a",
+       "  # warning or context with confidence possible; what stands close together in time is no cause.",
+       "  together:",
+       "    at_least: 2                # different groups that have to stand together (default 2)",
+       "    within: 60                 # minutes from the first to the last of them (default 60, at most 1440)",
+       "    user:                      # optional: all of it is about the same user. An entry that names its user is",
+       "                               #   about this one, any other about the only user signed in at that time;",
+       "                               #   without either it does not count, and the finding says so",
+       "      name: a signed-in user   #   what is there, for the sentence",
+       "      source: '^evtx:system'   #   the event log that says who came and went",
+       "      provider: Microsoft-Windows-Winlogon",
+       "      begin: [7001]            #   event IDs; a start of Windows ends it, too",
+       "      end: [7002]",
+       "      field: UserSid           #   the field that names the user by SID",
+       "    only_while: []             # optional: a list of the same form; an entry does not count while the thing is",
+       "                               #   known to be missing (nobody signed in rules an entry out by itself)",
+       "    passing:                   # optional: nothing but these codes, each time over within one window, is context",
+       "      codes: [0x80072EE7]",
+       "      text: \"...\"             #   the sentence for it",
+       "    linked_by:                 # needed with a supporting group: what ties it to the others, besides `names`",
+       "      same_codes: [[0x80072EE7, 0xCAA82EE7]] # lists of codes for the same error",
+       "      times: 3                 #   or a sequence: so many times in the same order",
+       "      minutes: 5               #   within so many minutes",
+       "    groups:                    # one line per group in the finding",
+       "      - name: \"...\"",
+       "        rules: [OTHER-RULE]    #   the hits of these rules, unless resolved, noise or unsure; and/or:",
+       "        match: { regex: '...', source: '...' } # the same fields as `match` above",
+       "        codes: [0x80070005]    #   optional, with match: only entries with one of these codes",
+       "        before_sign_in: 2      #   optional: an entry up to so many minutes before a sign-in is about this user;",
+       "                               #   not known if somebody else is signed in or signs in, too",
+       "        supporting: true       #   optional: about the device; counts only with a link to the other groups and",
+       "                               #   never makes a finding of its own, with one other group it is context",
+       "        names: '(...)'         #   optional, supporting: the name in capture group 1 is such a link",
+       "        tests: { match: ['...'], no_match: ['...'], source: 'evtx:system' }",
        "  observation: \"...\"         # optional: what the lines show, without how it is read (that is `cause`)",
        "  operation: 'id=(\\d+)'       # optional, with hypotheses: capture group 1 names the operation of a line that",
        "                               #   belongs to no attempt of an app; it must be equal in hit and entry",
@@ -104,6 +138,20 @@ for r in rules:
         out.append(f"- Context: {m['context']}")
     if r.get("installation"):
         out.append(f"- Failed installation: {r['installation']}")
+    t = r.get("together")
+    if t:
+        same = " for the same user" if t.get("user") else ""
+        out.append(f"- Together: at least {t.get('at_least', 2)} of these groups within {t.get('within', 60)} minutes{same}")
+        for g in t["groups"]:
+            m = g.get("match") or {}
+            by = [f"rules {', '.join(g['rules'])}"] if g.get("rules") else []
+            by += [f"match `{m['regex']}`"] if m.get("regex") else []
+            by += [f"source `{m['source']}`"] if m.get("source") else []
+            by += ["codes " + ", ".join(f"0x{c:08X}" for c in g["codes"])] if g.get("codes") else []
+            also = " (supporting, only with a link)" if g.get("supporting") else ""
+            out.append(f"  - {g['name']}{also}: {'; '.join(by)}")
+        for s in t.get("only_while") or []:
+            out.append(f"  - Entries without {s['name']} do not count")
     if r.get("detector"):
         out.append(f"- Detector: `{r['detector']}`")
     if r.get("observation"):

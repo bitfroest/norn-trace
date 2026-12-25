@@ -103,7 +103,7 @@ pub fn is_action_result(text: &str, at: usize) -> bool {
 }
 
 /// Name of the action a result line is about.
-fn action(line: &str) -> Option<&str> {
+pub(crate) fn action(line: &str) -> Option<&str> {
     let c = re().ended.captures(line)?;
     c.get(1).map(|m| m.as_str().trim())
 }
@@ -226,12 +226,17 @@ fn message(events: &[Event], list: &[usize], p: usize, name: Option<&str>) -> Op
 }
 
 /// The numbered message of the installer in a line.
-fn numbered(line: &str) -> Option<&str> {
+pub(crate) fn numbered(line: &str) -> Option<&str> {
     if line.contains("Property(") || line.contains("PROPERTY CHANGE") {
         return None;
     }
     let text = re().error.captures(first_line(line))?.get(1)?;
     Some(text.as_str().trim_end())
+}
+
+/// The action whose start a line reports.
+pub(crate) fn started_name(line: &str) -> Option<&str> {
+    Some(re().started.captures(line)?.get(1)?.as_str().trim())
 }
 
 /// The last numbered message before the failed action at `p`, as long as nothing

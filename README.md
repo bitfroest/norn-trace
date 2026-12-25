@@ -307,7 +307,7 @@ like app names.
 
 ## Rules
 
-86 YAML rules (26 blocker, 30 warning, 22 context, 8 noise) are embedded;
+87 YAML rules (26 blocker, 31 warning, 22 context, 8 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. `effect` and `action` say what it does
 to the device and whether somebody has to do something; a rule of your own
@@ -320,12 +320,21 @@ install/scan/download failures with their result code, USO errors, Autopilot
 and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).
 Rules can name the affected thing (`subject`), pull related events of any
 source from a time window around each hit into the finding (`correlate`) and
-mark themselves as a probable consequence of an earlier rule (`follows`). They can
-part what the lines show (`observation`) from possible reasons (`hypotheses`), each
-with a pattern that confirms it or rules it out. Only an entry of the same
-operation counts, not one that is merely close in time. Where the package says two
-different things about the same thing, the report shows both with file and line; the
-design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
+mark themselves as a probable consequence of an earlier rule (`follows`). A rule
+of the kind `together` lists groups of evidence that count only when several of
+them stand within a time window for the same user; it never claims a cause. The
+built-in one (`SIGN-IN-USER`) points out a possible sign-in problem when at least
+two of the token broker, the user token of the MDM sync and the Primary Refresh
+Token fail for one user within an hour. It needs the System log to know who was
+signed in. Trouble of the network, a proxy, DNS or certificates is added where a
+shared error code, the name of a sign-in server or a repeated sequence ties it to
+the sign-in.
+
+Rules can also part what the lines show (`observation`) from possible reasons
+(`hypotheses`), each with a pattern that confirms it or rules it out. Only an
+entry of the same operation counts, not one that is merely close in time. Where
+the package says two different things about the same thing, the report shows both
+with file and line. The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step
 
@@ -348,9 +357,11 @@ at most ~190 KB) contain:
   and the reason for each place are in [docs/RULES.md](docs/RULES.md). It decides
   only for the same thing, the same user and the same moment; further apart, the
   newer result counts, and a state without a time never stands against an entry with
-  one. No finding changes because of it. The Markdown and HTML reports and the
+  one. A better source that said otherwise earlier, and a newer attempt without a
+  result, are named. No finding changes because of it. The Markdown and HTML reports and the
   window list 20 answers per question, the command line and the handoff 10 of those
-  where sources disagree; the JSON report has all (`questions`).
+  where sources disagree, and each every one that stands for a contradiction; the JSON
+  report has all (`questions`).
 - **Needs investigation**: at most five of the unmatched errors, each with two
   independent signs that a look is worth it: still active in the last 24 hours of
   the package, connected with an app, an update or the sign-in that failed,
@@ -371,7 +382,8 @@ at most ~190 KB) contain:
   KB numbers mentioned in the package.
 
 The `llm` export adds a short header for an assistant and every event of all
-sources within ±15 minutes of each blocker.
+sources within ±15 minutes of each blocker. At its size limit the rows of these
+timelines are cut first, and counted; completeness and gaps stay.
 
 ## Error codes
 

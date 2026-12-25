@@ -265,7 +265,7 @@ impl Pmpc {
             r.end = time(r.end_event);
             r.back = at(r.back_event);
             for e in r.errors.iter_mut() {
-                *e = text(e);
+                *e = crate::model::cut(&text(e), 300);
             }
         }
         for i in p.installs.iter_mut() {
@@ -696,7 +696,8 @@ fn read_runner(m: &str, e: &Event, runs: &mut Vec<Run>) {
         run.end_event = e.idx;
     }
     if e.level == Level::Error && run.errors.len() < 5 {
-        run.errors.push(crate::model::cut(m, 300));
+        // whole: a report masks it before it is shortened
+        run.errors.push(m.to_string());
     }
 }
 
@@ -1166,6 +1167,13 @@ mod tests {
         assert_eq!(p.checks[0].state, "install failed");
         assert_eq!(p.checks[0].install_exit, Some(1603));
         assert!(sensitive(&ev).contains(&("host".into(), "PC-CONTOSO01".into())));
+        // an error is masked before it is shortened (#143)
+        let mut p = p;
+        p.runs[0].errors = vec![format!("{} Kim", "x".repeat(297))];
+        let same = |s: &str| s.to_string();
+        let mask = |s: &str| s.replace("Kim", "<user-1>");
+        let errors = p.for_report(&|_| None, &mask, &same, &same).runs.remove(0);
+        assert_eq!(errors.errors, ["x".repeat(297) + " "]);
         assert!(is_pmpc_path(
             "C:/Users/x/AppData/Local/Temp/PatchMyPC-SoftwareDetectionScript.log"
         ));

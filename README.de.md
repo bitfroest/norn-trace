@@ -304,7 +304,7 @@ App-Namen maskiert.
 
 ## Regeln
 
-86 YAML-Regeln (26 Blocker, 30 Warnungen, 22 Kontext, 8 Rauschen) sind eingebaut;
+87 YAML-Regeln (26 Blocker, 31 Warnungen, 22 Kontext, 8 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
 Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen. `effect` und
 `action` sagen, was der Befund am Gerät bewirkt und ob jemand handeln muss; eigene
@@ -319,12 +319,21 @@ Ergebniscode, USO-Fehler, Autopilot- und MDM-Fehler, fehlgeschlagene
 CSP-Befehle und beim Tracing verlorene Ereignisse. Siehe [docs/RULES.md](docs/RULES.md).
 Regeln können das betroffene Objekt benennen (`subject`), zeitnahe Ereignisse
 aus allen Quellen an den Befund hängen (`correlate`) und sich als
-wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`). Sie können
-trennen, was die Zeilen zeigen (`observation`) und was der Grund sein kann
-(`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst. Es zählt nur ein
-Eintrag desselben Vorgangs, nicht einer, der bloss zeitlich nah ist. Sagt das
-Paket über dieselbe Sache zweierlei, zeigt der Bericht beides mit Datei und Zeile; die
-Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
+wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`). Eine Regel der
+Art `together` nennt Gruppen von Belegen, die nur zählen, wenn mehrere davon beim
+selben Benutzer in einem Zeitfenster zusammenstehen; eine Ursache behauptet sie nie. Die
+eingebaute (`SIGN-IN-USER`) weist auf ein mögliches Anmeldeproblem hin, wenn beim
+selben Benutzer innert einer Stunde mindestens zwei von Token-Broker, Benutzer-Token
+des MDM-Syncs und Primary Refresh Token scheitern. Wer angemeldet war, sagt ihr das
+System-Protokoll. Störungen von Netz, Proxy, DNS oder Zertifikaten kommen dazu, wo
+ein gemeinsamer Fehlercode, der Name eines Anmeldeservers oder eine wiederholte
+Abfolge sie mit der Anmeldung verbindet.
+
+Regeln können auch trennen, was die Zeilen zeigen (`observation`) und was der Grund
+sein kann (`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst.
+Es zählt nur ein Eintrag desselben Vorgangs, nicht einer, der bloss zeitlich nah ist.
+Sagt das Paket über dieselbe Sache zweierlei, zeigt der Bericht beides mit Datei und
+Zeile. Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt
 
@@ -348,10 +357,13 @@ Der Markdown-Bericht und der Export `--format llm`
   die im Paket fehlen. Die Reihenfolge der Quellen und der Grund für jeden Platz
   stehen in [docs/RULES.md](docs/RULES.md). Sie entscheidet nur bei gleicher Sache,
   gleichem Benutzer und gleichem Zeitpunkt; liegt mehr dazwischen, zählt das neuere
-  Ergebnis, und ein Stand ohne Zeit kommt nie gegen einen Eintrag mit Zeit an. Kein
+  Ergebnis, und ein Stand ohne Zeit kommt nie gegen einen Eintrag mit Zeit an. Sagte
+  eine bessere Quelle früher etwas anderes oder hat ein neuerer Versuch noch kein
+  Ergebnis, steht das dabei. Kein
   Befund ändert sich dadurch. Markdown, HTML und das Fenster zeigen 20 Antworten je
-  Frage, die Kommandozeile und die Übergabe 10 von denen mit Widerspruch; im JSON
-  stehen alle (`questions`).
+  Frage, die Kommandozeile und die Übergabe 10 von denen mit Widerspruch, alle
+  zusammen jede, die für einen gefundenen Widerspruch steht; im JSON stehen alle
+  (`questions`).
 - **Needs investigation**: höchstens fünf der «Unmatched errors», jeder mit zwei
   voneinander unabhängigen Zeichen, dass sich ein Blick lohnt: in den letzten
   24 Stunden des Pakets noch aktiv, Verbindung zu einer gescheiterten App, einem
@@ -375,7 +387,9 @@ Der Markdown-Bericht und der Export `--format llm`
   erwähnte KB-Nummern.
 
 Der `llm`-Export ergänzt einen kurzen Kopf für einen Assistenten und alle
-Ereignisse aller Quellen ±15 Minuten um jeden Blocker.
+Ereignisse aller Quellen ±15 Minuten um jeden Blocker. An der Grössengrenze
+werden zuerst die Zeilen dieser Zeitfenster gekürzt und gezählt; Vollständigkeit
+und Lücken bleiben stehen.
 
 ## Fehlercodes
 

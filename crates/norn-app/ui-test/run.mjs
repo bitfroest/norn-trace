@@ -281,6 +281,14 @@ const tests = {
     eq("open where sources disagree", [of("Which source the report follows").open, ...cards.map((c) => c.open)], [true, true, false]);
     eq("first answer", [...cards[0].querySelector(".line").children].map((x) => x.textContent), ["<u>a</u> – yes", "Says otherwise: b.log:2"]);
     eq("listed", [cards[0].querySelectorAll(".line").length, cards[0].textContent.includes("2 more in the JSON report.")], [20, true]);
+    // every one that stands for a contradiction is listed
+    const many = Array.from({ length: 23 }, (_, i) => ({ ...answer("n" + i, ["Says otherwise"]), contradictions: i < 22 ? [i] : [] }));
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), questions: [question("c", many)] });
+    await load("c.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    const c = [...document.querySelectorAll("#finding-list > details")].find((g) => g.querySelector(".gt").textContent === "Which source the report follows").querySelector(".card");
+    eq("contradictions listed", [c.querySelectorAll(".line").length, c.textContent.includes("1 more in the JSON report.")], [22, true]);
     eq("order", [...cards[1].querySelectorAll("details.sub > div")].map((x) => x.textContent), ["1. First: It <i>looks</i>.", "2. Second (not in this package): It says less. Assumption: Not documented."]);
     eq("shown once", [...of("Contradicting evidence").querySelectorAll(".line b")].map((x) => x.textContent), ["Open – x"]);
     return bad;
@@ -308,6 +316,30 @@ const tests = {
     eq("the numbers above", document.querySelector("#summary").textContent, chips);
     eq("empty: no group", document.querySelectorAll("#finding-list > details").length, 0);
     MOCK.cmds.open_paths = open;
+    return bad;
+  } },
+  "a finding of several groups shows a line for each": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const f = (title, more) => ({ rule_id: "R-" + title, title, severity: "warning", severity_reason: "", cause: "Not established.", fix: "f", cause_label: "Root cause", refs: [], subject: null,
+      count: 1, first: null, last: null, last_success: null, per_day: [], earlier_hits: 0, codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
+      confidence: "possible", confidence_reason: "", gaps: [], assessment: "", action: "check first", effect: "unknown", action_reason: "Why.", group: "check first", ...more });
+    const text = (name) => ({ name, count: 2, first: null, last: null, text: `${name}: 2×, <b>here</b>` });
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = async (a) => {
+      const r = await open(a);
+      r.findings = [f("joint", { components: [text("One"), text("Two")], parts: [1] }), f("single", { belongs_to: { finding: 0, rule_id: "R-joint" } }),
+        f("other", { parts: [3] }), f("part", { belongs_to: { finding: 2, rule_id: "R-other" } })];
+      return r;
+    };
+    await load("a.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    eq("lines", [...document.querySelectorAll("#finding-list ul.groups li")].map((c) => c.textContent), ["One: 2×, <b>here</b>", "Two: 2×, <b>here</b>"]);
+    const cards = [...document.querySelectorAll("#finding-list .card .muted")].map((c) => c.textContent).filter((t) => t.startsWith("Also"));
+    eq("what stands below", cards, ["Also a finding of its own:", "Also reported for this failed installation:"]);
+    eq("copied", findingFacts(report.findings[0]).split("\n").filter((l) => l.startsWith("- ")), ["- One: 2×, <b>here</b>", "- Two: 2×, <b>here</b>"]);
+    eq("a finding without groups", findingFacts(report.findings[1]).includes("- "), false);
     return bad;
   } },
   "one file dialog at a time, the window goes on": { run: async () => {

@@ -10,6 +10,12 @@
 //! never enough, and an entry without a certain time decides nothing. An entry that
 //! is a hit itself speaks for itself.
 //!
+//! A message in a log of the Windows Installer counts only where the installation
+//! stopped at the action it is about: the installer goes on after some errors, and it
+//! writes others while it takes everything back. Where more than one run of the
+//! installer failed in an attempt, or the package ran it again after the failure, each
+//! run is an operation of its own: what ended the attempt, the logs do not say.
+//!
 //! What is confirmed and ruled out for the same operation is a contradiction and no
 //! confirmed cause.
 
@@ -23,6 +29,7 @@ use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Longest window around a hit, in minutes.
 const MAX_WINDOW: i64 = 24 * 60;
@@ -310,29 +317,142 @@ impl<'a> Package<'a> {
         same_user.then_some(Operation::Attempt(app, n))
     }
 
-    /// The runs in the Windows Installer logs that hold one of these lines.
-    fn runs(&self, lines: &HashSet<usize>) -> HashMap<usize, usize> {
-        let files: HashSet<&str> = (lines.iter().map(|&i| &self.events[i]))
-            .filter(|e| e.source == "msi")
-            .map(|e| e.file.as_str())
-            .collect();
+    /// The runs in the logs of the Windows Installer.
+    fn runs(&self, by_id: &HashMap<&str, &'a Flow>) -> Runs<'a> {
         let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for e in self.events.iter().filter(|_| !files.is_empty()) {
-            if e.source == "msi" && files.contains(e.file.as_str()) {
-                by_file.entry(e.file.as_str()).or_default().push(e.idx);
-            }
+        for e in self.events.iter().filter(|e| e.source == "msi") {
+            by_file.entry(e.file.as_str()).or_default().push(e.idx);
         }
-        let (mut out, mut run) = (HashMap::new(), 0);
+        let mut out = Runs::default();
+        // per attempt the failed runs, and whether the last run is one of them
+        let mut ends: HashMap<Operation, (usize, usize, bool)> = HashMap::new();
+        let mut run = 0;
         for list in by_file.values_mut() {
             list.sort_by_key(|&i| (self.events[i].line, i));
-            run += 1;
-            for &i in list.iter() {
-                run += usize::from(msidate::header(&self.events[i].message).is_some());
-                out.insert(i, run);
+            let head = |i: &usize| msidate::header(&self.events[*i].message).is_some();
+            for one in list.chunk_by(|_, next| !head(next)) {
+                run += 1;
+                out.of.extend(one.iter().map(|&i| (i, run)));
+                let stop = self.stop(one);
+                let at = stop.as_ref().map_or(one[0], |s| one[s.end]);
+                if let Some(s) = &stop {
+                    out.stopped.extend(&one[s.clone()]);
+                }
+                if let Some(o) = self.attempt(by_id, at) {
+                    let x = ends.entry(o).or_insert((0, at, stop.is_some()));
+                    x.0 += usize::from(stop.is_some());
+                    if at > x.1 {
+                        (x.1, x.2) = (at, stop.is_some());
+                    }
+                }
             }
         }
+        out.unclear = (ends.into_iter())
+            .filter(|(_, (failed, _, last))| *failed > 1 || *failed == 1 && !last)
+            .map(|x| x.0)
+            .collect();
         out
     }
+
+    /// The lines about the action a run of the Windows Installer stopped at: those
+    /// between the result before it and its own. None if the run did not fail, empty
+    /// if the installer went on after an error there.
+    fn stop(&self, run: &[usize]) -> Option<std::ops::Range<usize>> {
+        let mut from = 0;
+        for (n, &i) in run.iter().enumerate() {
+            match result(&self.events[i].message) {
+                Some(Outcome::Good) => from = n + 1,
+                Some(Outcome::Bad) => {
+                    // what stands before its start is not about this action
+                    let name = crate::msi::action(&self.events[i].message);
+                    let start = run[from..n].iter().rposition(|&i| {
+                        let begun = crate::msi::started_name(&self.events[i].message);
+                        begun.is_some() && begun == name
+                    });
+                    return Some(start.map_or(from, |k| from + k + 1)..n);
+                }
+                // whose error it was is not certain, so none of these lines counts
+                Some(Outcome::Ignored) => {
+                    let rest = run[n..].iter().position(|&i| {
+                        !matches!(
+                            result(&self.events[i].message),
+                            None | Some(Outcome::Ignored)
+                        )
+                    })?;
+                    let end = n + rest;
+                    if matches!(result(&self.events[run[end]].message), Some(Outcome::Bad)) {
+                        return Some(end..end);
+                    }
+                }
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// The attempt or the run a line belongs to.
+    fn operation(
+        &self,
+        by_id: &HashMap<&str, &'a Flow>,
+        runs: &Runs<'a>,
+        i: usize,
+    ) -> Option<Operation<'a>> {
+        let run = runs.of.get(&i).map(|&n| Operation::Run(n));
+        (self.attempt(by_id, i))
+            .filter(|o| run.is_none() || !runs.unclear.contains(o))
+            .or(run)
+    }
+
+    /// Whether a line can decide something: a message of the Windows Installer only
+    /// where the installation stopped at it.
+    fn counts(&self, runs: &Runs, i: usize) -> bool {
+        static NUMBER: OnceLock<Regex> = OnceLock::new();
+        let number = NUMBER.get_or_init(|| Regex::new(r"\b(?:Error|Fehler) \d{4}\b").unwrap());
+        let text = &self.events[i].message;
+        !runs.of.contains_key(&i)
+            || !number.is_match(text)
+            || runs.stopped.contains(&i) && crate::msi::numbered(text).is_some()
+    }
+}
+
+/// What the logs of the Windows Installer say about their runs.
+#[derive(Default)]
+struct Runs<'a> {
+    /// Line -> number of its run.
+    of: HashMap<usize, usize>,
+    /// Lines about the action a run stopped at.
+    stopped: HashSet<usize>,
+    /// Attempts with more than one failed run, or that went on after it.
+    unclear: HashSet<Operation<'a>>,
+}
+
+/// What a line of the Windows Installer says about an action or the whole run.
+pub(crate) enum Outcome {
+    Good,
+    Bad,
+    /// An action failed and the installer went on.
+    Ignored,
+}
+
+pub(crate) fn result(line: &str) -> Option<Outcome> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    // cheap test first: these logs have tens of thousands of lines
+    if !["alue ", "wert ", "status: ", "returning ", "translated"]
+        .iter()
+        .any(|x| line.contains(x))
+    {
+        return None;
+    }
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?:Return value|Rückgabewert) (\d)\b|(?:error status: |MainEngineThread is returning )(\d+)|(will be translated to success)").unwrap()
+    });
+    let c = re.captures(line)?;
+    Some(match (c.get(1), c.get(2)) {
+        (Some(v), _) if v.as_str() == "3" => Outcome::Bad,
+        (None, Some(v)) if !crate::flows::exit_ok(v.as_str()) => Outcome::Bad,
+        (None, None) => Outcome::Ignored,
+        _ => Outcome::Good,
+    })
 }
 
 /// Judge the hypotheses of every hit. The result has one entry per hit, none where
@@ -344,10 +464,7 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
     }
     let by_id: HashMap<&str, &Flow> = p.flows.iter().map(|f| (f.id.as_str(), f)).collect();
     let asked = || hits.iter().filter(|h| of(h).is_some());
-    let lines: HashSet<usize> = (asked().flat_map(|h| &h.events).copied())
-        .filter(|&i| p.attempt(&by_id, i).is_none())
-        .collect();
-    let runs = p.runs(&lines);
+    let runs = p.runs(&by_id);
     let name = |rule: usize, i: usize| {
         let re = p.rules[rule].evidence.as_ref()?.operation.as_ref()?;
         let c = re.captures(&p.events[i].message)?;
@@ -361,13 +478,14 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
     let mut wanted: HashMap<&Operation, BTreeSet<usize>> = HashMap::new();
     let mut apps: HashSet<&str> = HashSet::new();
     let mut named: BTreeSet<usize> = BTreeSet::new();
+    let mut of_runs: HashSet<usize> = HashSet::new();
     for (h, list) in hits.iter().zip(&cases) {
         for o in list.iter().filter_map(|c| c.operation.as_ref()) {
             wanted.entry(o).or_default().insert(h.rule);
             match o {
                 Operation::Attempt(app, _) => _ = apps.insert(app),
                 Operation::Named(rule, _) => _ = named.insert(*rule),
-                Operation::Run(_) => {}
+                Operation::Run(n) => _ = of_runs.insert(*n),
             }
         }
     }
@@ -377,7 +495,7 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
     for e in p.events {
         let app = p.subject.get(e.idx).and_then(|s| s.as_deref());
         let of_app = app.is_some_and(|a| apps.contains(a));
-        let run = runs.get(&e.idx);
+        let run = runs.of.get(&e.idx).filter(|n| of_runs.contains(n));
         if !of_app && run.is_none() && named.is_empty() {
             continue;
         }
@@ -389,12 +507,14 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
             .or_insert_with(|| patterns(p.rules, &rules, &e.source));
         for &(side, pattern) in patterns.iter() {
             let by_name = named.contains(&side.0);
-            if !(of_app || run.is_some() || by_name) || !pattern.matches(e) {
+            if !(of_app || run.is_some() || by_name)
+                || !pattern.matches(e)
+                || !p.counts(&runs, e.idx)
+            {
                 continue;
             }
             let operations = [
-                of_app.then(|| p.attempt(&by_id, e.idx)).flatten(),
-                run.map(|&n| Operation::Run(n)),
+                p.operation(&by_id, &runs, e.idx),
                 by_name.then(|| name(side.0, e.idx)).flatten(),
             ];
             for o in operations.iter().flatten() {
@@ -436,14 +556,13 @@ fn cases<'a>(
     p: &Package<'a>,
     h: &Hit,
     by_id: &HashMap<&str, &'a Flow>,
-    runs: &HashMap<usize, usize>,
+    runs: &Runs<'a>,
     name: &dyn Fn(usize, usize) -> Option<Operation<'a>>,
 ) -> Vec<Case<'a>> {
     let mut out: Vec<Case> = Vec::new();
     let mut at: HashMap<Operation, usize> = HashMap::new();
     for &i in &h.events {
-        let one = (p.attempt(by_id, i)).or_else(|| runs.get(&i).map(|&n| Operation::Run(n)));
-        if let Some(o) = one {
+        if let Some(o) = p.operation(by_id, runs, i) {
             let k = *at.entry(o.clone()).or_insert(out.len());
             if k == out.len() {
                 out.push(Case {
@@ -516,7 +635,7 @@ fn near(
 
 mod report;
 pub(crate) use report::place;
-pub use report::{cause_rows, statements, Statements, OPEN};
+pub use report::{cause_rows, statements, Once, Statements, OPEN};
 
 #[cfg(test)]
 mod builtin_tests;

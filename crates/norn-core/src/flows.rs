@@ -1112,6 +1112,13 @@ pub(crate) fn exit_ok(code: &str) -> bool {
     matches!(code, "0" | "3010" | "1641")
 }
 
+/// Whether the exit line of the toolkit is about a removal: a package can remove
+/// another version first, with a line of its own.
+pub(crate) fn package_removal(e: &Event) -> bool {
+    let line = re().psadt_exit.find(e.first_line());
+    line.is_some_and(|m| m.as_str().to_lowercase().starts_with("uninstall"))
+}
+
 /// Step in words, for notes.
 pub fn step_text(s: &FlowStep) -> String {
     match s.kind.as_str() {

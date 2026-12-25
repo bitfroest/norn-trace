@@ -59,13 +59,17 @@ fn prose_form(id: &str) -> String {
 /// The options of `schtasks /create` and `/change`.
 const TASK_OPTIONS: &str = "s|u|p|ru|rp|sc|mo|d|m|i|tn|tr|st|ri|et|du|k|xml|v1|f|rl|delay|it|np|z|sd|ed|ec|hresult|enable|disable|create|change";
 
+/// The end of a line a shell goes on behind, with the indentation of the next.
+const GOES_ON: &str = r"[\^`]\r?\n[ \t]*";
+
 /// A switch of schtasks with the opening quote of its value. The command takes
 /// `/` and `-`, a blank and a colon, no `--` and no `=`. In turn: the switch in
 /// quotes of its own (`"/rp" "x"`, `'/rp','x'`), with its value in the same
-/// quotes (`"/rp:x"`, group 2), and as it is mostly written.
+/// quotes (`"/rp:x"`, group 2), and as it is mostly written. The value may stand on
+/// a line below when the command goes on there.
 fn task_switch(name: &str) -> String {
     format!(
-        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+)(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:)(\\*["'])?)"#
+        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+|{GOES_ON})(?:{GOES_ON}){{0,7}}(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:|{GOES_ON})(?:{GOES_ON}){{0,7}}(\\*["'])?)"#
     )
 }
 
@@ -1035,8 +1039,10 @@ const SENTENCE: &[&str] = &[
     "without",
 ];
 
-/// A value of a switch of schtasks: where it begins, and its quote.
+/// A value of a switch of schtasks: where its switch and where it begins, and its
+/// quote.
 pub(crate) struct TaskValue<'a> {
+    pub(crate) switch: usize,
     pub(crate) start: usize,
     pub(crate) quote: Option<&'a str>,
 }
@@ -1066,7 +1072,13 @@ fn next_task_value<'a>(s: &'a str, re: &Regex, mut pos: usize) -> Option<TaskVal
             && SENTENCE.contains(&word.as_str())
             && end.is_none_or(|n| near[n..].starts_with([' ', ',', '.', ';', '\r', '\n']));
         if !sentence {
-            return Some(TaskValue { start, quote });
+            // the match can begin with the end of the line before
+            let switch = start - all.as_str().trim_start().len();
+            return Some(TaskValue {
+                switch,
+                start,
+                quote,
+            });
         }
         pos = start;
     }
@@ -1082,21 +1094,57 @@ pub(crate) fn task_accounts(s: &str) -> impl Iterator<Item = TaskValue<'_>> {
     })
 }
 
-/// Does a line hold schtasks or another of its switches? `-ru` alone is one of
+/// Does a command hold schtasks or another of its switches? `-ru` alone is one of
 /// many other tools.
 pub(crate) fn is_task_line(line: &str) -> bool {
     forms().task_line.is_match(line)
 }
 
+/// Does a line end here?
+pub(crate) fn ends_line(rest: &str) -> bool {
+    rest.starts_with('\n') || rest.starts_with("\r\n")
+}
+
+/// The line around `at` and those a shell reads as one command with it: a caret or
+/// a backtick at the very end of a line goes on with the next. At most so many up
+/// and down, a log full of such marks is no command.
+pub(crate) fn command_lines(s: &str, at: usize) -> std::ops::Range<usize> {
+    let end_of = |from: usize| s[from..].find('\n').map_or(s.len(), |n| from + n);
+    let goes_on = |line: &str| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        line.ends_with(['^', '`'])
+    };
+    let mut start = s[..at].rfind('\n').map_or(0, |n| n + 1);
+    let (mut last, mut end) = (start, end_of(at));
+    for _ in 0..super::BELOW_LINES {
+        let Some(above) = start.checked_sub(1) else {
+            break;
+        };
+        let from = s[..above].rfind('\n').map_or(0, |n| n + 1);
+        if !goes_on(&s[from..above]) {
+            break;
+        }
+        start = from;
+    }
+    for _ in 0..super::BELOW_LINES {
+        if end == s.len() || !goes_on(&s[last..end]) {
+            break;
+        }
+        last = end + 1;
+        end = end_of(last);
+    }
+    start..end
+}
+
 /// The password a scheduled task runs with (`schtasks /ru bob /rp x`): with `/ru`
-/// or the command itself on the same line. Behind the steps for names: the value may
+/// or the command itself on the same line, or on one of the same command. Behind the steps for names: the value may
 /// hold the name of another secret, or end at the quote of its value.
 pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
     let f = forms();
     let mut out = Out::new(s, put);
     // where the lines with such a command have a sign of it, from left to right
     let mut signs: Option<Vec<usize>> = None;
-    let mut line = 0..0;
+    let (mut line, mut line_end) = (0..0, 0);
     let mut pos = 0;
     while let Some(v) = next_task_value(s, &f.task_password, pos) {
         let (start, quote) = (v.start, v.quote);
@@ -1108,11 +1156,9 @@ pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
             all
         });
         // the line is looked up once for all switches on it
-        if start >= line.end {
-            let end = s[start..].find('\n').map_or(s.len(), |n| start + n);
-            line = s[line.end..start]
-                .rfind('\n')
-                .map_or(line.end, |n| line.end + n)..end;
+        if v.switch >= line_end {
+            line_end = s[v.switch..].find('\n').map_or(s.len(), |n| v.switch + n);
+            line = command_lines(s, v.switch);
         }
         let i = signs.partition_point(|p| *p < line.start);
         if !signs.get(i).is_some_and(|p| *p <= line.end) {
@@ -1122,6 +1168,10 @@ pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
         // a part of it that looked like a secret of its own went before
         while quote.is_none() && super::masked_len(&s[end..]).is_some() {
             end += word_len(&s[end..]);
+        }
+        // the mark at the end of the line is the one of the shell
+        if quote.is_none() && s[start..end].ends_with(['^', '`']) && ends_line(&s[end..]) {
+            end -= 1;
         }
         let v = &s[start..end];
         // `/rp /sc daily`: without a password the command asks for it

@@ -1,13 +1,16 @@
 //! The answers as the reports show them. Every report writes the same lines
 //! ([`AnswerOut::text`], [`AnswerOut::notes`]); only how many it lists differs.
 
-use super::{table, Answer, Claim, Kind, Place, Stands, Subject};
+use super::{table, Answer, Claim, Kind, Place, Remark, Stands, Subject};
 use crate::analyze::Analysis;
 use crate::model::cut;
 use serde::Serialize;
 
 pub const TITLE: &str = "Which source the report follows";
 pub const INTRO: &str = "Several sources can answer the same question. Of results about the same thing, the same user and the same moment the first source in the order counts; further apart, the newer result does. A state without a time never stands against an entry with one. No finding changes because of it.";
+
+/// Behind the order of the sources, for the ones with a star.
+const ASSUMED: &str = " (* rests on an assumption, see docs/RULES.md)";
 
 /// Longest name of a thing and longest text of a source in a line.
 const MAX_NAME: usize = 120;
@@ -98,12 +101,17 @@ pub struct ClaimOut {
 
 impl QuestionOut {
     /// The answers a report lists, and how many it leaves out. `disputed`: only
-    /// those where sources disagree.
+    /// those where sources disagree. One that stands for a contradiction is always
+    /// listed: no other section has it.
     pub fn listed(&self, max: usize, disputed: bool) -> (&[AnswerOut], usize) {
         let all = match disputed {
             true => self.answers.partition_point(|a| a.disputed),
             false => self.answers.len(),
         };
+        let max = max.max(
+            self.answers
+                .partition_point(|a| !a.contradictions.is_empty()),
+        );
         (&self.answers[..all.min(max)], all.saturating_sub(max))
     }
 }
@@ -198,14 +206,20 @@ pub fn report(a: &Analysis, masked: bool) -> Vec<QuestionOut> {
             .collect();
         let own = own.into_iter();
         let mut answers: Vec<AnswerOut> = own.map(|x| answer(a, x, &order, masked)).collect();
-        answers.sort_by_key(|x| !x.disputed);
+        // a contradiction is always one between sources that disagree
+        answers.sort_by_key(|x| (x.contradictions.is_empty(), !x.disputed));
         let names = order.iter().enumerate();
-        let names = names.map(|(i, s)| format!("{}. {}", i + 1, s.name));
+        let mark = |s: &SourceOut| if s.assumed.is_some() { "*" } else { "" };
+        let names = names.map(|(i, s)| format!("{}. {}{}", i + 1, s.name, mark(s)));
+        let mut order_text = names.collect::<Vec<_>>().join("; ");
+        if order.iter().any(|s| s.assumed.is_some()) {
+            order_text += ASSUMED;
+        }
         out.push(QuestionOut {
             id: q.id.clone(),
             question: q.question.clone(),
             within_minutes: q.within,
-            order_text: names.collect::<Vec<_>>().join("; "),
+            order_text,
             summary: summary(&answers, &order),
             order,
             answers,
@@ -280,6 +294,21 @@ fn answer(a: &Analysis, x: &Answer, order: &[SourceOut], masked: bool) -> Answer
     let mut notes = who(Stands::Disagrees, "Says otherwise");
     if !notes.is_empty() {
         notes.extend(who(Stands::Agrees, "Says the same"));
+    }
+    // the order would have preferred it: say that the time decided
+    let replaced = x.replaced().map(|i| claims[i].text());
+    notes.extend(replaced.map(|t| format!("A better source said otherwise earlier: {t}")));
+    for r in &x.remarks {
+        notes.push(match r {
+            Remark::NewerAttempt(i) => {
+                let e = crate::report::evidence(a, *i, masked);
+                let at = crate::evidence::place(&e, false);
+                let when = e.time.as_deref().unwrap_or("without a time");
+                format!("A newer attempt started after that and has no result in the logs ({at}, {when})")
+            }
+            Remark::CalledStarted => "The flow of the app is called \"Started\": the logs have this result and no line that ends the attempt".into(),
+            Remark::OneUser => "The agent knows the user by an id, dsregcmd by a name: taken for the same user, as the package has one of each".into(),
+        });
     }
     if !better_without.is_empty() {
         let names = better_without.join("; ");

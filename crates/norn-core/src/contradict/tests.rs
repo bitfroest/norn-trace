@@ -108,7 +108,10 @@ fn agent(code: &str, found: &str, day: u32) -> String {
         + &line(day, "10:10:00", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: {found}."))
 }
 fn registry(revision: u32, code: &str) -> String {
-    format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\{APP}_{revision}\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{{\\\"EnforcementState\\\":5000,\\\"ErrorCode\\\":{code}}}\"\r\n")
+    stored(revision, code, if code == "0" { 1000 } else { 5000 })
+}
+fn stored(revision: u32, code: &str, state: u32) -> String {
+    format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\{APP}_{revision}\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{{\\\"EnforcementState\\\":{state},\\\"ErrorCode\\\":{code}}}\"\r\n")
 }
 fn state(log: String, reg: String) -> Report {
     report(RULE, &[("AppWorkload.log", log), ("ime.reg", reg)])
@@ -201,4 +204,83 @@ fn a_line_in_two_attempts_belongs_to_none() {
     f.attempts.push(inner);
     let of: Vec<_> = (whole.0..=whole.1).map(|i| at(&f, i)).collect();
     assert_eq!(of[..4], [Some(0), None, None, Some(0)]);
+}
+
+/// The success after it resolves a failure, also one that came after a success.
+#[test]
+fn a_failure_between_two_successes_is_resolved() {
+    let r = of(&[
+        ("10:00:00", "job=a done"),
+        ("10:01:00", "job=a failed"),
+        ("10:02:00", "job=a done"),
+        ("12:00:00", "job=a failed"),
+    ]);
+    let f = r.findings.iter().find(|f| f.rule_id == "T-JOB").unwrap();
+    assert_ne!(f.standing, crate::assess::Standing::Resolved);
+    assert_eq!(seen(&r), []);
+}
+
+/// Two entries about one failure are one contradiction.
+#[test]
+fn several_entries_after_one_success_count_once() {
+    let r = of(&[
+        ("10:00:00", "job=a done"),
+        ("10:01:00", "job=a failed"),
+        ("10:01:01", "job=a failed"),
+    ]);
+    assert_eq!(seen(&r), [(SAME.into(), 1, vec![1, 3])]);
+}
+
+/// A new attempt that is waiting or running stores no error either.
+#[test]
+fn a_stored_state_without_a_result_does_not_contradict() {
+    let failed = || agent("1603", "NotDetected", 20);
+    assert_eq!(seen(&state(failed(), stored(1, "0", 1000))).len(), 1);
+    for s in [2000, 5000] {
+        assert_eq!(seen(&state(failed(), stored(1, "0", s))), [], "{s}");
+    }
+}
+
+/// The app was removed later: the agent looked again and stored that it is gone.
+#[test]
+fn a_stored_not_detected_that_a_later_check_explains_is_none() {
+    let log = |found: &str| {
+        agent("0", "Detected", 20) + &line(21, "09:59:00", "[Win32App] ..................... Processing user session 1, userId: 00000000-0000-0000-0000-000000000000, userSID:  ..................... ")
+            + &line(21, "10:00:00", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: {found}."))
+    };
+    let reg = || registry(1, "-2016345060");
+    assert_eq!(seen(&state(log("Detected"), reg())).len(), 1);
+    assert_eq!(seen(&state(log("NotDetected"), reg())), []);
+}
+
+/// The package removes the old version first: that is another result.
+#[test]
+fn the_exit_code_of_a_removal_is_not_the_one_of_the_installation() {
+    let files = [
+        ("AppWorkload.log", agent("1603", "NotDetected", 20)),
+        (
+            "Contoso_1.0_PSAppDeployToolkit_Uninstall.log",
+            toolkit("0").replace("Installation completed", "Uninstallation completed"),
+        ),
+    ];
+    assert_eq!(seen(&report(RULE, &files)), []);
+}
+
+/// Both sides quote lines of the package: masked in every report.
+#[test]
+fn both_sides_are_masked() {
+    let path = "C:\\Users\\erika.muster\\setup.exe";
+    let (good, bad) = (format!("job=a done {path}"), format!("job=a failed {path}"));
+    let r = of(&[("10:00:00", &good), ("10:01:00", &bad)]);
+    let sides = &r.contradictions[0].sides;
+    assert!(sides.iter().all(|s| s.place.contains("setup.exe")));
+    for text in [
+        crate::render::markdown(&r),
+        crate::render::llm(&r),
+        crate::render::html(&r),
+        crate::report::to_json(&r),
+    ] {
+        assert!(text.contains(crate::contradict::TITLE) || text.contains("\"contradictions\""));
+        assert!(!text.contains("erika"));
+    }
 }

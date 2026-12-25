@@ -40,7 +40,8 @@ pub struct Summary {
     /// The same findings by what has to be done; empty groups and noise are
     /// left out.
     pub overview: Vec<Counted>,
-    /// Findings that belong to a main finding (the same failed installation) and
+    /// Findings that belong to a main finding (the same failed installation, or a
+    /// finding that stands on their entries) and
     /// are in none of the numbers above.
     pub belonging: usize,
     pub flows: usize,
@@ -524,6 +525,16 @@ pub fn source_line(f: &Finding) -> String {
     l.join("; ")
 }
 
+/// The first origins of a group of entries, the others counted.
+fn place(list: &[SourceRef]) -> String {
+    const NAMED: usize = 2;
+    let mut l: Vec<String> = list.iter().take(NAMED).map(origin_text).collect();
+    if list.len() > NAMED {
+        l.push(format!("{} more", list.len() - NAMED));
+    }
+    l.join("; ")
+}
+
 /// One-line text of an origin for reports and the console:
 /// "IntuneManagementExtension.log:12, 40 (3×)".
 pub fn origin_text(s: &SourceRef) -> String {
@@ -544,7 +555,11 @@ pub fn origin_text(s: &SourceRef) -> String {
 
 pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
     let e = &a.events[idx];
-    let text: String = crate::model::cut(e.text(masked), 1200);
+    // masked first: a name that is cut in two is no longer found
+    let text = match masked {
+        true => a.masker.mask(e.text(true)),
+        false => e.text(false).to_string(),
+    };
     Evidence {
         event: idx,
         file: if masked {
@@ -556,7 +571,7 @@ pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
         time: fmt_time(a, idx),
         time_basis: TimeBasis::of(e),
         source: origin(a, idx, masked),
-        text: if masked { a.masker.mask(&text) } else { text },
+        text: crate::model::cut(&text, 1200),
     }
 }
 
@@ -624,6 +639,12 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             p
         };
         let mut pick = pick;
+        // every group is worth its line
+        for i in crate::together::evidence(h) {
+            if !pick.contains(&i) {
+                pick.push(i);
+            }
+        }
         pick.extend(h.proof);
         pick.extend(&h.also[h.also.len().saturating_sub(MAX_ALSO)..]);
         let mut codes_found: Vec<u32> = Vec::new();
@@ -717,7 +738,13 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             confidence,
             confidence_reason,
             gaps,
-            cause_label: confidence.cause_label().into(),
+            cause_label: match h.components.is_empty() {
+                true => confidence.cause_label().into(),
+                false => "Root cause".into(),
+            },
+            components: crate::together::lines(h, &|i| fmt_time(a, i), &|list| {
+                place(&origins(a, list, masked))
+            }),
             statements: crate::evidence::statements(a, h, a.judged[at].as_ref(), &ev_idx, masked),
             assessment,
             uncertain_order,
@@ -860,7 +887,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .flatten()
                 .map(|id| m(&a.subject_label(&id)))
                 .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
-            text: m(&crate::model::cut(first_line(e.text(masked)), 400)),
+            text: crate::model::cut(&m(first_line(e.text(masked))), 400),
             rule: s.as_ref().map(|(_, id)| id.clone()),
         });
     }
@@ -1161,7 +1188,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         pmpc: a.pmpc.for_report(&|i| fmt_time(a, i), &m, &mv, &mp),
         kbs: crate::state::kb_mentions(&a.events, a.tz.local_only)
             .into_iter()
-            .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
+            .map(|(k, n, f, l, ex)| (k, n, f, l, crate::model::cut(&m(&ex), 300)))
             .collect(),
         contradictions: crate::contradict::report(a, masked),
         questions: crate::questions::report(a, masked),

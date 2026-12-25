@@ -36,8 +36,8 @@ fn zoned(log: String, msi: String) -> Report {
 
 #[test]
 fn a_message_of_the_windows_installer_confirms_why_an_app_ended_with_1603() {
-    let start = "Launch Win32AppInstaller in machine session";
     for (message, want) in [
+        ("Error 1925. You do not have sufficient privileges to complete this installation for all users of the machine.", "The account that ran the installer has no rights to install for all users"),
         ("Error 1303. The installer has insufficient privileges to access this directory: C:\\Contoso.", "The installer may not write to a folder or a file it needs"),
         ("Error 1307. There is not enough disk space remaining to install this file: a.dll.", "The disk is full"),
         ("Error 1722. A program run as part of the setup did not finish as expected.", "A script, a program or a DLL inside the package failed"),
@@ -45,11 +45,10 @@ fn a_message_of_the_windows_installer_confirms_why_an_app_ended_with_1603() {
         ("Error 1500. Another installation is in progress.", "Another installation was in progress"),
         ("Error 1719. The Windows Installer Service could not be accessed.", "The Windows Installer service could not be reached"),
     ] {
-        let r = install(run(APP, 20, 10, &[start]), msi(20, message));
-        let rights = "The account that ran the installer has no rights to install for all users";
+        let r = install(run(APP, 20, 10, &[]), msi(20, message));
         assert_eq!(
             decided(&r, "WIN32-EXIT-1603"),
-            [(rights.to_string(), State::RuledOut), (want.to_string(), State::Confirmed)],
+            [(want.to_string(), State::Confirmed)],
             "{message}"
         );
         // in the finding about the MSI log as well
@@ -130,4 +129,131 @@ fn every_builtin_hypothesis_is_documented_by_microsoft() {
         );
         assert!(!h.tests.confirms.is_empty(), "{}", h.text);
     }
+}
+
+/// Lines of a Windows Installer log at 10:03 of the attempt, with this result.
+fn msi_log(lines: &[&str], status: u32) -> String {
+    let head = "=== Verbose logging started: 20.12.2026  10:03:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\System32\\msiexec.exe ===\n";
+    let mut s = head.to_string();
+    for (n, x) in lines.iter().enumerate() {
+        // the result of an action stands in a line without a prefix
+        if !x.starts_with("Action ") {
+            s += &format!("MSI (s) (A0:B0) [10:03:{:02}:000]: ", n / 3 + 1);
+        }
+        s += x;
+        s += "\n";
+    }
+    s + &format!("MSI (s) (A0:B0) [10:03:40:000]: MainEngineThread is returning {status}\n=== Verbose logging stopped: 20.12.2026  10:03:41 ===\n")
+}
+const PROGRAM: &str = "Product: Contoso Agent -- Error 1722. There is a problem with this Windows Installer package. A program run as part of the setup did not finish as expected.";
+const FULL: &str =
+    "Product: Contoso Agent -- Error 1307. There is not enough disk space remaining to install this file: a.dll.";
+
+/// Only the message of the action the installation stopped at is its cause: not one
+/// the installer went on after, and not one of the rollback.
+#[test]
+fn only_a_message_of_the_action_that_stopped_the_installation_confirms() {
+    let of = |lines: &[&str]| {
+        let r = install(run(APP, 20, 10, &[]), msi_log(lines, 1603));
+        let (a, b) = (
+            decided(&r, "WIN32-EXIT-1603"),
+            decided(&r, "MSI-RETURN-VALUE-3"),
+        );
+        assert_eq!(a, b);
+        a.len()
+    };
+    let (good, bad) = (
+        "Action ended 10:03:09: One. Return value 1.",
+        "Action ended 10:03:10: Two. Return value 3.",
+    );
+    let last = "Action ended 10:03:30: INSTALL. Return value 3.";
+    assert_eq!(of(&[good, PROGRAM, bad, last]), 1);
+    // the installer went on
+    assert_eq!(of(&[PROGRAM, good, bad, last]), 0);
+    let ignored = "CustomAction One returned actual error code 1 but will be translated to success due to continue marking";
+    assert_eq!(of(&[PROGRAM, ignored, bad, last]), 0);
+    // the rollback
+    assert_eq!(of(&[bad, PROGRAM, last]), 0);
+    // an action that began after the message, and words of the package itself
+    let begun = "Action start 10:03:08: Two.";
+    assert_eq!(of(&[PROGRAM, begun, bad, last]), 0);
+    assert_eq!(of(&[begun, PROGRAM, bad, last]), 1);
+    let words = "Property(S): TEXT = Error 1722. A program failed.";
+    assert_eq!(of(&[words, bad, last]), 0);
+    // a long log, of which only the lines that matter are kept
+    let mut long = vec![PROGRAM];
+    long.extend(["Executing op: x"; 30]);
+    for next in [good, ignored, begun] {
+        let l = [&long[..], &[next], &["Executing op: x"; 30], &[bad, last]].concat();
+        assert_eq!(of(&l), 0, "{next}");
+    }
+    long.extend([bad, last]);
+    assert_eq!(of(&long), 1);
+}
+
+/// Without a line about an action the result of the whole run counts.
+#[test]
+fn a_run_without_actions_is_judged_by_its_result() {
+    let of = |status: u32| {
+        let r = install(run(APP, 20, 10, &[]), msi_log(&[FULL], status));
+        decided(&r, "WIN32-EXIT-1603").len()
+    };
+    assert_eq!((of(1603), of(0)), (1, 0));
+}
+
+/// A package can run the installer several times. Which of two failures ended it, the
+/// logs do not say; each run still has its own cause.
+#[test]
+fn of_two_failed_runs_in_one_attempt_none_explains_the_exit_code() {
+    let bad = "Action ended 10:03:10: Two. Return value 3.";
+    let second = |lines: &[&str], status| msi_log(lines, status).replace("10:03:", "10:05:");
+    let of = |b: String| install(run(APP, 20, 10, &[]), msi_log(&[PROGRAM, bad], 1603) + &b);
+    let r = of(second(&[FULL, bad], 1603));
+    assert_eq!(decided(&r, "WIN32-EXIT-1603"), []);
+    let f = (r.findings.iter()).find(|f| f.rule_id == "MSI-RETURN-VALUE-3");
+    let h = &f.unwrap().statements.as_ref().unwrap().hypotheses;
+    let seen: Vec<_> = (h.iter().filter(|h| h.confirmed > 0))
+        .map(|h| (h.cases, h.confirmed))
+        .collect();
+    assert_eq!(seen, [(2, 1), (2, 1)]);
+    // the package went on after the failure, and the next run succeeded
+    let r = of(second(&["x"], 0));
+    assert_eq!(decided(&r, "WIN32-EXIT-1603"), []);
+    // the other order: the last run is the one that failed
+    let log = msi_log(&["x"], 0) + &second(&[FULL, bad], 1603);
+    let r = install(run(APP, 20, 10, &[]), log);
+    assert_eq!(decided(&r, "WIN32-EXIT-1603").len(), 1);
+}
+
+/// The agent writes of the machine session: its meaning is not documented.
+#[test]
+fn the_session_of_the_installer_rules_nothing_out() {
+    let start = "Launch Win32AppInstaller in machine session";
+    let r = report(NONE, &[("AppWorkload.log", run(APP, 20, 10, &[start]))]);
+    assert_eq!(decided(&r, "WIN32-EXIT-1603"), []);
+}
+
+/// What failed after the download, or long before it, did not end it.
+#[test]
+fn a_connection_error_after_the_failure_or_long_before_it_confirms_nothing() {
+    let of = |time: &str| {
+        let error = line(
+            20,
+            time,
+            &format!("[Win32App] content request of app {APP} ended with 0x80072EE7"),
+        );
+        let mut l = [
+            line(20, "10:00:00", &format!("[Win32App] Content cache miss for app (id = {APP}, name = Contoso Widget), start downloading...")),
+            line(20, "10:20:00", &format!("[Win32App][ReportingManager] Download state for app with id: {APP} has been updated. Report delta: {{\"EnforcementState\":{{\"OldValue\":\"InProgress\",\"NewValue\":\"ErrorDownloadingContent\"}}}}")),
+            line(20, "10:21:00", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected.")),
+            error,
+        ];
+        l.sort_by_key(|x| x.split("time=").nth(1).map(str::to_string));
+        decided(
+            &report(NONE, &[("AppWorkload.log", l.concat())]),
+            "DOWNLOAD-ERROR",
+        )
+        .len()
+    };
+    assert_eq!([of("10:19:59"), of("10:05:00"), of("10:20:30")], [1, 0, 0]);
 }

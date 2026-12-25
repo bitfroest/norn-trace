@@ -24,6 +24,34 @@ needs a reason in its pull request.
      rules when one of them hit up to `within` minutes before it.
    - `rank`: order within a severity, so a root cause is listed before its
      consequences.
+   - `together` (`together.rs`): instead of a line match, groups of evidence that
+     mean something only when enough different ones stand within a time window, for
+     the same user. One finding with a line per group. Closeness in time is no
+     cause, so the finding is at most a warning, never more than "possible", and
+     says that the root cause is not established. Only entries with a certain time
+     and a known user count: the user the record itself names (`UserID`), else the
+     only one signed in at that time by the event log. The finding tells how many
+     entries it left out and why. Entries while nobody was signed in, or while
+     something of `only_while` was missing, do not count. The findings of the single
+     entries stay and are not counted once more (`belongs_to`). Both fields are
+     taken while the file is read; only blocks that can hold them are decoded a
+     second time, the events are not kept twice.
+     `before_sign_in`: an entry right before a sign-in can be about it; if somebody
+     else is signed in already (a switch of users), its user is not known. A failed
+     attempt at the lock screen without a sign-in after it cannot be told from one of
+     the user who is signed in; the finding says so.
+     `passing`: codes that go away by themselves; if there is nothing else and it was
+     over within the window each time, the finding is context.
+     Groups with `supporting` are about the device (network, proxy, DNS,
+     certificates). Standing close is not enough for them: `linked_by` and `names`
+     say what ties an entry to the others (the same error code, a name in the text, a
+     sequence that comes again and again), and the line of the group names it, always
+     by entries of the same finding. Where the others stand on both sides there is no
+     order, so what comes all the time makes no sequence. They
+     never make a finding, or a warning, on their own.
+     What counts as a failed sign-in is in the rule `SIGN-IN-USER`. The result of
+     dsregcmd states no time and the name of its user, not the SID, so it never
+     counts; the finding only names it.
    - `observation` and `hypotheses` (`evidence.rs`): what the lines show, and
      possible reasons with a pattern that confirms one or rules it out. `cause`
      stays how the lines are read. Each hypothesis names its source in the
@@ -35,7 +63,12 @@ needs a reason in its pull request.
      for the case it belongs to, never by time alone; lines of another user of the
      same app do not belong, and times are compared only on the same clock (both
      with a known zone, or both the local time of the device). Where attempts of an
-     app overlap, a line belongs to none. The numbers of cases are part of the
+     app overlap, a line belongs to none. A message in a log of the Windows
+     Installer ("Error 1722") decides only if the next result in its run is a
+     failure and the first one: the installer goes on after some errors and writes
+     others during the rollback. So the thinned out log keeps the next result and
+     the actions started after such a message. With more than one failed run in an attempt, or a
+     run after the failed one, each run is a case of its own. The numbers of cases are part of the
      report, so that one confirmed case does not stand for all. The result changes
      neither severity nor `confidence`, which is about `cause`.
    - Contradictions of the package (`contradict.rs`) are listed with both sides and
@@ -43,22 +76,26 @@ needs a reason in its pull request.
      failure shortly after a success with the same key (`contradicted_by`), and the
      stored state of an app against its last attempt. The stored state has no time,
      and the report says so. One that reports an earlier attempt is no
-     contradiction. `check.rs` is something else: it looks for statements of the
+     contradiction, nor is one without a result (a new attempt waits or runs), a
+     "not detected" that a later check shows as well, or the exit code of a removal
+     the package ran before its installation. `check.rs` is something else: it looks for statements of the
      report itself that do not fit.
    - Which source is followed (`questions.rs`) is data as well:
      `data/source-order.yaml` has the questions and the order of their sources, each
      with its reason. `questions/read.rs` reads the last result of each source about
      one thing and one user, `judge` compares them. Of results about the same moment
      (the same attempt, or the minutes in the table) the best source counts, else
-     the newer one. A look at the device (`kind: state`) before a change (`change`)
-     is out of date, however close; without a time it never stands against an entry
+     the newer one. Entries of one source whose times cannot be compared both stay. A
+     look at the device (`kind: state`) before a change (`change`) is out of date, however close; without a time it never stands against an entry
      with one. A `weak` source is followed only alone. Clocks that cannot be compared
      leave the question open. Users of an app are kept apart as in `users.rs`; the
      agent knows a user by an id and `dsregcmd` by a name, so they count as one only
      where the package has one of each.
    - An answer changes no finding, no severity and no state. It names the findings
-     that rest on a source it does not follow. A contradiction whose two sides stand
-     in an answer is marked (`answered_by`) and shown there only.
+     that rest on a source it does not follow. A contradiction whose two sides
+     are listed in an answer is marked (`answered_by`) and shown there only; one side
+     that a newer result replaced is not listed. `Remark` says what else has to be
+     known, such as a newer attempt without a result.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with
@@ -138,7 +175,9 @@ needs a reason in its pull request.
    - `schtasks` takes `/rp x`, `-rp x` and `/rp:x`, but no `--rp` and no `/rp=x`, and a
      password that begins with `/` or `-`. The value is masked with `/ru` on the same
      line, or `schtasks /create` or `/change`, however far apart they are. Only a
-     switch of the command, `*` and a variable are no password.
+     switch of the command, `*` and a variable are no password. Lines that a shell
+     reads as one command count as one line, up to 8 above and 8 below; the same
+     holds for the account behind `/ru`.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - A value that is text only after decoding is scanned then: ETW values
@@ -391,8 +430,9 @@ Graph resource `deviceHealthScript` (beta,
   of the newest package if there are several. The names of the signs are in
   `SIGNS`; a sign that is set and not in the list counts as a strong one. The state
   is "no sign" only if both marks of Windows itself (servicing and Windows Update)
-  are in the file as false. Everything else that is missing is "unknown".
-  norn-collect writes false also for a key it could not open, the text says so.
+  are in the file as false and no sign is null: norn-collect writes null for a sign
+  it could not read. Everything else that is missing is "unknown". Before its first
+  release it wrote false for such a sign as well, the text says so.
 - **3010 without a restart after it** (`restarts/needed.rs`) reads the agent, the
   toolkit and the Windows Installer. Lines are one installation if they are in the
   same attempt of an app or in the same run of the toolkit, or if that run names

@@ -159,6 +159,9 @@ pub struct RuleDef {
     /// The rule reports that an installation failed, and how exactly it says
     /// why: of the findings of one attempt the most exact is the main one.
     pub installation: Option<Exactness>,
+    /// Instead of a line match: entries of several components that count only
+    /// together, see [`crate::together`].
+    pub together: Option<crate::together::Def>,
     /// What the lines show, without how it is read (that is `cause`).
     pub observation: Option<String>,
     /// Possible reasons, each with what confirms it or rules it out, see
@@ -268,6 +271,7 @@ pub struct Rule {
     pub success_key_re: Option<Regex>,
     pub contradicted_not: Option<Regex>,
     pub success_file_re: Option<Regex>,
+    pub together: Option<crate::together::Together>,
     pub evidence: Option<Box<crate::evidence::Compiled>>,
 }
 
@@ -313,8 +317,12 @@ impl Rule {
                 def.severity.as_str()
             ));
         }
-        if def.matcher.is_none() && def.detector.is_none() {
-            return Err(format!("rule {}: neither match nor detector", def.id));
+        let together = crate::together::compile(&def)?;
+        if def.matcher.is_none() && def.detector.is_none() && together.is_none() {
+            return Err(format!(
+                "rule {}: neither match, detector nor together",
+                def.id
+            ));
         }
         if let Some(d) = &def.detector {
             if !DETECTORS.contains(&d.as_str()) {
@@ -394,6 +402,7 @@ impl Rule {
             success_key_re,
             contradicted_not,
             success_file_re,
+            together,
             def,
             re,
             not_re,
@@ -504,13 +513,16 @@ pub fn load(extra: Option<&Path>) -> Result<Vec<Rule>, String> {
             }
         }
     }
+    crate::together::check(&rules)?;
     Ok(rules)
 }
 
 /// Run the embedded test lines of each rule. Returns failures.
 pub fn self_test(rules: &[Rule]) -> Vec<String> {
     let mut fails = Vec::new();
-    for r in rules.iter().filter(|r| !r.is_detector()) {
+    fails.extend(rules.iter().flat_map(crate::together::self_test));
+    let by_line = |r: &&Rule| !r.is_detector() && r.together.is_none();
+    for r in rules.iter().filter(by_line) {
         let src = r
             .def
             .tests

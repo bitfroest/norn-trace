@@ -113,6 +113,8 @@ pub struct Hit {
     /// Pairs of a line of the finding and another entry whose order matters and
     /// cannot be told, see [`crate::certainty`].
     pub open_order: Vec<(usize, usize)>,
+    /// The groups of a rule of the kind [`crate::together`].
+    pub components: Vec<crate::together::Component>,
 }
 
 impl Hit {
@@ -135,6 +137,7 @@ impl Hit {
             belongs_to: None,
             rating: None,
             open_order: Vec::new(),
+            components: Vec::new(),
         }
     }
     /// Every line of the finding: counted ones and those taken over.
@@ -393,6 +396,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut secrets = crate::secrets::Hits::new();
     // the bytes of the text files without a secret; the tree shares them
     let mut clean = std::collections::HashSet::new();
+    let mut signs = crate::together::Signs::default();
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
     let mut etl_agg = EtlAggregate::default();
@@ -433,6 +437,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         etl: opts.etl,
         full: opts.full_text,
         pool: &pool,
+        rules: &rules,
     };
     crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
     // Where the bytes of a file are, taken while all of them are there. The tree
@@ -466,6 +471,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             clean.extend(at);
         }
         crate::secrets::add_hits(&mut secrets, std::mem::take(&mut p.secrets));
+        signs.extend(std::mem::take(&mut p.signs));
         if f.kind == FileKind::Etl {
             etl_count += 1;
             if let Some(st) = &p.etl {
@@ -891,6 +897,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &mut hits,
     );
     crate::msi::name_actions(&rules, &events, &mut hits);
+    let end = package_period(&events).1;
+    crate::together::hits(&rules, &events, &signs, end, &mut hits);
     hits.sort_by_key(|h| {
         let d = &rules[h.rule].def;
         (
@@ -901,6 +909,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         )
     });
     crate::installs::join(&rules, &attempts, &mut hits);
+    crate::together::join(&rules, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
     crate::action::sort(&mut hits);
     phase("assessment", &mut t);
@@ -1794,7 +1803,9 @@ pub(crate) fn judged(
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
     crate::msi::name_actions(&rules, &events, &mut hits);
+    crate::together::hits(&rules, &events, &Default::default(), end, &mut hits);
     crate::installs::join(&rules, &attempts, &mut hits);
+    crate::together::join(&rules, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
     crate::action::sort(&mut hits);
     (rules, events, hits)
@@ -2074,6 +2085,7 @@ mod tests {
             etl: true,
             full: false,
             pool: &pool,
+            rules: &[],
         };
         let parsed = parse_all(&mut files, &ctx, &None);
         assert_eq!(parsed[0].events.len(), 1);

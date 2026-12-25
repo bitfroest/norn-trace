@@ -43,9 +43,13 @@
   entry with one. Where the time zone of one side is not known, no source is
   followed. The section is in every report, on the command line and in the window,
   as `questions` in the JSON report. No finding, number or exit code changes; an
-  answer names the findings that rest on a source it does not follow.
+  answer names the findings that rest on a source it does not follow. It also says
+  when a better source said otherwise earlier, when a newer attempt has no result yet,
+  and when a name and an id are taken for the same user. Sources whose place rests on
+  an assumption have a star. The handoff has one line for a question without a dispute.
 - **A contradiction is shown once** (#47): one that such an answer covers is no
-  longer repeated under "Contradicting evidence". The list `contradictions` in the
+  longer repeated under "Contradicting evidence", and it is listed whatever the length
+  of the list. The list `contradictions` in the
   JSON report still has all of them, with `answered_by` where a question shows it.
 - **Rules can part what they observe from what may have caused it** (#46):
   `observation`, and `hypotheses` with a pattern that confirms or rules each one
@@ -57,7 +61,11 @@
   operation** (#46): the same attempt of the same app and user, the same run in a
   log of the Windows Installer, or the value a rule names (`operation`), and within
   the minutes of the rule. An entry of another app or user, outside the window,
-  without a certain time or only close in time confirms nothing. One that an entry
+  without a certain time or only close in time confirms nothing. A message in a log
+  of the Windows Installer counts only where the installation stopped at the action
+  it is about, not where the installer went on or took everything back; if several
+  runs of it failed in one attempt, or it ran again after the failure, the messages
+  explain their run and not the attempt. One that an entry
   rules out is listed as ruled out. Both for the same operation is shown as
   contradicting entries and not as a cause; if several are confirmed, all are
   listed. Findings have `statements` for this in the JSON report, and the same rows
@@ -72,7 +80,9 @@
   attempt, a failure within minutes after a success of the same thing (rule field
   `contradicted_by`, so far for updates and for products of the Windows Installer
   in the event logs), and an error state stored in the registry against the last
-  attempt of the same revision and session. Neither side is preferred. A success
+  attempt of the same revision and session. Not counted: the exit code of a removal
+  within an installation, a stored state without a result, and a stored "not
+  detected" that a later check in the log explains. Neither side is preferred. A success
   after a failure still resolves it and is no contradiction.
 - **Ten built-in rules name possible reasons with their proof** (#46): exit code
   1603, an exit code without a mapping, a failed PSAppDeployToolkit run, return
@@ -87,7 +97,8 @@
   new computer name, UpdateExeVolatile, Configuration Manager. New rule
   RESTART-PENDING. PendingFileRenameOperations alone is called a weak sign and is
   context (RESTART-FILE-RENAMES). A package that does not say it (another tool, an
-  old collector, a value that is missing) is "unknown", never "no restart needed".
+  old collector, a value that is missing or that the collector could not read) is
+  "unknown", never "no restart needed".
   A section Restarts in all reports, a line on the command line and above the
   timeline of the window. JSON: `restarts.pending`.
 - **3010 in the logs of the toolkit and of the Windows Installer** counts for
@@ -127,6 +138,27 @@
   not give is named. No finding: numbers, head and exit codes are the same. In all
   reports, the LLM export, on the command line and in the window; an empty group
   is not shown. JSON: `needs_investigation`.
+- **Rules for entries that count only together** (#42): with `together:` a rule
+  lists groups of evidence of several components. Enough different groups within a
+  time window, for the same user, are one finding with a line per group and its
+  place. It is at most a warning, never more than "possible", and says that the
+  root cause is not established. Entries without a certain time or user do not
+  count, the finding says how many. The single findings stay and are not counted
+  twice. A faulty rule is refused with the reason. JSON: `components` per finding,
+  only where there are any; `belongs_to` also names such a finding.
+- **Possible sign-in problem of the user** (#42), rule SIGN-IN-USER: the Web Account
+  Manager, the user token of the MDM sync and the Primary Refresh Token; at least two
+  of them fail for the same user within an hour. A warning at most, the root cause is
+  not established. No finding from one of them alone, from the token of the device,
+  while nobody was signed in, without a network, or where the user or the time is not
+  known. Nothing but errors of the connection, each time for no longer than an hour, is
+  context. Who signs in within two minutes after a failed PRT counts for it, too: two
+  possible users are none.
+- **Network, proxy, DNS and certificates** stand in the same finding (#42) when
+  something ties them to the sign-in: the same error code, the name of a sign-in
+  server, or the same order three times within five minutes. The line of the group
+  says which. With only one component of the sign-in the finding is context, without
+  any there is none.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state
@@ -230,7 +262,7 @@
   among them. The severity stands at each finding, the filters of the HTML report
   are the same. The command line lists the findings that need action next to the
   blockers. Rules of severity context that ask for a look are in the LLM export.
-  An LLM export that is cut at its size limit says so at its beginning as well.
+  An LLM export that is cut at its size limit says at its beginning what is missing.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,
@@ -265,6 +297,15 @@
 - **Packages with many attempts of one app are analysed much faster** (#47): for each
   line of each finding the assessment looked at every attempt again, and it did so
   anew for each pair of findings. It asks an index now. The findings stay the same.
+- LLM export at its size limit: *Completeness of the package* and *Gaps* stood at the
+  end and were cut off. They always stay now; the rows of the timelines around the
+  blockers make room and are counted. Gaps that alone would take more than half of it
+  are then listed up to there and counted. The limit holds for the whole text with
+  its notes (#142).
+- Long texts are masked before they are shortened, as in *Needs investigation*: the
+  example of an entry in *Unmatched errors*, the evidence, the timeline, the rows around
+  a blocker, the examples of KB numbers, the errors of Patch My PC runs and the rows of
+  the lists in the window (#143).
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
@@ -293,7 +334,8 @@
   or a colon, and as a list of arguments. A star, a variable and a missing value
   stay as they are. The account behind `/ru` is masked like the one behind `/user:`
   when the line shows the command by another of its switches; built-in accounts and
-  ordinary words stay readable (#141).
+  ordinary words stay readable. A command written over several lines is read as one,
+  also when the password or the account stands on a line below its switch (#141).
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).
 - UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed

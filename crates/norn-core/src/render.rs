@@ -103,7 +103,20 @@ fn group_of(r: &Report, group: Group) -> Vec<&Finding> {
     main_findings(r).filter(|f| f.group == group).collect()
 }
 
-const PARTS: &str = "Also reported for this failed installation";
+/// What stands in front of the findings that belong to `f`.
+fn parts_title(f: &Finding) -> &'static str {
+    match f.components.is_empty() {
+        true => "Also reported for this failed installation",
+        false => "Also a finding of its own",
+    }
+}
+
+/// The groups a finding stands on, a line for each.
+fn md_components(o: &mut String, f: &Finding, indent: &str) {
+    for c in &f.components {
+        let _ = writeln!(o, "{indent}- {}", md_text(&c.text));
+    }
+}
 
 /// Markdown: suitable as ticket text.
 pub fn markdown(r: &Report) -> String {
@@ -684,11 +697,23 @@ fn md_questions(o: &mut String, r: &Report, max: usize, disputed: bool) {
     if r.questions.is_empty() {
         return;
     }
-    let _ = writeln!(o, "## {}\n\n{}\n", questions::TITLE, questions::INTRO);
-    for q in &r.questions {
+    let _ = writeln!(o, "## {}\n", questions::TITLE);
+    // the handoff has little room: without a dispute one line per question
+    let short = |q: &&questions::QuestionOut| disputed && !q.answers.iter().any(|a| a.disputed);
+    let (quiet, full): (Vec<_>, Vec<_>) = r.questions.iter().partition(short);
+    for q in &quiet {
+        let _ = writeln!(o, "- {} {}", q.question, md_text(&q.summary));
+    }
+    if !quiet.is_empty() {
+        let _ = writeln!(o);
+    }
+    if !full.is_empty() {
+        let _ = writeln!(o, "{}\n", questions::INTRO);
+    }
+    for q in full {
         let _ = writeln!(
             o,
-            "### {}\n\nOrder: {}.\n\n{}\n",
+            "**{}** Order: {}.\n\n{}\n",
             q.question,
             q.order_text,
             md_text(&q.summary)
@@ -1203,7 +1228,8 @@ fn md_state(o: &mut String, r: &Report) {
 
 /// Markdown for handing the package over to an LLM (`--format llm`): rule
 /// findings, unmatched errors, app state, OS/patch level and a compact
-/// timeline around each blocker. Size-limited, masked like the report.
+/// timeline around each blocker. Size-limited, masked like the report: the rows
+/// of the timelines make room for what stands behind them (completeness, gaps).
 pub fn llm(r: &Report) -> String {
     const LIMIT: usize = 190_000;
     let mut o = String::new();
@@ -1276,55 +1302,135 @@ pub fn llm(r: &Report) -> String {
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
-    if !r.windows.is_empty() {
-        let _ = writeln!(
-            o,
-            "## Timeline around each blocker (±15 min, all sources, {})\n",
-            if s.local_time { "local time" } else { "UTC" }
+    let (rows, _) = llm_windows(r, usize::MAX);
+    let (tail, _) = llm_tail(r, usize::MAX);
+    if o.len() + rows.len() + tail.len() <= LIMIT {
+        return o + &rows + &tail;
+    }
+    let (tail, gaps) = llm_tail(r, LIMIT / 2);
+    let mut room = LIMIT.saturating_sub(tail.len() + LLM_NOTES);
+    let mut cut = Vec::new();
+    if o.len() > room {
+        while !o.is_char_boundary(room) {
+            room -= 1;
+        }
+        // whole lines: a placeholder or a table row is not cut in two
+        o.truncate(o[..room].rfind('\n').map_or(0, |n| n + 1));
+        if o.lines().filter(|l| l.starts_with("```")).count() % 2 == 1 {
+            o.push_str("```\n");
+        }
+        o.push_str("\n[cut at the size limit of the LLM export]\n\n");
+        cut.push("the end of the sections before the completeness".to_string());
+    }
+    let (rows, left) = llm_windows(r, room.saturating_sub(o.len()));
+    if left > 0 {
+        cut.push(format!("{left} rows of the timelines around the blockers"));
+    }
+    if gaps > 0 {
+        cut.push(format!("{gaps} gaps"));
+    }
+    // whoever reads the head must know what is missing
+    let note = format!(
+        "- Cut at the size limit: {} not shown. The Markdown report has all sections and gaps, the rows are in the logs of the package.\n- Result: ",
+        cut.join(", ")
+    );
+    o.replacen("- Result: ", &note, 1) + &rows + &tail
+}
+
+/// Room for the notes on what the size limit cut off.
+const LLM_NOTES: usize = 1_000;
+
+/// The timelines around the blockers in at most `room` bytes (apart from the title
+/// and the last note), and how many of their rows are missing for it. The first
+/// blockers come first.
+fn llm_windows(r: &Report, room: usize) -> (String, usize) {
+    let mut o = String::new();
+    if r.windows.is_empty() {
+        return (o, 0);
+    }
+    let _ = writeln!(
+        o,
+        "## Timeline around each blocker (±15 min, all sources, {})\n",
+        if r.summary.local_time {
+            "local time"
+        } else {
+            "UTC"
+        }
+    );
+    let mut left = 0;
+    for (i, w) in r.windows.iter().enumerate() {
+        let head = format!(
+            "### {}\n\n{} to {}\n\n```text\n",
+            md_text(&w.title),
+            w.from,
+            w.to
         );
-        for w in &r.windows {
+        // with the end of the block and the count of the rows
+        let mut used = o.len() + head.len() + 80;
+        let fits = |row: &&String| {
+            used = used.saturating_add(row.len() + 1);
+            used <= room
+        };
+        let shown = w.rows.iter().take_while(fits).count();
+        if shown == 0 && !w.rows.is_empty() {
+            let rest = &r.windows[i..];
+            let rows: usize = rest.iter().map(|w| w.rows.len()).sum();
             let _ = writeln!(
                 o,
-                "### {}\n\n{} to {}\n\n```text",
-                md_text(&w.title),
-                w.from,
-                w.to
+                "({} more timelines with {rows} rows not shown: size limit)\n",
+                rest.len()
             );
-            for row in &w.rows {
-                let _ = writeln!(o, "{row}");
-            }
-            let _ = writeln!(o, "```");
-            if w.omitted > 0 {
-                let _ = writeln!(o, "\n({} more rows in this window not shown)", w.omitted);
-            }
-            let _ = writeln!(o);
-            if o.len() > LIMIT {
-                break;
-            }
+            return (o, left + rows);
         }
+        o.push_str(&head);
+        for row in &w.rows[..shown] {
+            let _ = writeln!(o, "{row}");
+        }
+        let _ = writeln!(o, "```");
+        let cut = w.rows.len() - shown;
+        left += cut;
+        if w.omitted + cut > 0 {
+            let _ = writeln!(
+                o,
+                "\n({} more rows in this window not shown)",
+                w.omitted + cut
+            );
+        }
+        let _ = writeln!(o);
     }
+    (o, left)
+}
+
+/// Completeness and gaps, and how many gaps are only counted: a package with
+/// very many of them must leave room for the findings.
+fn llm_tail(r: &Report, room: usize) -> (String, usize) {
+    let mut o = String::new();
     md_areas(&mut o, r);
-    if !r.gaps.is_empty() {
-        let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
-        for (kind, list) in gaps_by_kind(&r.gaps) {
-            let _ = writeln!(o, "{}:", kind.label());
-            for g in list {
-                let _ = writeln!(o, "- {}: {}", md_text(&g.what), md_text(&g.why));
+    if r.gaps.is_empty() {
+        return (o, 0);
+    }
+    let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
+    let mut listed = 0;
+    'all: for (kind, list) in gaps_by_kind(&r.gaps) {
+        let mut label = format!("{}:\n", kind.label());
+        for g in list {
+            let line = format!("{label}- {}: {}\n", md_text(&g.what), md_text(&g.why));
+            if o.len() + line.len() > room {
+                break 'all;
             }
+            o.push_str(&line);
+            label.clear();
+            listed += 1;
         }
     }
-    if o.len() > LIMIT {
-        let mut end = LIMIT;
-        while !o.is_char_boundary(end) {
-            end -= 1;
-        }
-        o = crate::model::cut(&o, o[..end].chars().count());
-        // whoever reads the head must know that the end is missing
-        let note = "- Cut at the size limit: the end is missing, also the list of what could not be read. The Markdown report has all of it.\n- Result: ";
-        o = o.replacen("- Result: ", note, 1);
-        o.push_str("\n\n[cut at the size limit of the LLM export]\n");
+    let rest = r.gaps.len() - listed;
+    if rest > 0 {
+        let _ = writeln!(
+            o,
+            "- … {rest} more, all of them are in the Markdown report."
+        );
     }
-    o
+    (o, rest)
 }
 
 fn app_status(a: &crate::state::AppState) -> String {
@@ -1399,10 +1505,12 @@ fn md_short(o: &mut String, r: &Report, f: &Finding) {
         md_text(&f.assessment),
         md_text(&action_text(f))
     );
+    md_components(o, f, "  ");
     for x in parts(r, f) {
         let _ = writeln!(
             o,
-            "  - {PARTS}: {} (`{}`, {}×)",
+            "  - {}: {} (`{}`, {}×)",
+            parts_title(f),
             md_text(&x.title),
             x.rule_id,
             x.count
@@ -1411,10 +1519,11 @@ fn md_short(o: &mut String, r: &Report, f: &Finding) {
 }
 
 /// A finding that belongs to the one above it: what it says, without the links.
-fn md_part(o: &mut String, f: &Finding) {
+fn md_part(o: &mut String, main: &Finding, f: &Finding) {
     let _ = writeln!(
         o,
-        "\n**{PARTS}: {}** · {} · {} · Rule `{}` · {}× · {} to {}\n",
+        "\n**{}: {}** · {} · {} · Rule `{}` · {}× · {} to {}\n",
+        parts_title(main),
         md_text(&f.title),
         f.severity.as_str(),
         f.standing.as_str(),
@@ -1458,6 +1567,10 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
     );
     if !f.assessment.is_empty() {
         let _ = writeln!(o, "{}\n", md_text(&f.assessment));
+    }
+    if !f.components.is_empty() {
+        md_components(o, f, "");
+        let _ = writeln!(o);
     }
     let _ = writeln!(
         o,
@@ -1518,7 +1631,7 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
         md_evidence(o, f);
     }
     for x in parts(r, f) {
-        md_part(o, x);
+        md_part(o, f, x);
     }
     if !f.refs.is_empty() {
         let _ = writeln!(o, "\nReferences: {}", f.refs.join(", "));
@@ -1749,7 +1862,7 @@ main{padding:20px 28px;max-width:1400px}
 h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding-bottom:4px}
 .verdict{font-size:16px;font-weight:600;padding:14px 16px;border-radius:8px;background:var(--card);border:1px solid var(--line)}
 .verdict.b{border-left:6px solid var(--blk)}.verdict.w{border-left:6px solid var(--wrn)}.verdict.o{border-left:6px solid var(--ok)}.verdict.n{border:2px solid var(--blk)}
-.overview{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0}.overview b{font-size:16px}.todo{margin:4px 0 8px}
+.overview{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0}.overview b{font-size:16px}.todo{margin:4px 0 8px}ul.groups{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
 .kpis{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:110px}
 .kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
@@ -2386,6 +2499,11 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
             link_rules(&esc(&f.assessment))
         );
     }
+    if !f.components.is_empty() {
+        let line = |c: &crate::together::ComponentOut| format!("<li>{}</li>", esc(&c.text));
+        let lines: String = f.components.iter().map(line).collect();
+        let _ = write!(o, "<ul class=\"groups\">{lines}</ul>");
+    }
     let _ = write!(o, "<p class=\"todo\">{}</p>", esc(&action_text(f)));
     let _ = write!(
         o,
@@ -2478,7 +2596,8 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     if !f.parts.is_empty() {
         let _ = write!(
             o,
-            "<details open><summary>{PARTS} ({})</summary>",
+            "<details open><summary>{} ({})</summary>",
+            parts_title(f),
             f.parts.len()
         );
         for x in parts(r, f) {
@@ -2499,6 +2618,9 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     }
     let _ = write!(o, "</div>");
 }
+
+#[cfg(test)]
+mod llm_tests;
 
 #[cfg(test)]
 mod chip_tests {

@@ -390,3 +390,79 @@ fn the_handoff_lists_open_reasons_once() {
     let short = "- **Not confirmed:** the same reasons as at the first finding of rule `T-FAILED`";
     assert_eq!(count(crate::render::llm(&r), short), 1);
 }
+
+/// Two installations at the same time: the thread says whose line it is.
+#[test]
+fn an_entry_of_an_installation_at_the_same_time_confirms_nothing() {
+    let mine = run(APP, 20, 10, &[]);
+    let other = run(OTHER, 20, 10, &["DENIED"]).replace("thread=\"5\"", "thread=\"6\"");
+    let (a, b): (Vec<&str>, Vec<&str>) = (
+        mine.split_inclusive('\n').collect(),
+        other.split_inclusive('\n').collect(),
+    );
+    let log = a[0].to_string() + &b[..2].concat() + &a[1..].concat() + &b[2..].concat();
+    let list = findings(log);
+    let of = |app: &str| {
+        let f = (list.iter()).find(|f| f.subject.as_ref().unwrap().contains(app));
+        states(f.unwrap())[0]
+    };
+    assert_eq!(of(APP), OPEN);
+    assert_eq!(of(OTHER), (State::Confirmed, [1, 1, 0, 0]));
+}
+
+/// The same so many minutes later within the hour, 20 or more.
+fn later(log: String, hour: u32, minutes: u32) -> String {
+    [10, 9, 1, 0].iter().fold(log, |s, m| {
+        let at = |m: u32| format!("time=\"{hour:02}:{m:02}:00");
+        s.replace(&at(*m), &at(m + minutes))
+    })
+}
+
+/// Tried again after minutes: the entry of the first time stands in the window of
+/// the second one and says nothing about it.
+#[test]
+fn an_entry_of_the_attempt_before_confirms_nothing() {
+    let log = run(APP, 20, 10, &["DENIED"]) + &later(run(APP, 20, 10, &[]), 10, 20);
+    let f = &findings(log)[0];
+    assert_eq!(states(f)[0], (State::Confirmed, [2, 1, 0, 0]));
+}
+
+/// The logs show two users, and not for whom the second attempt was.
+#[test]
+fn an_attempt_for_a_user_nobody_names_takes_nothing_from_another() {
+    let completed = |time: &str| {
+        line(
+            20,
+            time,
+            "[Win32App] ..................... Completed user session",
+        )
+    };
+    let log = session(20, "08:59:00", 1)
+        + &run(APP, 20, 9, &["DENIED"])
+        + &completed("09:11:00")
+        + &session(20, "09:12:00", 2)
+        + &line(20, "09:12:01", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected."))
+        + &completed("09:13:00")
+        + &later(run(APP, 20, 9, &[]), 9, 20);
+    let all: Vec<_> = (findings(log).iter()).map(|f| states(f)[0].1).collect();
+    let sum = |k: usize| all.iter().map(|x| x[k]).sum::<usize>();
+    assert_eq!((sum(0), sum(1)), (2, 1), "{all:?}");
+}
+
+/// The list on the command line: other rows and other reasons stay whole.
+#[test]
+fn a_list_names_the_same_open_reasons_once() {
+    let mut once = super::Once::default();
+    let row = |label: &str, text: &str| super::report::Row {
+        label: label.into(),
+        text: text.into(),
+    };
+    let open = row(super::OPEN, "a; b");
+    assert_eq!(once.text(&open, "ONE"), "a; b");
+    let again = "the same reasons as at the first finding of rule ONE";
+    assert_eq!(once.text(&open, "TWO"), again);
+    assert_eq!(once.text(&row(super::OPEN, "a"), "TWO"), "a");
+    for _ in 0..2 {
+        assert_eq!(once.text(&row("Ruled out", "a; b"), "TWO"), "a; b");
+    }
+}

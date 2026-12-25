@@ -283,7 +283,8 @@ pub fn listed(
             .map(|b| (t - *b).num_minutes().abs())
             .min()
     };
-    let mut out: Vec<ErrGroup> = (all.groups.iter())
+    // each with the event of its example
+    let mut out: Vec<(ErrGroup, usize)> = (all.groups.iter())
         .map(|g| {
             let idx = &g.events;
             let times: Vec<DateTime<Utc>> = idx.iter().filter_map(|&i| events[i].utc).collect();
@@ -301,17 +302,7 @@ pub fn listed(
                     .unwrap_or(idx[0])
             });
             let in_finding = around.components.contains(&g.provider);
-            let mut example = events[ex].text(masked).replace(['\r', '\n'], " ");
-            if example.len() > MAX_EXAMPLE {
-                let mut end = MAX_EXAMPLE;
-                while !example.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let chars = example[..end].chars().count();
-                example = crate::model::cut(&example, chars);
-                example.push('…');
-            }
-            ErrGroup {
+            let group = ErrGroup {
                 provider: mask(&g.provider),
                 event_id: g.event_id.clone(),
                 detail: mask(&g.detail),
@@ -323,11 +314,12 @@ pub fn listed(
                 failed: g.named.as_ref().map(|(_, label)| mask(label)),
                 in_finding,
                 source: g.source.clone(),
-                example: mask(&example),
-            }
+                example: String::new(),
+            };
+            (group, ex)
         })
         .collect();
-    out.sort_by(|a, b| {
+    out.sort_by(|(a, _), (b, _)| {
         let key = |g: &ErrGroup| {
             (
                 g.historical,
@@ -352,10 +344,31 @@ pub fn listed(
     if out.len() > MAX_GROUPS {
         let rest = out.split_off(MAX_GROUPS);
         u.omitted_groups = rest.len();
-        u.omitted_entries = rest.iter().map(|g| g.count).sum();
+        u.omitted_entries = rest.iter().map(|(g, _)| g.count).sum();
     }
-    u.groups = out;
+    // only what is listed: an example is masked as a whole, and it can be long
+    u.groups = (out.into_iter())
+        .map(|(g, ex)| ErrGroup {
+            example: example(events[ex].text(masked), mask),
+            ..g
+        })
+        .collect();
     u
+}
+
+/// The text of an entry in one line, at most [`MAX_EXAMPLE`] bytes. Masked first: a
+/// name that is cut in two is no longer found.
+fn example(text: &str, mask: &dyn Fn(&str) -> String) -> String {
+    let mut text = mask(&text.replace(['\r', '\n'], " "));
+    if text.len() > MAX_EXAMPLE {
+        let mut end = MAX_EXAMPLE;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text = crate::model::cut(&text, text[..end].chars().count());
+        text.push('…');
+    }
+    text
 }
 
 /// Rows of all sources within ±`minutes` of the first evidence of each blocker.
@@ -429,7 +442,8 @@ pub fn blocker_windows(
         let rows = inside
             .iter()
             .map(|e| {
-                let l = crate::model::cut(first_line(e.text(masked)), 400).replace('\t', " ");
+                // masked first, as the example above
+                let l = mask(&first_line(e.text(masked)).replace('\t', " "));
                 format!(
                     "{} [{}] {}: {}",
                     e.utc
@@ -441,7 +455,7 @@ pub fn blocker_windows(
                         Level::Info => "I",
                     },
                     mask(&e.source),
-                    mask(&l)
+                    crate::model::cut(&l, 400)
                 )
             })
             .collect();
@@ -605,6 +619,34 @@ mod tests {
         assert_eq!(u.groups.len(), MAX_GROUPS);
         assert_eq!(u.omitted_groups, 61 - MAX_GROUPS);
         assert_eq!(u.omitted_entries, 61 - MAX_GROUPS);
+    }
+
+    /// Cut off first, a name loses its end and is no longer found; a placeholder
+    /// that is cut in two is none (#143).
+    #[test]
+    fn the_example_is_masked_before_it_is_cut() {
+        let mask = |s: &str| s.replace("Kim", "<user-1>");
+        let example = |fill: usize| {
+            let msg = format!("[EventID 1] {}Kim done", "x".repeat(fill));
+            let events = [ev(0, "evtx:system", "Disk", Level::Error, 0, &msg)];
+            let around = Around::default();
+            let u = unmatched_errors(&events, &HashSet::new(), &around, true, &mask);
+            u.groups[0].example.clone()
+        };
+        // 12 bytes stand before the filling
+        for fill in MAX_EXAMPLE - 25..MAX_EXAMPLE {
+            let e = example(fill);
+            assert!(!e.contains("xK"), "{fill}: {}", &e[e.len() - 20..]);
+            let open = e.rfind('<').map_or("", |n| &e[n..]);
+            assert!(
+                open.is_empty() || open.contains("<user-1>"),
+                "{fill}: {open}"
+            );
+            assert!(e.len() <= MAX_EXAMPLE + '…'.len_utf8(), "{fill}");
+        }
+        // short enough: whole, without a mark
+        let e = example(100);
+        assert!(e.ends_with("<user-1> done"), "{e}");
     }
 
     /// Groups that differ only in the code keep their places (#127): each call

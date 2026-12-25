@@ -20,6 +20,7 @@ parts:
   - name: sign-in
     providers: '^Microsoft-Windows-(?:AAD|User Device Registration|HelloForBusiness)$'
     rules: [DSREG-NO-PRT, ETL-MDM-USER-TOKEN]
+    possible: [SIGN-IN-USER]
   - name: updates
     providers: '^Microsoft-Windows-(?:WindowsUpdateClient|Servicing)$'
     rules: [WU-ERROR, WU-EVENT-INSTALL-FAILED, WU-EVENT-APP-IN-USE, ETL-WU-INSTALL-FAILED, ETL-WU-SCAN-FAILED, ETL-WU-DOWNLOAD-FAILED]
