@@ -64,6 +64,10 @@ needs a reason in its pull request.
      `message` cannot show a secret.
    - Names (`mask.rs`) are replaced when a text is shown. `Masker::mask` runs
      the secret scan once more, so a text that came another way is covered.
+   - The account behind `/user:` or `/u:` is replaced before the addresses and
+     the known names, which would take only a part of it. A plain word there
+     counts as an account unless it is a path, a variable, a number or one of a
+     few words (`true`, `all`).
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - A value that is text only after decoding is scanned then: ETW values

@@ -610,6 +610,28 @@ fn passwords_by_position() {
 }
 
 /// The same at the end of a line and at the end of the text.
+/// The account of `net use` in quotes hides no password behind it (#136).
+#[test]
+fn a_password_behind_a_quoted_account() {
+    for user in [
+        r#"/user:"CONTOSO\ann lee""#,
+        r#"/user:\"CONTOSO\\ann lee\""#,
+        r#""/user:CONTOSO\ann lee""#,
+        r"/user:'CONTOSO\ann lee'",
+        r#"/persistent:no /u:"ann lee""#,
+        r"/user:CONTOSO\ann",
+        r"/user:CONTOSO\o'neil",
+    ] {
+        for (before, after) in [("", ""), ("X: ", " /persistent:no")] {
+            let line = format!(r"net use {before}\\zzfs\zzdata {user} {S}{after}");
+            let m = gone(&line, S);
+            assert_eq!(m, line.replace(S, "<redacted:password>"));
+        }
+    }
+    same(r#"net use \\zzfs\zzdata /user:"CONTOSO\ann lee" *"#);
+    same(r#"net use \\zzfs\zzdata /user:"CONTOSO\ann lee" /persistent:no"#);
+}
+
 #[test]
 fn a_last_word_in_lower_case() {
     let share = r"\\srv.example\share";

@@ -107,6 +107,12 @@
   way, so its details are not cut off either (#133).
 - "Check for updates" asks before it loads a new version. The question was blocked
   without a message and the update started at once (#131).
+- The account behind `/user:` and `/u:` on a command line (`net use`, `runas`) is
+  masked like other accounts: `DOMAIN\name`, `name@domain` and a plain name, with
+  and without quotes. Built-in accounts, variables and paths stay readable. A
+  password behind an account in quotes with a blank in it
+  (`net use \\server\share /user:"DOMAIN\two words" ...`) stayed readable and is
+  removed now (#136).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).

@@ -18,6 +18,7 @@
 
 use crate::secrets::mask_secrets;
 use regex::{Captures, Regex};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -29,6 +30,7 @@ struct Patterns {
     user_path: Regex,
     domain_user: Regex,
     psadt_user: Regex,
+    switch_user: Regex,
     id_guid: Regex,
     telemetry: Regex,
     any_guid: Regex,
@@ -73,6 +75,8 @@ fn pats() -> &'static Patterns {
             r"(?i)(\b(?:users?|account)\b[^\[\]\r\n]{0,60}\[|\bNTAccount\s*:\s*)([\w.\-]{1,64})\\([^\[\]\\/:;,\r\n]{1,64})(\]|[\r\n]|$)",
         )
         .unwrap(),
+        // "net use X: \\\\srv\\share /user:CONTOSO\\kim", "/u:kim@contoso", in quotes too
+        switch_user: Regex::new(r#"(?i)(?:^|[\s"'`(\[{,;=>|&])/(?:user|u):"#).unwrap(),
         id_guid: Regex::new(&format!(
             r#"(?i)(?:tenant ?id|aadtenantid|tenant|device ?id|aaddeviceid|intunedeviceid|entdmid|account ?id|user ?id|userid|for user|user with id|user|enrollment ?id|object ?id|session id|accountid|deviceid)["'\s:=\[{{]{{0,8}}(?:is\s+|=\s*)?\{{?({GUID})"#
         ))
@@ -287,6 +291,149 @@ fn psadt_user_value<'a>(domain: &str, name: &'a str) -> Option<(&'static str, &'
     match domain.to_lowercase().as_str() {
         "nt-autorität" | "hkcu" | "hklm" | "hku" => None,
         _ => evt_user_value(name),
+    }
+}
+
+/// Words behind `/user:` that name no account.
+const NO_ACCOUNT: &[&str] = &[
+    "all", "current", "false", "machine", "no", "none", "null", "off", "on", "true", "yes",
+];
+
+/// More bytes than a domain and an account name have together.
+const ACCOUNT_LEN: usize = 1024;
+
+/// The account behind a switch `/user:` or `/u:`: where it stands, its kind and
+/// the value as it is known elsewhere in the logs.
+struct SwitchUser<'a> {
+    start: usize,
+    end: usize,
+    kind: &'static str,
+    value: Cow<'a, str>,
+}
+
+/// Every account given to a switch, from left to right. A path (`/user:a/b`), a
+/// variable (`%USERNAME%`, `$user`), a built-in account and a placeholder are
+/// none.
+fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
+    let mut found = Vec::new();
+    for m in pats().switch_user.find_iter(s) {
+        // the quote of the value (`/user:"a b"`, `/user:\"a b\"`), or the one
+        // around the whole argument (`"/user:a b"`)
+        let rest = &s[m.end()..];
+        let own = rest.trim_start_matches('\\');
+        let quotes = ['"', '\''];
+        let (skip, quote) = if own.starts_with(quotes) {
+            (rest.len() - own.len() + 1, own.chars().next())
+        } else {
+            (0, m.as_str().chars().next().filter(|c| quotes.contains(c)))
+        };
+        let start = m.end() + skip;
+        // no further than an account can reach: a long line is not read to its
+        // end for every switch on it
+        let mut to = s.len().min(start + ACCOUNT_LEN);
+        while !s.is_char_boundary(to) {
+            to -= 1;
+        }
+        let value = &s[start..to];
+        let line = &value[..value.find(['\r', '\n']).unwrap_or(value.len())];
+        let quoted = quote.and_then(|q| line.find(q));
+        let value = match quoted {
+            Some(end) => line[..end].trim_end_matches('\\'),
+            None => bare_account(line),
+        };
+        let lead = value.len() - value.trim_start().len();
+        if let Some(mut u) = switch_account(value.trim()) {
+            u.start += start + lead;
+            u.end += start + lead;
+            found.push(u);
+        }
+    }
+    found
+}
+
+/// An account without quotes: up to a blank or a character no account name can
+/// have. A placeholder at its start belongs to it (`<domain-1>\kim`).
+fn bare_account(line: &str) -> &str {
+    let from = crate::secrets::masked_len(line).unwrap_or(0);
+    let mut chars = line[from..].char_indices().peekable();
+    let mut end = line.len();
+    while let Some((i, c)) = chars.next() {
+        // `CONTOSO\o'neil`: an apostrophe inside the name
+        let inside = c == '\'' && chars.peek().is_some_and(|(_, n)| n.is_alphanumeric());
+        if c.is_whitespace() || "\"<>|,;[]*?&".contains(c) || (c == '\'' && !inside) {
+            end = from + i;
+            break;
+        }
+    }
+    line[..end].trim_end_matches(['.', ':', ')', '}', '!', '\\'])
+}
+
+/// The account in the value of a switch; `start` and `end` count from its start.
+fn switch_account(v: &str) -> Option<SwitchUser<'_>> {
+    let (domain, name) = match v.split_once('\\') {
+        // `CONTOSO\\kim` in JSON
+        Some((d, n)) => (Some(d), n.trim_start_matches('\\')),
+        None => (None, v),
+    };
+    let variable = (name.starts_with('%') && name.ends_with('%'))
+        || name.strip_prefix('$').is_some_and(|n| {
+            n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '(' || c == '{')
+        })
+        || name.starts_with('{');
+    let number = name.bytes().all(|b| b.is_ascii_digit());
+    let sid = name
+        .get(..4)
+        .is_some_and(|n| n.eq_ignore_ascii_case("S-1-"));
+    let low = name.to_ascii_lowercase();
+    let word = domain.is_none()
+        && (number
+            || sid
+            || name.contains('/')
+            || NO_ACCOUNT.contains(&low.as_str())
+            || pats().any_guid.is_match(name));
+    if name.is_empty() || variable || word {
+        return None;
+    }
+    let whole = |kind, value| {
+        Some(SwitchUser {
+            start: 0,
+            end: v.len(),
+            kind,
+            value,
+        })
+    };
+    let name_only = |kind, name: &str| {
+        let start = v.len() - name.len();
+        let kind_and_name = evt_user_value(name)?;
+        let kind = if kind_and_name.0 == "host" {
+            "host"
+        } else {
+            kind
+        };
+        let value = &v[start..start + kind_and_name.1.len()];
+        Some(SwitchUser {
+            start,
+            end: start + value.len(),
+            kind,
+            value: Cow::Borrowed(value),
+        })
+    };
+    match domain {
+        None if name.contains('@') => {
+            // the placeholder account of Autopilot is left to the step for addresses
+            (!name.starts_with('<') && !crate::coords::is_placeholder_upn(name))
+                .then(|| whole("upn", Cow::Borrowed(name)))
+                .flatten()
+        }
+        // `.\kim`: the device itself; `<domain-1>\kim`: masked by a collector
+        None => name_only("user", name),
+        Some(d) if d == "." || d.starts_with('<') => name_only("user", name),
+        Some(d) => {
+            evt_user_value(name)?;
+            let own = !BUILTIN_DOMAINS.contains(&d.to_lowercase().as_str());
+            own.then(|| whole("account", Cow::Owned(format!("{d}\\{name}"))))
+                .flatten()
+        }
     }
 }
 
@@ -527,6 +674,16 @@ impl Masker {
             if let Some((kind, v)) = psadt_user_value(&c[2], &c[3]) {
                 self.assign("account", &format!("{}\\{}", &c[2], c[3].trim()));
                 self.assign(kind, v);
+            }
+        }
+        for u in switch_users(t) {
+            self.assign(u.kind, &u.value);
+            if u.kind == "account" {
+                if let Some((_, name)) = u.value.split_once('\\') {
+                    if let Some((kind, name)) = evt_user_value(name) {
+                        self.assign(kind, name);
+                    }
+                }
             }
         }
         for c in p.evt_user.captures_iter(t) {
@@ -928,6 +1085,19 @@ impl Masker {
                 }
             })
             .into_owned();
+        // before the addresses and the known names: they would take a part of an
+        // account and leave the rest (`CONTOSO\<user-1>`)
+        let mut accounts = String::new();
+        let mut copied = 0;
+        for u in switch_users(&out) {
+            accounts.push_str(&out[copied..u.start]);
+            accounts.push_str(&self.get(u.kind, &u.value));
+            copied = u.end;
+        }
+        if copied > 0 {
+            accounts.push_str(&out[copied..]);
+            out = accounts;
+        }
         out = p
             .email
             .replace_all(&out, |c: &Captures| {
@@ -1652,6 +1822,111 @@ mod tests {
         ] {
             assert_eq!(Masker::build([line], &[]).mask(line), line);
         }
+    }
+
+    /// The account a command line names with `/user:` or `/u:` (#136).
+    #[test]
+    fn accounts_behind_a_user_switch() {
+        let known = [
+            r"net use X: \\zzfs\zzdata /user:CONTOSO\svc-share <redacted:password>",
+            "runas /user:kim@contoso.example cmd",
+        ];
+        let forms = [
+            (r"/user:CONTOSO\svc-share x", "/user:<account-1> x"),
+            (r"/USER:contoso\SVC-Share", "/USER:<account-1>"),
+            (r"/u:CONTOSO\svc-share.", "/u:<account-1>."),
+            (r"(/U:CONTOSO\svc-share)", "(/U:<account-1>)"),
+            (r#"/user:"CONTOSO\svc-share" x"#, r#"/user:"<account-1>" x"#),
+            (r"/user:'CONTOSO\svc-share' x", "/user:'<account-1>' x"),
+            (r#""/user:CONTOSO\svc-share" x"#, r#""/user:<account-1>" x"#),
+            (
+                r#"\"/user:CONTOSO\\svc-share\" x"#,
+                r#"\"/user:<account-1>\" x"#,
+            ),
+            (
+                r#"/user:\"CONTOSO\\svc-share\" x"#,
+                r#"/user:\"<account-1>\" x"#,
+            ),
+            ("/user:kim@contoso.example", "/user:<upn-1>"),
+            (r"/user:.\svc-share", r"/user:.\<user-1>"),
+            ("/user:svc-share x", "/user:<user-1> x"),
+            ("/u:\"svc-share\"", "/u:\"<user-1>\""),
+            (
+                r"/user:<domain-9>\svc-share x",
+                r"/user:<domain-9>\<user-1> x",
+            ),
+            ("ran svc-share", "ran <user-1>"),
+            (r"as CONTOSO\svc-share", "as <account-1>"),
+        ];
+        let m = Masker::build(known, &[]);
+        for (text, want) in forms {
+            assert_eq!(m.mask(text), want, "{text}");
+            assert_eq!(m.mask(want), want, "second pass");
+        }
+        // nothing known before: the whole account goes, also with blanks, an
+        // apostrophe, an umlaut, and without a dot in the domain
+        for (text, start, end) in [
+            (
+                r#"/user:"FABRIKAM\ann lee" x"#,
+                "/user:\"<account-x",
+                ">\" x",
+            ),
+            (
+                r#""/user:FABRIKAM\ann lee" x"#,
+                "\"/user:<account-x",
+                ">\" x",
+            ),
+            (r"/user:FABRIKAM\o'neil x", "/user:<account-x", "> x"),
+            (r"/user:FABRIKAM\jürg x", "/user:<account-x", "> x"),
+            ("/user:jürg@fabrikam.example x", "/user:<upn-x", "> x"),
+            ("/u:ann@fabrikam x", "/u:<upn-x", "> x"),
+            ("/u:ann, x", "/u:<user-x", ">, x"),
+            ("/user:ZZPC-1$ x", "/user:<host-x", ">$ x"),
+        ] {
+            let out = Masker::build([], &[]).mask(text);
+            assert!(out.starts_with(start) && out.ends_with(end), "{out}");
+            assert_eq!(out.len(), start.len() + 4 + end.len(), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_user_switch_without_an_account_stays() {
+        let texts = [
+            "gpresult /scope user /user and gpupdate /target:user /force",
+            "https://contoso.example/user:list and docs/user:guide",
+            "GET /user:list/items HTTP/1.1",
+            r"C:\tools/u:x",
+            r"net use Z: \\?\x /user:%USERDOMAIN%\%USERNAME% *",
+            r"/user:$env:USERNAME /user:{0} /user: x /user:",
+            r"/user:SYSTEM /user:NT-AUTORITÄT",
+            "/user:\"NT AUTHORITY\\SYSTEM\" /user:true /u:0 /u:1033",
+            "/user:<user-3> /user:<redacted:password> /username:x /url:x",
+            r"/user:BUILTIN\Zzbatch x",
+        ];
+        let m = Masker::build(texts, &[]);
+        for t in [0, 1, 2, 3, 5, 7, 8, 9] {
+            assert_eq!(m.mask(texts[t]), texts[t]);
+        }
+        assert!(m
+            .mask(texts[4])
+            .contains(r"/user:%USERDOMAIN%\%USERNAME% *"));
+        assert!(m.mask(texts[6]).starts_with("/user:SYSTEM "));
+    }
+
+    /// A long line is not read to its end for every switch on it.
+    #[test]
+    fn user_switches_on_a_long_line_take_linear_time() {
+        let time = |n: usize| {
+            let text = r"/user:CONTOSO\kim password=none ".repeat(n);
+            let runs = (0..3).map(|_| {
+                let t0 = std::time::Instant::now();
+                assert_eq!(switch_users(&text).len(), n);
+                t0.elapsed()
+            });
+            runs.min().unwrap()
+        };
+        let (short, long) = (time(2_000), time(16_000));
+        assert!(long < short * 20, "{short:?} -> {long:?}");
     }
 
     #[test]

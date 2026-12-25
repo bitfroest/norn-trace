@@ -86,7 +86,9 @@ fn forms() -> &'static Forms {
         // net use [X:] \\server\share [/option …] <password>, net user <name> <password>
         net: re(concat!(
             r#"(?i)\bnet1?(?:\.exe)?["']?[ \t]+(?:"#,
-            r#"use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:"\\\\[^"\r\n]*"|\\\\[^\s"]+)(?:[ \t]+/[^\s"]+)*"#,
+            r#"use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:"\\\\[^"\r\n]*"|\\\\[^\s"]+)(?:[ \t]+"#,
+            // an option, also with its value or all of it in quotes: `/user:"a b"`
+            r#"(?:/\w+:\\*"[^"\r\n]*"|/\w+:'[^'\r\n]*'|\\*"/[^"\r\n]*"|/[^\s"]+))*"#,
             r#"|user[ \t]+(?:"[^"\r\n]+"|[^\s"/]+))[ \t]+(\\*["'])?"#,
         )),
         user_switch: re(
