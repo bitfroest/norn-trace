@@ -82,7 +82,9 @@ Since 0.4.0 the window and the CLI are in English.
     non-standard part masked; freely chosen file names without a recognisable
     pattern stay visible, so check them before sharing a report. Since 0.6.2
     these other parts are masked in file and folder names only, not in log
-    text, so app and installer names in messages stay readable. With Mask on,
+    text, so app and installer names in messages stay readable. A company is
+    also masked without its legal form (`Fabrikam Tools` of `Fabrikam Tools
+    AG`), except for short names and names of ordinary words only. With Mask on,
     `inputs` holds only the file name, not the local path. Placeholders show
     as small chips in the HTML report and the window; copied text keeps
     `<kind-N>`.

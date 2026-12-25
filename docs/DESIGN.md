@@ -120,6 +120,12 @@ needs a reason in its pull request.
      has no secrets either way.
    - Known names are looked up word by word, not with one pattern of all of
      them: the number of names in a package has no limit.
+   - A company known with a legal form (`AG`, `GmbH`, `Ltd.`, ...) gets its
+     placeholder without it as well: installers, services and folders leave the
+     form out. The rest must have 7 characters and one word that is neither
+     ordinary (`COMPANY_WORDS`) nor part of standard file names. These short
+     forms are replaced last, so that accounts and hosts with the same word in
+     them keep their own kind.
 
 ## App attempts (IME Win32/WinGet apps)
 

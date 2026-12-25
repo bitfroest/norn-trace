@@ -160,6 +160,242 @@ const STOP_WORDS: &[&str] = &[
     "default",
 ];
 
+/// Legal forms at the end of a company name, in lower case and without dots.
+const LEGAL_FORMS: &[&str] = &[
+    "ab",
+    "ag",
+    "aps",
+    "as",
+    "a/s",
+    "bv",
+    "corp",
+    "corporation",
+    "eg",
+    "gmbh",
+    "inc",
+    "kg",
+    "limited",
+    "llc",
+    "llp",
+    "ltd",
+    "nv",
+    "ohg",
+    "oy",
+    "oyj",
+    "plc",
+    "sa",
+    "sarl",
+    "sàrl",
+    "sas",
+    "se",
+    "spa",
+    "srl",
+    "ug",
+];
+
+/// Ordinary words company names are made of. A short form of nothing but these
+/// would be replaced all over the logs.
+const COMPANY_WORDS: &[&str] = &[
+    "academy",
+    "agency",
+    "analytics",
+    "application",
+    "applications",
+    "automation",
+    "bridge",
+    "building",
+    "business",
+    "capital",
+    "central",
+    "client",
+    "cloud",
+    "commerce",
+    "communication",
+    "communications",
+    "company",
+    "computer",
+    "computers",
+    "computing",
+    "connect",
+    "consulting",
+    "container",
+    "control",
+    "corporate",
+    "customer",
+    "customers",
+    "database",
+    "delivery",
+    "deployment",
+    "design",
+    "desktop",
+    "development",
+    "device",
+    "devices",
+    "digital",
+    "distribution",
+    "document",
+    "documents",
+    "education",
+    "electronics",
+    "energie",
+    "energy",
+    "engineering",
+    "enterprise",
+    "enterprises",
+    "europe",
+    "express",
+    "factory",
+    "finance",
+    "financial",
+    "foundation",
+    "general",
+    "germany",
+    "global",
+    "group",
+    "gruppe",
+    "hardware",
+    "health",
+    "holding",
+    "holdings",
+    "hosting",
+    "industrial",
+    "industrie",
+    "industries",
+    "industry",
+    "informatik",
+    "information",
+    "innovation",
+    "innovations",
+    "insurance",
+    "integration",
+    "intelligence",
+    "international",
+    "internet",
+    "investment",
+    "laboratories",
+    "library",
+    "logistics",
+    "logistik",
+    "machine",
+    "maintenance",
+    "management",
+    "manufacturing",
+    "marketing",
+    "medical",
+    "mobile",
+    "monitoring",
+    "national",
+    "network",
+    "networks",
+    "office",
+    "operations",
+    "package",
+    "packaging",
+    "partner",
+    "partners",
+    "performance",
+    "personal",
+    "platform",
+    "portal",
+    "power",
+    "printing",
+    "production",
+    "products",
+    "professional",
+    "program",
+    "programs",
+    "project",
+    "projects",
+    "provider",
+    "public",
+    "quality",
+    "remote",
+    "research",
+    "resources",
+    "schweiz",
+    "science",
+    "secure",
+    "security",
+    "server",
+    "service",
+    "services",
+    "session",
+    "software",
+    "solution",
+    "solutions",
+    "standard",
+    "storage",
+    "strategy",
+    "studio",
+    "studios",
+    "support",
+    "switzerland",
+    "system",
+    "systeme",
+    "systems",
+    "team",
+    "technik",
+    "technologies",
+    "technology",
+    "telecom",
+    "trading",
+    "training",
+    "transport",
+    "update",
+    "updates",
+    "utilities",
+    "verlag",
+    "version",
+    "versicherung",
+    "versicherungen",
+    "virtual",
+    "windows",
+    "workplace",
+    "workspace",
+    "worldwide",
+];
+
+/// Shortest name without its legal form that counts as a name of its own.
+const MIN_COMPANY: usize = 7;
+
+/// `Fabrikam Tools` of `Fabrikam Tools AG`: texts leave the legal form out in the
+/// names of files, services and products. None without a known legal form, for a
+/// short name and for one that is made of ordinary words only.
+fn without_legal_form(company: &str) -> Option<&str> {
+    let is_form = |w: &str| {
+        let w = w.replace('.', "").to_lowercase();
+        LEGAL_FORMS.contains(&w.as_str())
+    };
+    let blank = |c: char| c.is_whitespace() || c == ',';
+    let mut name = company.trim();
+    // `GmbH & Co. KG`
+    if let Some((first, last)) = name.split_once('&') {
+        let last = last.replace('.', "").to_lowercase();
+        if matches!(
+            last.split_whitespace().collect::<Vec<_>>()[..],
+            ["co", "kg" | "ohg"]
+        ) {
+            name = first.trim_end();
+        }
+    }
+    let (rest, form) = name.rsplit_once(blank)?;
+    if !is_form(form) {
+        return None;
+    }
+    let short = rest.trim_end_matches(blank);
+    let ordinary = |w: &str| {
+        let w = w.to_lowercase();
+        w.chars().nth(3).is_none()
+            || COMPANY_WORDS.contains(&w.as_str())
+            || STOP_WORDS.contains(&w.as_str())
+            || STD_NAME_PARTS.contains(&w.as_str())
+    };
+    let own = short
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| !w.is_empty() && !ordinary(w));
+    (short.chars().count() >= MIN_COMPANY && own).then_some(short)
+}
+
 /// Parts of file names that carry no identity.
 const STD_NAME_PARTS: &[&str] = &[
     "msi",
@@ -494,6 +730,8 @@ pub struct Masker {
     literals: Words,
     /// word literals for file and folder names only (kind `name`)
     path_literals: Words,
+    /// companies without their legal form, with the placeholder of the whole name
+    companies: Words,
     /// placeholder -> value as first seen (original case), for "reveal"
     orig: HashMap<String, String>,
     salt: u64,
@@ -828,6 +1066,14 @@ impl Masker {
             }
             path_out.push((v.to_string(), ph.clone()));
         }
+        // the whole names in their order: of two with the same short form
+        // (`Fabrikam AG`, `Fabrikam GmbH`) the first one gives the placeholder
+        let short = |(v, ph): &(String, String)| {
+            let company = ph.starts_with("<org-") || ph.starts_with("<tenant-");
+            let short = without_legal_form(v).filter(|s| company && !seen.contains(*s))?;
+            Some((short.to_string(), ph.clone()))
+        };
+        self.companies = Words::new(out.iter().filter_map(short).collect());
         self.literals = Words::new(out);
         self.path_literals = Words::new(path_out);
     }
@@ -1074,6 +1320,12 @@ impl Masker {
         if !self.enabled {
             return s.to_string();
         }
+        self.companies.replace(&self.mask_whole_names(s))
+    }
+
+    /// Without the short forms of companies: those come last, when nothing looks
+    /// for an account or a host around them any more (`FABRIKAM\\kim`).
+    fn mask_whole_names(&self, s: &str) -> String {
         let p = pats();
         let mut out = p
             .after_secret
@@ -1222,7 +1474,7 @@ impl Masker {
         // before the extension is split off: a dot may be part of the secret
         let name = &mask_secrets(name).0;
         let (stem, ext) = split_ext(name);
-        let mut s = self.mask(stem);
+        let mut s = self.mask_whole_names(&mask_secrets(stem).0);
         s = self.mask_path_literals(&s);
         s = p
             .device_hash
@@ -1239,7 +1491,7 @@ impl Masker {
             .any_guid
             .replace_all(&s, |c: &Captures| self.get("id", &c[0].to_lowercase()))
             .into_owned();
-        format!("{s}{ext}")
+        format!("{}{ext}", self.companies.replace(&s))
     }
 
     fn mask_host_like(&self, s: &str) -> String {
@@ -1279,7 +1531,7 @@ impl Masker {
                 }
             })
             .into_owned();
-        d = self.mask(&d);
+        d = self.mask_whole_names(&mask_secrets(&d).0);
         d = self.mask_path_literals(&d);
         d = p
             .home
@@ -1350,7 +1602,7 @@ impl Masker {
             .any_guid
             .replace_all(&d, |c: &Captures| self.get("id", &c[0].to_lowercase()))
             .into_owned();
-        format!("{d}{name}")
+        format!("{}{name}", self.companies.replace(&d))
     }
 }
 
@@ -1822,6 +2074,75 @@ mod tests {
         ] {
             assert_eq!(Masker::build([line], &[]).mask(line), line);
         }
+    }
+
+    /// A company without its legal form reads as the same company (#128).
+    #[test]
+    fn companies_without_their_legal_form() {
+        let given = [
+            ("tenant".to_string(), "Fabrikam Tools AG".to_string()),
+            ("org".to_string(), "Zetacorp GmbH & Co. KG".to_string()),
+            ("org".to_string(), "Zetacorp GmbH".to_string()),
+        ];
+        let m = Masker::build([], &given);
+        for (text, want) in [
+            ("Fabrikam Tools AG", "<tenant-1>"),
+            ("the Fabrikam Tools Agent", "the <tenant-1> Agent"),
+            ("FABRIKAM TOOLS_x", "<tenant-1>_x"),
+            ("Zetacorp GmbH & Co. KG", "<org-1>"),
+            ("Zetacorp GmbH", "<org-2>"),
+            (r"C:\ProgramData\zetacorp\x", r"C:\ProgramData\<org-1>\x"),
+            (r"ran as ZETACORP\", r"ran as <org-1>\"),
+            // no word of its own, and half of the name
+            ("Zetacorporation MyZetacorp", "Zetacorporation MyZetacorp"),
+            ("Fabrikam", "Fabrikam"),
+        ] {
+            assert_eq!(m.mask(text), want);
+            assert_eq!(m.mask(want), want, "second pass");
+        }
+        assert_eq!(
+            m.mask_path("Logs/Zetacorp/Zetacorp_Tool.log"),
+            "Logs/<org-1>/<org-1>_Tool.log"
+        );
+        // reveal gives the name as it is known
+        let known = m.reveal_map();
+        assert!(known.contains(&("<org-1>".into(), "Zetacorp GmbH & Co. KG".into())));
+        // an account of the company is masked as a whole
+        let m = Masker::build(["Current User is [ZETACORP\\kim]"], &given);
+        let out = m.mask("Current User is [ZETACORP\\lee]");
+        assert!(!out.contains("lee") && !out.contains("ZETA"), "{out}");
+    }
+
+    #[test]
+    fn ordinary_words_are_no_company() {
+        for (name, short) in [
+            ("Fabrikam AG", Some("Fabrikam")),
+            ("Fabrikam, Inc.", Some("Fabrikam")),
+            ("Fabrikam S.A.", Some("Fabrikam")),
+            (
+                "Fabrikam Software Solutions Ltd",
+                Some("Fabrikam Software Solutions"),
+            ),
+            ("Zürichsee A/S", Some("Zürichsee")),
+            // short, ordinary, no legal form, nothing left
+            ("Post AG", None),
+            ("Tailsp AG", None),
+            ("Bridge Ltd", None),
+            ("Bridge IT Ltd", None),
+            ("Business Solutions GmbH", None),
+            ("Software AG", None),
+            ("Update Service Inc.", None),
+            ("Fabrikam", None),
+            ("Fabrikam Tools", None),
+            ("Fabrikam & Partner", None),
+            ("AG", None),
+            ("", None),
+        ] {
+            assert_eq!(without_legal_form(name), short, "{name}");
+        }
+        // hosts and users are no companies
+        let given = [("user".to_string(), "Fabrikam AG".to_string())];
+        assert_eq!(Masker::build([], &given).mask("Fabrikam"), "Fabrikam");
     }
 
     /// The account a command line names with `/user:` or `/u:` (#136).

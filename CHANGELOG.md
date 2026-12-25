@@ -59,6 +59,11 @@
   masking that were cut. What contradicts the rest is listed under "Gaps" as
   "Contradiction in this report".
 
+- A known company is masked without its legal form, too: `Fabrikam Tools` gets
+  the placeholder of `Fabrikam Tools AG`. Short names (under 7 characters) and
+  names made of ordinary words only (`Global Services AG`) stay as they are,
+  since they would be replaced all over the logs (#128).
+
 ### Changed
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
