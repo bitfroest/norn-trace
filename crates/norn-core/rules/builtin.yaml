@@ -1648,11 +1648,11 @@
     - text: "A detection rule for a file or folder did not find what it asks for under its path"
       refs:
         - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune
-      confirmed_by: { source: '^(appworkload|intunemanagementextension)$', regex: 'Checked under path: .*applicationDetected: False' }
+      confirmed_by: { source: '^(appworkload|intunemanagementextension)$', regex: '(?i)Checked under path: .*applicationDetected: False' }
       before: 0
       tests:
         source: 'appworkload'
-        confirms: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: False.']
+        confirms: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: False.', '[Win32App] Checked under Path: C:\Contoso, filePath:C:\Contoso\a.exe, agent was checking under expanded: C:\Contoso\a.exe, applicationDetected: False']
         neither: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: True.']
   fix: "Check the detection rule against the actual installation result (version, path, 32/64-bit, user context)."
   refs:
@@ -1783,10 +1783,12 @@
       # 212 names the results for the user and the device. 224: the text of the event
       # calls its second field "Device" and speaks of the token of the user. That 0
       # there means the user is read from this text, no page of Microsoft says so.
+      # 0xCAA10001 and 0xCAA2000C ask for the user and are no failure, as above.
       - name: "MDM sync: token of the user"
         match:
           source: '^(evtx|etl):'
           regex: '(?i)^(\[EventID 212\] \S+-Enterprise-Diagnostics-Provider\b[^\n]*\bHRESULT1=0x[8C][0-9A-F]{7}\b|\[EventID 224\] \S+-Enterprise-Diagnostics-Provider\b[^\n]*\bHexInt2=0x0+;[^\n]*\bHRESULT=0x[8C][0-9A-F]{7}\b)'
+          not: '(?i)\bHRESULT1?=0x(CAA10001|CAA2000C)\b'
         tests:
           source: 'evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider-sync'
           match:
@@ -1794,6 +1796,8 @@
             - '[EventID 224] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HexInt1=0x0; HexInt2=0x0; HexInt3=0x5; HexInt4=0xcaa20003; HRESULT=0xcaa20003'
           no_match:
             - '[EventID 212] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT1=0x0; HRESULT2=0xcaa20003'
+            - '[EventID 212] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT1=0xcaa2000c; HRESULT2=0x0'
+            - '[EventID 224] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HexInt1=0x0; HexInt2=0x0; HexInt3=0x3; HexInt4=0xcaa10001; HRESULT=0xcaa10001'
             - '[EventID 224] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HexInt1=0x0; HexInt2=0x1; HexInt3=0x5; HexInt4=0xcaa20003; HRESULT=0xcaa20003'
       # the errors of the CloudAP plugin while it gets the token; at a sign-in they
       # stand right before Windows notes the user
