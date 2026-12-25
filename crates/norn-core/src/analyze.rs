@@ -1,7 +1,7 @@
 //! The analysis pipeline: collect → parse → time → flows → rules/detectors → gaps.
 
 use crate::assess::{self, boot_marker, Boots};
-use crate::certainty;
+use crate::certainty::{self, Timed};
 use crate::codes;
 use crate::flows;
 use crate::input::{self, FileKind};
@@ -1853,9 +1853,6 @@ pub(crate) fn judged_with_remediations(
     (rules, events, hits)
 }
 
-/// An entry with its time.
-type Timed = (DateTime<Utc>, usize);
-
 /// Hotpatch loader failure with STATUS_ALLOTTED_SPACE_EXCEEDED (known issue of
 /// the November 2026 hotpatch KB5132043), correlated with Windows Installer and
 /// MDM MSI failures from 2 minutes before to 15 minutes after it.
@@ -1888,10 +1885,9 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
                 .count();
             let text = if n > 0 { &c.found } else { &c.none };
             if n == 0 && !text.is_empty() {
-                for e in events.iter().filter(|e| re.is_match(&e.message)) {
-                    let pairs: Vec<_> = own.iter().map(|x| (x.0, e.idx)).collect();
-                    certainty::doubt(events, h, &pairs);
-                }
+                let like = events.iter().filter(|e| re.is_match(&e.message));
+                let like: Vec<usize> = like.map(|e| e.idx).collect();
+                certainty::doubt_each(events, h, &like);
             }
             h.note = text
                 .replace("{n}", &n.to_string())

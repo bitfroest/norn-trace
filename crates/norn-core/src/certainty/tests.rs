@@ -438,6 +438,45 @@ fn an_order_two_clocks_do_not_give() {
             Resolved,
             0,
         ),
+        // nor does one behind it in the same file, or on the same clock
+        (
+            "later-in-the-file",
+            vec![
+                (
+                    AGENT,
+                    [failed().1, agent("13:00:00", "job a done")].concat(),
+                ),
+                done("12:00:00"),
+            ],
+            None,
+            Resolved,
+            0,
+        ),
+        (
+            "later-on-the-clock",
+            vec![
+                failed(),
+                (TOOL, tool("13:00:00", "job a done")),
+                done("12:00:00"),
+            ],
+            None,
+            Resolved,
+            0,
+        ),
+        // one of the same file that is before it settles nothing
+        (
+            "earlier-in-the-file",
+            vec![
+                (
+                    AGENT,
+                    [agent("09:00:00", "job a done"), failed().1].concat(),
+                ),
+                done("12:00:00"),
+            ],
+            None,
+            Resolved,
+            1,
+        ),
         // the success before it could be after it
         ("open", vec![failed(), done("09:00:00")], None, Active, 1),
         (
@@ -529,6 +568,21 @@ fn a_connection_in_time_two_clocks_do_not_give() {
             "{name}: {}",
             near.assessment
         );
+    }
+    // of many lines the closest one is named, on whichever side it is
+    for (other, line) in [("13:00:00", 2), ("13:20:00", 3), ("20:00:00", 3)] {
+        let own = [("10:00:00", "a"), ("10:30:00", "b"), ("16:00:00", "c")]
+            .map(|(t, x)| agent(t, &format!("look around {x}")));
+        let files = [
+            (AGENT, own.concat()),
+            (SERVICE, service(other, "other thing")),
+        ];
+        let r = report("time-closest", &files, None);
+        let near = r.findings.iter().find(|f| f.rule_id == "NEAR-FOUND");
+        let x = near.unwrap().uncertain_order.as_ref().unwrap();
+        let place = format!("AppWorkload.log:{line} (");
+        assert!(x.text.contains(&place), "{other}: {}", x.text);
+        assert_eq!(x.pairs, 1);
     }
     // one that is certainly near is enough
     let near = [

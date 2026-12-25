@@ -12,10 +12,10 @@ use crate::analyze::{Analysis, Hit};
 use crate::evidence::clock;
 use crate::model::{cut, Event, Gap, GapKind, TzBasis};
 use crate::render::evidence_loc;
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// A local time taken for UTC can be off by so many hours: the zones of the world go
@@ -167,6 +167,9 @@ impl CutEnd {
 
 // ---- the order of two entries
 
+/// An entry with its time.
+pub(crate) type Timed = (DateTime<Utc>, usize);
+
 /// Which of two entries came first cannot be told.
 pub(crate) fn open_order(a: &Event, b: &Event) -> bool {
     let (Some((x, s)), Some((y, t))) = (clock(a), clock(b)) else {
@@ -193,6 +196,30 @@ pub(crate) fn doubt(events: &[Event], h: &mut Hit, pairs: &[(usize, usize)]) {
         .filter(|p| open_order(&events[p.0], &events[p.1]));
     if let Some(p) = open.min_by_key(|p| apart(events, *p)) {
         h.open_order.push(p);
+    }
+}
+
+/// [`doubt`] for each of `others` with every line of the finding, without a look at
+/// each pair: of the lines of one file and clock only the closest ones count.
+pub(crate) fn doubt_each(events: &[Event], h: &mut Hit, others: &[usize]) {
+    let mut own: BTreeMap<(bool, &str), Vec<Timed>> = BTreeMap::new();
+    for &i in &h.events {
+        if let Some((zone, t)) = events.get(i).and_then(clock) {
+            let of = own.entry((zone, &events[i].file)).or_default();
+            of.push((t, i));
+        }
+    }
+    own.values_mut().for_each(|l| l.sort_unstable());
+    for &x in others {
+        let Some(t) = events[x].utc else { continue };
+        let pairs: Vec<_> = (own.values())
+            .flat_map(|l| {
+                let at = l.partition_point(|y| y.0 < t);
+                [at.checked_sub(1), Some(at)].map(|k| Some((l.get(k?)?.1, x)))
+            })
+            .flatten()
+            .collect();
+        doubt(events, h, &pairs);
     }
 }
 

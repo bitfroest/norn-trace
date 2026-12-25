@@ -254,6 +254,9 @@ pub(crate) fn key_of(re: &Regex, text: &str) -> Option<String> {
 struct Successes {
     by_key: HashMap<String, Vec<usize>>,
     by_file: HashMap<String, Vec<usize>>,
+    /// The last one of each file and clock, by key: whether a later success is certain
+    /// is told by these alone.
+    ends: HashMap<String, Vec<usize>>,
 }
 
 fn successes(r: &Rule, events: &[Event]) -> Successes {
@@ -278,6 +281,17 @@ fn successes(r: &Rule, events: &[Event]) -> Successes {
                 out.by_file.entry(e.file.clone()).or_default().push(e.idx);
             }
         }
+    }
+    for (key, all) in &out.by_key {
+        let mut last: BTreeMap<(&str, bool), usize> = BTreeMap::new();
+        for &x in all.iter().filter(|&&x| events[x].utc.is_some()) {
+            let of = (events[x].file.as_str(), events[x].tz == TzBasis::Unknown);
+            let l = last.entry(of).or_insert(x);
+            if (events[x].utc, x) > (events[*l].utc, *l) {
+                *l = x;
+            }
+        }
+        out.ends.insert(key.clone(), last.into_values().collect());
     }
     out
 }
@@ -335,26 +349,25 @@ fn resolution(
         .map(|x| (*x, "the same log ends with success".to_string()))
 }
 
-/// The successes of the same thing as line `i` that carry a time: those after it, and
-/// the others.
-fn same_successes(
+/// The successes of the same thing as line `i` that carry a time, out of `by`: all
+/// of them or the last ones.
+fn same_successes<'a>(
     r: &Rule,
-    events: &[Event],
+    events: &'a [Event],
     flow: Option<&Flow>,
-    ok: &Successes,
+    by: &'a HashMap<String, Vec<usize>>,
     i: usize,
-) -> (Vec<usize>, Vec<usize>) {
+) -> impl Iterator<Item = usize> + 'a {
     let key = match &r.success_key_re {
         Some(k) => key_of(k, &events[i].message),
         None => Some(String::new()),
     };
-    let by_key = key.and_then(|k| ok.by_key.get(&k)).into_iter().flatten();
+    let by_key = key.and_then(|k| by.get(&k)).into_iter().flatten();
     let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
     let of_app = (flow.filter(|_| app)).and_then(|f| flows::last_success(users::view(f, i)));
     (by_key.copied())
         .chain(of_app.map(|s| s.event))
         .filter(|&x| events[x].utc.is_some())
-        .partition(|&x| (events[x].utc, x) > (events[i].utc, i))
 }
 
 /// Judge every hit; may split one into an open and a resolved part.
@@ -571,14 +584,16 @@ fn split_resolved(
     let mut done = Vec::new();
     let mut proof: Option<(usize, String)> = None;
     let earlier = earlier_failure(r, events, flow, local_only, h);
+    let later = |i: usize, x: usize| (events[x].utc, x) > (events[i].utc, i);
     for (i, all) in judge {
         match resolution(r, events, flow, &ok, local_only, i).or_else(|| earlier.clone()) {
             Some(p) => {
                 if certainty::open_order(&events[i], &events[p.0]) {
-                    let mut later = same_successes(r, events, flow, &ok, i).0;
-                    later.push(p.0);
-                    let pairs: Vec<_> = later.into_iter().map(|x| (i, x)).collect();
-                    certainty::rest_on(events, h, &pairs);
+                    let settled = same_successes(r, events, flow, &ok.ends, i)
+                        .any(|x| later(i, x) && !certainty::open_order(&events[i], &events[x]));
+                    if !settled {
+                        certainty::doubt(events, h, &[(i, p.0)]);
+                    }
                 }
                 done.extend(all);
                 if proof
@@ -593,8 +608,10 @@ fn split_resolved(
     }
     // no later success: one that seems to be earlier could be it
     if let Some(&i) = open.iter().max_by_key(|&&i| events[i].utc) {
-        let earlier = same_successes(r, events, flow, &ok, i).1;
-        let pairs: Vec<_> = earlier.into_iter().map(|x| (i, x)).collect();
+        let pairs: Vec<_> = same_successes(r, events, flow, &ok.by_key, i)
+            .filter(|&x| !later(i, x))
+            .map(|x| (i, x))
+            .collect();
         certainty::doubt(events, h, &pairs);
     }
     let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
