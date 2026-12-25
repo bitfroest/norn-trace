@@ -838,6 +838,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::repeats::remediation_hits(&rules, &events, &remediations, tz.local_only, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let attempts = crate::installs::Attempts::of(&fr.flows, &events);
+    crate::restarts::needed::hits(
+        &rules,
+        &events,
+        &fr.flows,
+        &fr.subject,
+        &attempts,
+        &mut hits,
+    );
     crate::installs::part(&rules, &attempts, &mut hits);
     assess::assess(
         &rules,
@@ -1514,7 +1522,6 @@ fn detectors(
         .filter(|e| boot_marker(e))
         .filter_map(|e| e.utc)
         .collect();
-    let have_system = events.iter().any(|e| e.source.starts_with("evtx:system"));
     let restarts: Vec<DateTime<Utc>> = fr
         .agent_starts
         .iter()
@@ -1560,17 +1567,6 @@ fn detectors(
                                 "reboot_during_install",
                                 Some(f.id.clone()),
                                 vec![ev0, ri, s.event],
-                            );
-                        }
-                    }
-                    if s.kind == "exit-code" && (s.status == "3010") {
-                        let t = s.utc;
-                        let rebooted = t.is_some_and(|t| boots.iter().any(|b| *b > t));
-                        if have_system && !rebooted {
-                            add(
-                                "soft_reboot_without_reboot",
-                                Some(f.id.clone()),
-                                vec![s.event],
                             );
                         }
                     }
@@ -1710,6 +1706,14 @@ pub(crate) fn judged(
     crate::repeats::hits(&rules, &events, &fr.flows, false, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let attempts = crate::installs::Attempts::of(&fr.flows, &events);
+    crate::restarts::needed::hits(
+        &rules,
+        &events,
+        &fr.flows,
+        &fr.subject,
+        &attempts,
+        &mut hits,
+    );
     crate::installs::part(&rules, &attempts, &mut hits);
     let end = package_period(&events).1;
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
@@ -2030,6 +2034,15 @@ mod tests {
         let fr = flows::build(&events, false);
         let mut hits = Vec::new();
         detectors(&rules, &events, &fr, jumps, ds, &mut hits);
+        let attempts = crate::installs::Attempts::of(&fr.flows, &events);
+        crate::restarts::needed::hits(
+            &rules,
+            &events,
+            &fr.flows,
+            &fr.subject,
+            &attempts,
+            &mut hits,
+        );
         let mut ids: Vec<String> = hits.iter().map(|h| rules[h.rule].def.id.clone()).collect();
         ids.sort();
         ids

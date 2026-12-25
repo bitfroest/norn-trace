@@ -576,7 +576,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 - Effect: limited. Action needed: yes. The installation takes effect only after a restart, and none is recorded.
 - Detector: `soft_reboot_without_reboot`
-- Cause: An installation ended with 3010 (restart required), but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts.
+- Cause: An installation ended with 3010 (restart required) in the log of the agent, the deployment toolkit or the Windows Installer, but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts.
 - Fix: Restart the device or check the restart grace period in Intune; also collect the System event log (6005/6006/1074) if it is missing.
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 

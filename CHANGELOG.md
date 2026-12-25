@@ -11,6 +11,10 @@
   old collector, a value that is missing) is "unknown", never "no restart needed".
   A section Restarts in all reports, a line on the command line and above the
   timeline of the window. JSON: `restarts.pending`.
+- **3010 in the logs of the toolkit and of the Windows Installer** counts for
+  REBOOT-PENDING-3010, too (#43), also where the toolkit keeps the code to itself
+  or no app is known. The same installation in several logs is one hit, with the
+  lines of each log as evidence.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

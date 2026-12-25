@@ -82,7 +82,7 @@ impl Attempts {
     }
 
     /// The attempt of the app a line is in; none if it can be more than one.
-    fn at(&self, app: &str, event: usize) -> Option<usize> {
+    pub(crate) fn at(&self, app: &str, event: usize) -> Option<usize> {
         let spans = self.spans.get(app)?;
         let mut all = (0..spans.len()).filter(|&i| spans[i].has(event));
         let one = all.next()?;
@@ -129,7 +129,10 @@ fn base_name(path: &str) -> &str {
 }
 
 /// Lines that name one of the files: file name in lower case -> lines.
-fn naming<'a>(events: &'a [Event], files: &BTreeSet<String>) -> HashMap<String, Vec<&'a Event>> {
+pub(crate) fn naming<'a>(
+    events: &'a [Event],
+    files: &BTreeSet<String>,
+) -> HashMap<String, Vec<&'a Event>> {
     let mut out: HashMap<String, Vec<&Event>> = HashMap::new();
     if files.is_empty() {
         return out;
