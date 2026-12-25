@@ -62,6 +62,21 @@ const TASK_OPTIONS: &str = "s|u|p|ru|rp|sc|mo|d|m|i|tn|tr|st|ri|et|du|k|xml|v1|f
 /// The end of a line a shell goes on behind, with the indentation of the next.
 const GOES_ON: &str = r"[\^`]\r?\n[ \t]*";
 
+/// What stands between a switch and its value: blanks, and the ends of the lines
+/// the command goes on behind (at most [`super::BELOW_LINES`]).
+pub(super) fn gap() -> String {
+    format!(r"(?:[ \t]+|{GOES_ON})(?:{GOES_ON}){{0,8}}")
+}
+
+/// The same where nothing has to stand between them (`--password=`).
+pub(super) fn no_gap() -> String {
+    format!(r"(?:{GOES_ON}){{0,8}}")
+}
+
+/// Behind a switch in quotes of its own: its value is the next element of a list of
+/// arguments (`'-Password', 'x'`), which goes on behind the comma.
+pub(super) const NEXT_ARGUMENT: &str = r#"\\*["'][ \t]*,[ \t]*(?:[\^`]?\r?\n[ \t]*)?"#;
+
 /// A switch of schtasks with the opening quote of its value. The command takes
 /// `/` and `-`, a blank and a colon, no `--` and no `=`. In turn: the switch in
 /// quotes of its own (`"/rp" "x"`, `'/rp','x'`), with its value in the same
@@ -69,7 +84,7 @@ const GOES_ON: &str = r"[\^`]\r?\n[ \t]*";
 /// a line below when the command goes on there.
 fn task_switch(name: &str) -> String {
     format!(
-        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+|{GOES_ON})(?:{GOES_ON}){{0,7}}(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:|{GOES_ON})(?:{GOES_ON}){{0,7}}(\\*["'])?)"#
+        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*(?:\r?\n[ \t]*)?|[ \t]+|{GOES_ON})(?:{GOES_ON}){{0,8}}(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:|{GOES_ON})(?:{GOES_ON}){{0,8}}(\\*["'])?)"#
     )
 }
 
@@ -108,17 +123,25 @@ fn forms() -> &'static Forms {
         registry: re(&registry("")),
         registry_id: re(&registry(ID)),
         // net use [X:] \\server\share [/option …] <password>, net user <name> <password>
-        net: re(concat!(
-            r#"(?i)\bnet1?(?:\.exe)?["']?[ \t]+(?:"#,
-            r#"use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:"\\\\[^"\r\n]*"|\\\\[^\s"]+)(?:[ \t]+"#,
+        // between two of them the command may go on in the next line
+        net: re(&concat!(
+            r#"(?i)\bnet1?(?:\.exe)?["']?~(?:"#,
+            r#"use~(?:(?:[a-z]:|\*)~)?(?:"\\\\[^"\r\n]*"|\\\\[^\s"]+)(?:~"#,
             // an option, also with its value or all of it in quotes: `/user:"a b"`
-            r#"(?:/\w+:\\*"[^"\r\n]*"|/\w+:'[^'\r\n]*'|\\*"/[^"\r\n]*"|/[^\s"]+))*"#,
-            r#"|user[ \t]+(?:"[^"\r\n]+"|[^\s"/]+))[ \t]+(\\*["'])?"#,
-        )),
+            // or with its value on the next line
+            r#"(?:/\w+:%(?:"[^"\r\n]*"|[^\s"]+)|/\w+:\\*"[^"\r\n]*"|/\w+:'[^'\r\n]*'|\\*"/[^"\r\n]*"|/[^\s"]+))*"#,
+            r#"|user~(?:"[^"\r\n]+"|[^\s"/]+))~(\\*["'])?"#,
+        )
+        .replace('~', &gap())
+        .replace('%', &format!("(?:{GOES_ON}){{1,8}}"))),
         user_switch: re(
-            &format!(r#"(?i)(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)(?:u|usr|user|user-?name|login)(?:[ \t]|[:=])"#),
+            &format!(r#"(?i)(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)(?:u|usr|user|user-?name|login)(?:[ \t]|[:=]|[\^`]\r?\n|\\*["'][ \t]*,)"#),
         ),
-        p_switch: re(&format!(r#"(?i)(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)p(?:[ \t]+|[:=])(\\*["'])?"#)),
+        p_switch: re(&format!(
+            r#"(?i)(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)p({}|[:=]{}|{NEXT_ARGUMENT})(\\*["'])?"#,
+            gap(),
+            no_gap()
+        )),
         task_password: re(&task_switch("rp")),
         task_account: re(&task_switch("ru")),
         // the command itself, for a password without an account beside it
@@ -791,8 +814,16 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
     // end of a value that was left alone, and how often the search began in it
     let (mut outer, mut inside) = (0, 0);
     while let Some(c) = forms().net.captures_at(s, pos) {
-        let start = c.get(0).map_or(pos, |m| m.end());
+        let (at, start) = c.get(0).map_or((pos, pos), |m| (m.start(), m.end()));
         let quote = c.get(1).map(|m| m.as_str());
+        let to = start - quote.map_or(0, str::len);
+        // `/user:^`: the account stands on the next line, and no password behind it
+        let account = s[at..to].trim_end_matches(['^', '`', ' ', '\t', '\r', '\n']);
+        let account = account.ends_with(':') && s[at + account.len()..to].contains('\n');
+        if account || closes_code(s, at, to) {
+            pos = start;
+            continue;
+        }
         let mut len = value_len(s, start, quote);
         // the name of a value masked before ends no command line: a second pass
         // must not find more than the first
@@ -803,7 +834,7 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
         {
             len = word_len(&s[start..]);
         }
-        pos = start + len;
+        pos = before_mark(s, start, start + len, quote);
         let v = &s[start..pos];
         // "net use \\s\h returned 2": in a command an option or nothing follows
         let ends = |at: usize| {
@@ -812,7 +843,7 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
             // a quote right behind the value closes the command line; behind a
             // blank it opens another argument
             let closed = after.starts_with(['"', '\'', '\\']);
-            let after = after.trim_start_matches([' ', '\t']);
+            let after = &after[goes_on_len(after)..];
             // an open value ends before the next command, see `last_told`
             let command = quote.is_some()
                 && after
@@ -1105,15 +1136,89 @@ pub(crate) fn ends_line(rest: &str) -> bool {
     rest.starts_with('\n') || rest.starts_with("\r\n")
 }
 
-/// The line around `at` and those a shell reads as one command with it: a caret or
-/// a backtick at the very end of a line goes on with the next. At most so many up
+/// Does a command go on behind this line (without its line feed)? A caret or a
+/// backtick at the very end says so, and so does a comma in a list of arguments:
+/// behind a quote, a bracket or a variable.
+fn goes_on(line: &str) -> bool {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.ends_with(['^', '`']) {
+        return true;
+    }
+    let blank = [' ', '\t'];
+    let Some(list) = line.trim_end_matches(blank).strip_suffix(',') else {
+        return false;
+    };
+    let list = near(list).trim_end_matches(blank);
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.');
+    list.ends_with(['"', '\'', ')', '}']) || list.trim_end_matches(word).ends_with('$')
+}
+
+/// The end of a text, enough to tell [`goes_on`] by.
+fn near(text: &str) -> &str {
+    &text[super::near_end(text)..]
+}
+
+/// Length of the blanks at the start of `s` and of the ends of lines a command
+/// goes on behind.
+fn goes_on_len(s: &str) -> usize {
+    let blank = [' ', '\t'];
+    let mut rest = s.trim_start_matches(blank);
+    for _ in 0..super::BELOW_LINES {
+        let Some(next) = rest.strip_prefix(['^', '`']).filter(|r| ends_line(r)) else {
+            break;
+        };
+        rest = next.trim_start_matches('\r')[1..].trim_start_matches(blank);
+    }
+    s.len() - rest.len()
+}
+
+/// `end` of a value of a switch, without the mark of the shell at the end of the
+/// line. Only behind a value without quotes it looks like a part of it.
+pub(super) fn before_mark(s: &str, start: usize, end: usize, quote: Option<&str>) -> usize {
+    let marked = quote.is_none() && end > start && s[start..end].ends_with(['^', '`']);
+    end - usize::from(marked && ends_line(&s[end..]))
+}
+
+/// Does the text between a switch and its value hold the end of a line the command
+/// goes on behind?
+pub(super) fn has_mark(gap: &str) -> bool {
+    gap.contains(['^', '`'])
+}
+
+/// Is the backtick at the end of a line, glued to the name of a switch, the end of
+/// code in Markdown (`` `--password` ``)? An odd number of them stands before it
+/// then. `at..to`: the switch up to its value, without the quote of the value.
+pub(super) fn closes_code(s: &str, at: usize, to: usize) -> bool {
+    let Some(mark) = s[at..to].find("`\n").or_else(|| s[at..to].find("`\r\n")) else {
+        return false;
+    };
+    let before = &s[..at + mark];
+    if before.ends_with([' ', '\t']) {
+        return false;
+    }
+    let before = &before.as_bytes()[before.len().saturating_sub(super::NEAR_QUOTE)..];
+    let line = before.rsplit(|b| *b == b'\n').next().unwrap_or(before);
+    line.iter().filter(|b| **b == b'`').count() % 2 == 1
+}
+
+/// Is what stands behind a switch in quotes (`'-Password', `) no value of it: not in
+/// quotes itself, or the next switch? `gap`: what stands between them.
+pub(super) fn no_argument(gap: &str, quote: Option<&str>, value: &str) -> bool {
+    if !gap.starts_with(['"', '\'', '\\']) {
+        return false;
+    }
+    let name = value.trim_start_matches(['-', '/']);
+    let letters = |c: char| c.is_ascii_alphabetic() || c == '-';
+    let behind = name.trim_start_matches(letters);
+    let switch = name.len() < value.len() && behind.len() < name.len();
+    quote.is_none_or(|q| switch && behind.starts_with(q))
+}
+
+/// The line around `at` and those a shell reads as one command with it, see
+/// [`goes_on`]. At most so many up
 /// and down, a log full of such marks is no command.
 pub(crate) fn command_lines(s: &str, at: usize) -> std::ops::Range<usize> {
     let end_of = |from: usize| s[from..].find('\n').map_or(s.len(), |n| from + n);
-    let goes_on = |line: &str| {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        line.ends_with(['^', '`'])
-    };
     let mut start = s[..at].rfind('\n').map_or(0, |n| n + 1);
     let (mut last, mut end) = (start, end_of(at));
     for _ in 0..super::BELOW_LINES {
@@ -1169,10 +1274,7 @@ pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
         while quote.is_none() && super::masked_len(&s[end..]).is_some() {
             end += word_len(&s[end..]);
         }
-        // the mark at the end of the line is the one of the shell
-        if quote.is_none() && s[start..end].ends_with(['^', '`']) && ends_line(&s[end..]) {
-            end -= 1;
-        }
+        end = before_mark(s, start, end, quote);
         let v = &s[start..end];
         // `/rp /sc daily`: without a password the command asks for it
         if quote.is_none() && f.task_option.is_match(v) {
@@ -1215,16 +1317,21 @@ fn mask_p_switch(s: &str, put: Put) -> Option<String> {
     let mut pos = 0;
     while let Some(c) = forms().p_switch.captures_at(s, pos) {
         let (at, start) = c.get(0).map_or((pos, pos), |m| (m.start(), m.end()));
-        let quote = c.get(1).map(|m| m.as_str());
+        let sep = c.get(1).map_or("", |m| m.as_str());
+        let quote = c.get(2).map(|m| m.as_str());
         let users = users.get_or_insert_with(|| {
             let found = forms().user_switch.find_iter(s);
             found.map(|m| m.end() - 1).collect()
         });
         pos = start;
         let i = users.partition_point(|u| *u < at);
+        // on the same line, or on one the command goes on with
         let same_line = |a: usize, b: usize| {
             let between = &s.as_bytes()[a..b];
-            between.len() <= NEAR_USER && !between.contains(&b'\n')
+            // with the line feed the next switch was found behind
+            let mut ends = (a..=b).filter(|n| s.as_bytes().get(*n) == Some(&b'\n'));
+            between.len() <= NEAR_USER
+                && (!between.contains(&b'\n') || ends.all(|n| goes_on(near(&s[..n]))))
         };
         let before = i.checked_sub(1).is_some_and(|i| same_line(users[i], at));
         let after = users.get(i);
@@ -1232,8 +1339,13 @@ fn mask_p_switch(s: &str, put: Put) -> Option<String> {
             // the next switch may begin with the blank that ends this value
             continue;
         }
+        if closes_code(s, at, start - quote.map_or(0, str::len))
+            || no_argument(sep, quote, &s[start..])
+        {
+            continue;
+        }
         // not before: a line of such switches would be read once for each
-        pos = start + value_len(s, start, quote);
+        pos = before_mark(s, start, start + value_len(s, start, quote), quote);
         let v = &s[start..pos];
         let port = v.len() <= 5 && v.bytes().all(|b| b.is_ascii_digit());
         let cut = quote.is_none() && cut_at_name(s, start, pos);

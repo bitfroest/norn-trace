@@ -76,7 +76,8 @@ fn pats() -> &'static Patterns {
         )
         .unwrap(),
         // "net use X: \\\\srv\\share /user:CONTOSO\\kim", "/u:kim@contoso", in quotes too
-        switch_user: Regex::new(r#"(?i)(?:^|[\s"'`(\[{,;=>|&])/(?:user|u):"#).unwrap(),
+        // the command may go on in the next line there
+        switch_user: Regex::new(r#"(?i)(?:^|[\s"'`(\[{,;=>|&])/(?:user|u):(?:[\^`]\r?\n[ \t]*){0,8}"#).unwrap(),
         id_guid: Regex::new(&format!(
             r#"(?i)(?:tenant ?id|aadtenantid|tenant|device ?id|aaddeviceid|intunedeviceid|entdmid|account ?id|user ?id|userid|for user|user with id|user|enrollment ?id|object ?id|session id|accountid|deviceid)["'\s:=\[{{]{{0,8}}(?:is\s+|=\s*)?\{{?({GUID})"#
         ))
@@ -739,8 +740,12 @@ fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
             to -= 1;
         }
         let value = &s[start..to];
-        let line = &value[..value.find(['\r', '\n']).unwrap_or(value.len())];
+        let mut line = &value[..value.find(['\r', '\n']).unwrap_or(value.len())];
         let quoted = quote.and_then(|q| line.find(q));
+        // the mark at the end of the line is the one of the shell
+        if quoted.is_none() && crate::secrets::ends_line(&s[start + line.len()..]) {
+            line = line.strip_suffix(['^', '`']).unwrap_or(line);
+        }
         let value = match quoted {
             Some(end) => line[..end].trim_end_matches('\\'),
             None => bare_account(line),
@@ -2648,6 +2653,31 @@ mod tests {
             let shown =
                 std::panic::catch_unwind(|| Masker::build([text.as_str()], &[]).mask(&text));
             assert!(shown.is_ok(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_user_switch_whose_account_stands_on_the_next_line() {
+        for (before, after) in [
+            (
+                "net use X: \\\\srv\\share /user:^\r\n  ",
+                "^\r\n /persistent:no",
+            ),
+            ("tool /u:`\n", " `\n /quiet"),
+            ("tool /user:^\n ^\n\"", "\" /quiet"),
+            ("tool /user:", "^\n/quiet"),
+        ] {
+            let text = |name: &str| format!("{before}{name}{after}");
+            let line = text("wwolfgang");
+            let m = Masker::build([line.as_str(), "seen: wwolfgang"], &[]);
+            let shown = m.mask(&line);
+            assert!(!shown.contains("wwolfgang"), "{shown}");
+            assert!(shown.ends_with(&format!(">{after}")), "{shown}");
+            assert_eq!(m.mask("seen: wwolfgang"), "seen: <user-1>", "{line}");
+        }
+        // only the end of a line, or code in Markdown
+        for text in ["tool /user:\nquite", "tool /user:^ \nquite"] {
+            assert_eq!(Masker::build([text], &[]).mask(text), text);
         }
     }
 

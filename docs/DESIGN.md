@@ -133,6 +133,14 @@ needs a reason in its pull request.
      switch of the command, `*` and a variable are no password. Lines that a shell
      reads as one command count as one line, up to 8 above and 8 below; the same
      holds for the account behind `/ru`.
+   - All commands go on in the same way (`GOES_ON` in `secrets/forms.rs`): behind a
+     caret or a backtick at the very end of a line, up to 8 lines between a switch and
+     its value. A backtick that closes code in Markdown is told by the odd number of
+     them before it. Behind such a mark only an entry of a log (a date, a time) is not
+     the value; without one the line below `password:` is read as before. In a list
+     of arguments (`'-Password', 'x'`) the next element is the value when it stands in
+     quotes, also on the line below. The mark behind a value stays, or the lines
+     below it would no longer belong to the command.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - A value that is text only after decoding is scanned then: ETW values
