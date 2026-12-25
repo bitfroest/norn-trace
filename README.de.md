@@ -296,7 +296,7 @@ App-Namen maskiert.
 
 ## Regeln
 
-86 YAML-Regeln (26 Blocker, 30 Warnungen, 22 Kontext, 8 Rauschen) sind eingebaut;
+87 YAML-Regeln (26 Blocker, 31 Warnungen, 22 Kontext, 8 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
 Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen. `effect` und
 `action` sagen, was der Befund am Gerät bewirkt und ob jemand handeln muss; eigene
