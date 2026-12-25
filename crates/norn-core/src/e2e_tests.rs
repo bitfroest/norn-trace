@@ -1396,6 +1396,71 @@ fn findings_of_one_failed_installation_stand_together() {
     }
 }
 
+/// An app that failed three times is one finding, and it ends where the flow of
+/// the app says that it failed last. The log of the installer is there for one
+/// attempt only (#138).
+#[test]
+fn overview_and_flows_name_the_same_last_failure() {
+    let app = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let line = |day: u32, i: usize, m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:{i:02}.0000000+000\" date=\"12-{day}-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n")
+    };
+    let attempt = |day: u32| -> String {
+        [
+            line(day, 1, &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1.")),
+            line(day, 2, "[Win32App] Launch Win32AppInstaller in machine session"),
+            line(day, 3, "msiexec /i a.msi /qn /l*v C:\\Logs\\app_msi.log"),
+            line(day, 9, "[Win32App] lpExitCode 1603"),
+            line(day, 9, "[Win32App] Admin did NOT set mapping for lpExitCode: 1603 of app: x"),
+            line(day, 9, "[Win32App] Setting enforcementState as: Error with lpExitCode: 1603 without mapping"),
+        ]
+        .concat()
+    };
+    let msi = "=== Verbose logging started: 12/18/2026  10:00:04  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nAction ended 10:00:05: InstallFinalize. Return value 3.\r\nAction ended 10:00:05: INSTALL. Return value 3.\r\n";
+    let input = tmp("three-attempts").join("d.zip");
+    let log = [16, 17, 18].map(attempt).concat();
+    std::fs::write(
+        &input,
+        zip_with(&[
+            ("Logs/AppWorkload.log", log.into_bytes()),
+            ("Logs/app_msi.log", msi.as_bytes().to_vec()),
+        ]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [true, false] {
+        let r = checked_report(&a, masked);
+        assert_eq!((r.summary.blockers, r.summary.active_blockers), (1, 1));
+        let main = (r.findings.iter())
+            .find(|f| f.belongs_to.is_none() && f.rule_id == "WIN32-EXIT-1603")
+            .unwrap();
+        let flow = r.flows.iter().find(|f| f.id == app).unwrap();
+        assert_eq!(flow.attempts.len(), 3);
+        assert_eq!(main.last, flow.last_failed);
+        assert!(main
+            .last
+            .as_deref()
+            .is_some_and(|t| t.starts_with("2026-12-18")));
+        let of = |id: &str| (main.parts.iter()).any(|&i| r.findings[i].rule_id == id);
+        assert!(of("MSI-RETURN-VALUE-3") && of("WIN32-EXIT-UNMAPPED"));
+        // the attempt with the log of the installer has its rows, too
+        let days: Vec<&str> = r.windows.iter().map(|w| &w.from[..10]).collect();
+        assert_eq!(days, ["2026-12-16", "2026-12-18"]);
+        // what the part says is not lost
+        for text in [
+            crate::render::markdown(&r),
+            crate::render::html(&r),
+            crate::render::llm(&r),
+        ] {
+            assert!(text.contains("Failed action: InstallFinalize."), "{text}");
+        }
+    }
+}
+
 /// A package nothing could be read from is no healthy device, and every output
 /// says so in the same words (#129).
 #[test]

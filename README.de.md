@@ -63,7 +63,9 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     evtx/ETL), `unit` (`line`, `record`, `event`), `lines`, `count`,
     `first`, `last`.
   - Befunde einer fehlgeschlagenen Installation stehen zusammen: der genaueste
-    ist der Hauptbefund, die anderen stehen darunter. Das JSON behält alle;
+    ist der Hauptbefund, die anderen stehen darunter. Versuche einer App, die
+    ohne Erfolg dazwischen mit demselben Exit-Code scheiterten, haben einen
+    gemeinsamen: den genauesten, der sie alle abdeckt. Das JSON behält alle;
     `belongs_to` (`finding`: Position in der Liste, `rule_id`) nennt den
     Hauptbefund, `parts` zählt dort die anderen auf. Die Zahlen in `summary`
     zählen Hauptbefunde, `belonging` den Rest.

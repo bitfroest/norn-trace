@@ -67,6 +67,14 @@
   command line and all reports. New exit code `3`: no blocker found, but an input
   could not be analysed. Of several inputs the readable ones are analysed, and the
   head names the others. JSON: `summary.analysed`, `summary.not_analysed`.
+- **An app that fails the same way again is one finding** (#138). Attempts with
+  the same exit code and no success in between have one main finding with the
+  right last date, the same as in the flow of the app. An MSI log that is left of
+  one attempt only gives a part of that finding; it made a second blocker before.
+  Two apps, two codes and failures before and after a success stay apart, and what
+  failed before the success is resolved. A part shows its assessment in the
+  Markdown report and on the command line, and the LLM export has the rows around
+  an attempt that only a part is about.
 - MSI-RETURN-VALUE-3 counts failed installations, not lines: the first action
   that fails counts, `ExecuteAction` and `INSTALL` behind it are evidence. The
   assessment names the action (#115).

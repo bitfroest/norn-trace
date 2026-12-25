@@ -617,6 +617,17 @@ pub fn build(noted: &[Noted], events: &[Event], local_only: bool, who: Who) -> V
         .collect()
 }
 
+/// Exit code of the installer, else the error code the agent reported. An
+/// HRESULT_FROM_WIN32 is the code in it.
+pub fn exit_code(a: &AppAttempt) -> Option<u32> {
+    let stage = a.stages.iter().find(|s| s.name == EXIT_CODE);
+    let exit = stage.and_then(|s| s.state.parse::<i64>().ok());
+    exit.map(|c| c as u32).or(a.error).map(|c| match c >> 16 {
+        0x8007 => c & 0xFFFF,
+        _ => c,
+    })
+}
+
 /// "Not detected after a successful installation", as the agent stores it.
 const NOT_DETECTED: u32 = 0x87D1_041C;
 
@@ -1027,6 +1038,18 @@ mod tests {
         assert_eq!(run("Detected"), Failed);
         // the check itself failed: nobody knows
         assert_eq!(run("NotComputed"), Unknown);
+    }
+
+    /// The agent writes a code of Windows as HRESULT, the installer as it is.
+    #[test]
+    fn the_same_code_in_both_ways_of_writing() {
+        let code = |c: i64| {
+            let lines = [check(), start("Install"), exit(c, "Failed"), end("Failed")];
+            exit_code(&agent(5, &cat(&lines)).attempts[0])
+        };
+        assert_eq!(code(1603), Some(1603));
+        assert_eq!(code(-2147023293), Some(1603));
+        assert_eq!(code(-2016345060), Some(0x87D1_041C));
     }
 
     #[test]

@@ -63,7 +63,9 @@ Since 0.4.0 the window and the CLI are in English.
     `provider` (evtx/ETL only), `unit` (`line`, `record`, `event`),
     `lines`, `count`, `first`, `last`.
   - Findings of one failed installation stand together: the most exact one is
-    the main finding, the others are under it. JSON keeps all of them;
+    the main finding, the others are under it. Attempts of an app that failed
+    with the same exit code, without a success in between, share one: the most
+    exact finding that covers all of them. JSON keeps all findings;
     `belongs_to` (`finding`: position in the list, `rule_id`) names the main
     one, `parts` lists the others there. The numbers in `summary` count main
     findings, `belonging` the rest.

@@ -444,6 +444,31 @@ pub(crate) fn push_note(h: &mut Hit, text: &str) {
     h.note.push_str(text);
 }
 
+/// A failed installation that is over although the app failed again: every hit is
+/// from before the last success. What came after it is judged on its own.
+fn earlier_failure(
+    r: &Rule,
+    events: &[Event],
+    flow: Option<&Flow>,
+    local_only: bool,
+    h: &Hit,
+) -> Option<(usize, String)> {
+    let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
+    if !app || r.def.installation.is_none() {
+        return None;
+    }
+    let good = flows::last_time_good(flow?)?;
+    let t = events.get(good)?.utc?;
+    let before = |&i: &usize| i < good && events[i].utc.is_some_and(|x| x <= t);
+    h.events.iter().all(before).then(|| {
+        let at = events[good].time_text(local_only).unwrap_or_default();
+        let words = format!(
+            "the app was installed or found at {at}; what came after that is judged on its own"
+        );
+        (good, words)
+    })
+}
+
 fn split_resolved(
     r: &Rule,
     events: &[Event],
@@ -482,8 +507,9 @@ fn split_resolved(
     let mut open = Vec::new();
     let mut done = Vec::new();
     let mut proof: Option<(usize, String)> = None;
+    let earlier = earlier_failure(r, events, flow, local_only, h);
     for i in judge {
-        match resolution(r, events, flow, &ok, local_only, i) {
+        match resolution(r, events, flow, &ok, local_only, i).or_else(|| earlier.clone()) {
             Some(p) => {
                 done.push(i);
                 if proof

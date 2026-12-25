@@ -449,6 +449,9 @@ fn run_analyze(
             }
             for x in f.parts.iter().filter_map(|&i| rep.findings.get(i)) {
                 println!("      also reported: {} ({}×)", x.title, x.count);
+                if !x.assessment.is_empty() {
+                    println!("        {}", x.assessment);
+                }
             }
         }
         if !mask {

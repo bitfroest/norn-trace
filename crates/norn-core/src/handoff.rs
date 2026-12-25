@@ -3,7 +3,7 @@
 //! Ordering is generic: age, a named app or update that failed, closeness in
 //! time to a blocker, component, frequency (docs/DESIGN.md).
 
-use crate::analyze::Analysis;
+use crate::analyze::{Analysis, Hit};
 use crate::assess::{is_historical, Standing};
 use crate::model::{first_line, instant_text, Event, Level, Severity};
 use chrono::{DateTime, Utc};
@@ -322,12 +322,17 @@ pub fn blocker_windows(
     mask: &dyn Fn(&str) -> String,
 ) -> Vec<Window> {
     let mut out = Vec::new();
-    for h in a
-        .hits
-        .iter()
-        .filter(|h| h.severity(&a.rules) == Severity::Blocker && h.belongs_to.is_none())
-        .take(10)
-    {
+    let blocker = |h: &&Hit| h.severity(&a.rules) == Severity::Blocker;
+    let main = (a.hits.iter().enumerate())
+        .filter(|(_, h)| h.belongs_to.is_none() && blocker(h))
+        .take(10);
+    // what belongs to it can be about a later attempt
+    let list = main.flat_map(|(i, h)| {
+        let parts = a.hits.iter().filter(move |x| x.belongs_to == Some(i));
+        std::iter::once((i, h)).chain(parts.filter(blocker).map(move |x| (i, x)))
+    });
+    let mut shown: Vec<(usize, DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+    for (main, h) in list {
         let r = &a.rules[h.rule];
         let Some(first) = h
             .events
@@ -341,6 +346,13 @@ pub fn blocker_windows(
         let Some(anchor) = first.utc else { continue };
         let from = anchor - chrono::Duration::minutes(minutes);
         let to = anchor + chrono::Duration::minutes(minutes);
+        let seen = |x: &(usize, DateTime<Utc>, DateTime<Utc>)| {
+            x.0 == main && (x.1..=x.2).contains(&anchor)
+        };
+        if shown.iter().any(seen) {
+            continue;
+        }
+        shown.push((main, from, to));
         let mut inside: Vec<&Event> = a
             .events
             .iter()

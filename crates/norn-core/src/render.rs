@@ -1129,6 +1129,9 @@ fn md_part(o: &mut String, f: &Finding) {
         f.first.as_deref().unwrap_or("?"),
         f.last.as_deref().unwrap_or("?")
     );
+    if !f.assessment.is_empty() {
+        let _ = writeln!(o, "{}\n", md_text(&f.assessment));
+    }
     for c in &f.codes {
         let _ = writeln!(
             o,

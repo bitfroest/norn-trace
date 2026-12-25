@@ -3,7 +3,10 @@
 //! last id seen on the same thread of the same file.
 
 use crate::attempts::{self, Noted, Signal};
-use crate::model::{Account, AppRelation, Elevated, Event, ExecContext, Flow, FlowStep, Stage};
+use crate::model::{
+    Account, AppAttempt, AppRelation, AttemptState, Elevated, Event, ExecContext, Flow, FlowStep,
+    Stage,
+};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
@@ -1137,6 +1140,30 @@ pub fn success_after(f: &Flow, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
         Some(t) if st.utc? <= t => None,
         _ => Some(st),
     }
+}
+
+/// Event of the last time the app was in the wanted state, whatever happened
+/// after it: found by a detection, or installed as only the log of its package
+/// tells. The detection before an uninstallation finds the app
+/// without a success, so with one only the attempts count.
+pub fn last_time_good(f: &Flow) -> Option<usize> {
+    if !is_app(f) {
+        return None;
+    }
+    let uninstall = |a: &AppAttempt| a.action.eq_ignore_ascii_case("uninstall");
+    let removed = f.attempts.iter().any(uninstall);
+    let found = (f.steps.iter())
+        .filter(|s| !removed && s.kind == "detection" && s.status == "Detected")
+        .map(|s| s.event);
+    let done = (f.attempts.iter())
+        .filter(|a| match a.state {
+            AttemptState::Succeeded => true,
+            AttemptState::Failed => false,
+            // the log of a package alone never shows the detection
+            AttemptState::Unknown => !a.by_agent && a.result_ok == Some(true),
+        })
+        .map(|a| a.last);
+    found.chain(done).max()
 }
 
 /// The last step of the app itself; a dependency that blocks it is none.

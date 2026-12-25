@@ -176,6 +176,14 @@ them it is left to the agent; after a restart of the agent it ends the one that
 was cut off (within an hour); one that the agent repeats within a minute without
 a start in its log is the same.
 
+Findings of failed attempts (`installs.rs`): attempts of one app with the same
+exit code and no success in between are the same failure and have one main
+finding, the most exact of those that report every one of them. What only some
+of the attempts show, as the failed action of the one MSI log that is left,
+stands under it. So the finding ends where the flow says that the app failed
+last. What failed before the last success of the app is a finding of its own, and
+resolved, also when the app failed again later.
+
 Series (`repeats.rs`): installations of one app, revision and session, 5 within
 7 days (`repeat` of the rule). Attempts of the package log alone are grouped by
 the name of the package and the user it ran as. If all of a series ended the same

@@ -3,6 +3,9 @@
 //! of its own. They are joined only where the lines belong to the same attempt
 //! of the same app; that something happened at the same time is not enough.
 //! Where that cannot be told, the findings stay apart.
+//!
+//! Attempts of one app that failed with the same exit code, without a success in
+//! between, are the same failure again and have one main finding.
 
 use crate::analyze::Hit;
 use crate::flows;
@@ -19,6 +22,10 @@ struct Span {
     to: usize,
     /// The installer reported a failure.
     failed: bool,
+    /// What it failed with; none if the logs do not tell.
+    code: Option<u32>,
+    /// The app was installed or found later on.
+    over: bool,
 }
 
 impl Span {
@@ -33,7 +40,7 @@ pub struct Attempts(HashMap<String, Vec<Span>>);
 impl Attempts {
     pub fn of(flows: &[Flow], events: &[Event]) -> Attempts {
         let starts = flows::package_starts(events);
-        let span = |a: &crate::model::AppAttempt| Span {
+        let span = |a: &crate::model::AppAttempt, success: Option<usize>| Span {
             // an attempt only the package knows is its exit code: it goes back
             // to the line where the package says that it started
             from: match starts.get(&a.last) {
@@ -42,11 +49,17 @@ impl Attempts {
             },
             to: a.last,
             failed: a.result_ok == Some(false),
+            code: crate::attempts::exit_code(a),
+            over: success.is_some_and(|s| s >= a.last),
         };
         let list = flows.iter().filter(|f| !f.attempts.is_empty());
         Attempts(
-            list.map(|f| (f.id.clone(), f.attempts.iter().map(span).collect()))
-                .collect(),
+            list.map(|f| {
+                let success = flows::last_time_good(f);
+                let spans = f.attempts.iter().map(|a| span(a, success));
+                (f.id.clone(), spans.collect())
+            })
+            .collect(),
         )
     }
 
@@ -169,27 +182,77 @@ fn named_by(
     }
 }
 
-/// Part the hits so that the lines of a failed attempt a more exact finding
-/// explains stand in a hit of their own. Before the assessment: each part is
-/// judged by its own lines.
-pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
-    // the main finding of an attempt: the most severe ones, of these the most
-    // exact, of these the first
-    let mut main: HashMap<(&str, usize), (crate::model::Severity, Exactness, usize)> =
-        HashMap::new();
-    for h in hits.iter() {
+/// What a hit is worth as the main finding: the most severe one, of these the
+/// most exact, of these the first rule.
+type Worth = (crate::model::Severity, Exactness, usize);
+
+/// The main finding of one attempt.
+struct Main {
+    worth: Worth,
+    /// Rules that report only some of the attempts it stands for.
+    partly: BTreeSet<usize>,
+}
+
+/// The main finding per app and failed attempt. Attempts that failed the same way
+/// have one together: the best of those that report every one of them, so that it
+/// ends where the app failed last.
+fn mains<'a>(
+    rules: &[Rule],
+    attempts: &'a Attempts,
+    hits: &[Hit],
+) -> HashMap<(&'a str, usize), Main> {
+    // app -> what is reported, with the attempts it is reported for
+    let mut reports: BTreeMap<&str, BTreeMap<Worth, BTreeSet<usize>>> = BTreeMap::new();
+    for h in hits {
         let (Some(app), Some(level)) = (&h.subject, rules[h.rule].def.installation) else {
             continue;
         };
-        for i in h.events.iter().filter_map(|&e| attempts.failed_at(app, e)) {
-            let Some((app, _)) = attempts.0.get_key_value(app.as_str()) else {
-                continue;
-            };
-            let own = (h.severity(rules), level, h.rule);
-            let best = main.entry((app.as_str(), i)).or_insert(own);
-            *best = own.min(*best);
+        let Some((app, _)) = attempts.0.get_key_value(app.as_str()) else {
+            continue;
+        };
+        let own: BTreeSet<usize> = (h.events.iter())
+            .filter_map(|&e| attempts.failed_at(app, e))
+            .collect();
+        if !own.is_empty() {
+            let worth = (h.severity(rules), level, h.rule);
+            let of_app = reports.entry(app.as_str()).or_default();
+            of_app.entry(worth).or_default().extend(own);
         }
     }
+    let mut out = HashMap::new();
+    for (app, reports) in reports {
+        let spans = &attempts.0[app];
+        let mut series: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
+        for &i in reports.values().flatten() {
+            // without a code nothing says that it is the same failure
+            let alone = spans[i].code.is_none().then_some(i);
+            let key = (spans[i].code, spans[i].over, alone);
+            series.entry(key).or_default().insert(i);
+        }
+        for all in series.into_values() {
+            let partly = |of: &BTreeSet<usize>| !of.is_disjoint(&all) && !all.is_subset(of);
+            let together = reports.iter().find(|(_, of)| all.is_subset(of));
+            for &i in &all {
+                let own = || reports.iter().find(|(_, of)| of.contains(&i));
+                let Some((&worth, _)) = together.or_else(own) else {
+                    continue;
+                };
+                let partly = (reports.iter())
+                    .filter(|(_, of)| together.is_some() && partly(of))
+                    .map(|(w, _)| w.2)
+                    .collect();
+                out.insert((app, i), Main { worth, partly });
+            }
+        }
+    }
+    out
+}
+
+/// Part the hits so that the lines of a failed attempt another finding explains
+/// stand in a hit of their own. Before the assessment: each part is judged by its
+/// own lines.
+pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
+    let main = mains(rules, attempts, hits);
     let mut parts = Vec::new();
     for h in hits.iter_mut() {
         let (Some(app), Some(level)) = (h.subject.clone(), rules[h.rule].def.installation) else {
@@ -198,25 +261,33 @@ pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
         let (severity, rule) = (h.severity(rules), h.rule);
         let under = |e: usize| {
             let i = attempts.failed_at(&app, e)?;
-            let (s, l, r) = main.get(&(app.as_str(), i))?;
-            // something more exact than the main finding is not hidden behind it
-            (*r != rule && *l <= level && *s <= severity).then_some(*r)
+            let m = main.get(&(app.as_str(), i))?;
+            let (s, l, r) = m.worth;
+            // something more exact than the main finding is not hidden behind it,
+            // unless it knows only some of the attempts
+            (r != rule && s <= severity && (l <= level || m.partly.contains(&rule))).then_some(r)
         };
-        let mut by_main: BTreeMap<Option<usize>, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        // a failure before the last success is another one than what came after it
+        let over = |e: usize| {
+            let i = attempts.failed_at(&app, e);
+            i.is_some_and(|i| attempts.0[&app][i].over)
+        };
+        let key = |e: usize| (under(e), over(e));
+        let mut by_main: BTreeMap<_, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
         for &e in &h.events {
-            by_main.entry(under(e)).or_default().0.push(e);
+            by_main.entry(key(e)).or_default().0.push(e);
         }
-        if by_main.keys().all(Option::is_none) {
+        if by_main.len() == 1 && by_main.keys().all(|k| k.0.is_none()) {
             continue;
         }
         for &e in &h.also {
-            let key = Some(under(e)).filter(|k| by_main.contains_key(k));
+            let key = Some(key(e)).filter(|k| by_main.contains_key(k));
             let key = key.or_else(|| by_main.keys().next().copied());
             if let Some(p) = key.and_then(|k| by_main.get_mut(&k)) {
                 p.1.push(e);
             }
         }
-        let mut list = by_main.into_iter().map(|(under, (events, also))| Hit {
+        let mut list = by_main.into_iter().map(|((under, _), (events, also))| Hit {
             count: events.len(),
             events,
             also,
@@ -290,12 +361,17 @@ mod tests {
         ])
     }
     fn agent_end(day: u32, exit: u32, result: &str) -> Vec<Event> {
-        log("appworkload", "AppWorkload.log", day, "10:09", &[
-            format!("[Win32App] lpExitCode {exit}"),
-            format!("[Win32App] Admin did NOT set mapping for lpExitCode: {exit} of app: x"),
-            format!("[Win32App] lpExitCode is defined as {result}"),
-            format!("[Win32App][ExecutionActionHandler] Handler completed with action status: {result}."),
-        ])
+        let mut lines = vec![format!("[Win32App] lpExitCode {exit}")];
+        if exit != 0 {
+            lines.push(format!(
+                "[Win32App] Admin did NOT set mapping for lpExitCode: {exit} of app: x"
+            ));
+        }
+        lines.push(format!("[Win32App] lpExitCode is defined as {result}"));
+        lines.push(format!(
+            "[Win32App][ExecutionActionHandler] Handler completed with action status: {result}."
+        ));
+        log("appworkload", "AppWorkload.log", day, "10:09", &lines)
     }
     /// `names`: a file the toolkit gives the installer for its log.
     fn toolkit(n: u32, day: u32, names: &str, exit: u32) -> Vec<Event> {
@@ -406,35 +482,215 @@ mod tests {
         );
     }
 
-    /// Another attempt of the same app has a main finding of its own.
+    /// The attempts that failed with the same code are one finding, although only
+    /// one of them left the log of the installer (#138).
     #[test]
-    fn every_attempt_has_its_own_main_finding() {
+    fn the_same_failure_again_is_one_finding() {
+        for with_log in [16, 18, 20] {
+            let mut all = Vec::new();
+            for day in [16, 18, 20] {
+                all.push(agent_start(1, day));
+                all.push(toolkit(1, day, "app_msi.log", 1603));
+                all.push(agent_end(day, 1603, "Failed"));
+            }
+            all.push(msi("Logs/app_msi.log", with_log, "10:02", ""));
+            let r = rows(all);
+            assert_eq!(
+                short(&r),
+                [
+                    (ACTION, 1, Some(CODE)),
+                    (TOOLKIT, 3, Some(CODE)),
+                    (CODE, 9, None),
+                    (AGENT, 3, Some(CODE)),
+                ],
+                "{with_log}"
+            );
+            let code = r.iter().find(|x| x.rule == CODE).unwrap();
+            assert_eq!(code.standing, Standing::Recurring);
+        }
+        // every attempt has its log: the failed action explains them all
         let mut all = Vec::new();
-        for day in [16, 18, 20] {
+        for day in [16, 18] {
+            let name = format!("app_{day}.log");
             all.push(agent_start(1, day));
-            all.push(toolkit(1, day, "app_msi.log", 1603));
+            all.push(toolkit(1, day, &name, 1603));
+            all.push(agent_end(day, 1603, "Failed"));
+            all.push(msi(&format!("Logs/{name}"), day, "10:02", ""));
+        }
+        let r = rows(all);
+        assert_eq!(short(&r)[0], (ACTION, 2, None));
+        assert!(r[1..].iter().all(|x| x.main.as_deref() == Some(ACTION)));
+    }
+
+    /// Other codes are other failures, also between two equal ones.
+    #[test]
+    fn another_exit_code_is_another_finding() {
+        let mut all = Vec::new();
+        for (day, code) in [(16, 1603), (18, 60001), (20, 1603)] {
+            all.push(agent_start(1, day));
+            all.push(toolkit(1, day, "app_msi.log", code));
+            all.push(agent_end(day, code, "Failed"));
+        }
+        all.push(msi("Logs/app_msi.log", 20, "10:02", ""));
+        let r = rows(all);
+        assert_eq!(
+            short(&r),
+            [
+                (ACTION, 1, Some(CODE)),
+                ("PSADT-EXIT-60001", 3, None),
+                (TOOLKIT, 2, Some(CODE)),
+                (CODE, 6, None),
+                (AGENT, 1, Some("PSADT-EXIT-60001")),
+                (AGENT, 2, Some(CODE)),
+            ]
+        );
+    }
+
+    /// The same code of two apps is two findings.
+    #[test]
+    fn two_apps_stay_apart() {
+        let mut all = Vec::new();
+        for (n, day) in [(1, 16), (2, 18), (1, 20)] {
+            all.push(agent_start(n, day));
+            all.push(toolkit(n, day, &format!("app{n}_msi.log"), 1603));
             all.push(agent_end(day, 1603, "Failed"));
         }
-        // only the first one left its log
-        all.push(msi("Logs/app_msi.log", 16, "10:02", ""));
+        all.push(msi("Logs/app1_msi.log", 20, "10:02", ""));
+        let r = rows(all);
+        let main = |n: u32| -> Vec<(&str, usize)> {
+            let own = (r.iter()).filter(|x| x.app == Some(app(n)) && x.main.is_none());
+            own.map(|x| (x.rule.as_str(), x.count)).collect()
+        };
+        assert_eq!(main(1), [(CODE, 6)]);
+        assert_eq!(main(2), [(CODE, 3)]);
+    }
+
+    /// What failed before a success is over, what failed after it is new.
+    #[test]
+    fn a_success_in_between_keeps_them_apart() {
+        let found = |day: u32| {
+            log("appworkload", "AppWorkload.log", day, "10:10", &[format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: Detected.", app(1))])
+        };
+        let mut all = vec![found(18), msi("Logs/app_msi.log", 20, "10:02", "")];
+        for (day, code, result) in [
+            (16, 1603, "Failed"),
+            (18, 0, "Success"),
+            (20, 1603, "Failed"),
+        ] {
+            all.push(agent_start(1, day));
+            all.push(toolkit(1, day, "app_msi.log", code));
+            all.push(agent_end(day, code, result));
+        }
         let r = rows(all);
         assert_eq!(
             short(&r),
             [
                 (ACTION, 1, None),
                 (TOOLKIT, 1, Some(ACTION)),
-                (TOOLKIT, 2, Some(CODE)),
+                (TOOLKIT, 1, Some(CODE)),
+                (CODE, 3, None),
                 (CODE, 3, Some(ACTION)),
-                (CODE, 6, None),
                 (AGENT, 1, Some(ACTION)),
-                (AGENT, 2, Some(CODE)),
+                (AGENT, 1, Some(CODE)),
             ]
         );
-        // each part is judged by its own lines
-        let code: Vec<Standing> = (r.iter().filter(|x| x.rule == CODE))
-            .map(|x| x.standing)
+        for x in &r {
+            let old = x.main.as_deref() == Some(CODE) || x.rule == CODE && x.main.is_none();
+            assert_eq!(x.standing == Standing::Resolved, old, "{x:?}");
+        }
+    }
+
+    /// Without an exit code nothing says that it is the same failure.
+    #[test]
+    fn failures_without_a_code_stay_apart() {
+        const NEWER: &str = "MSI-NEWER-VERSION";
+        let newer = "MSI (s) (A8:BC) [10:02:01:000]: Product: Contoso Tool -- A newer version of Contoso Tool is already installed.\nAction ended 10:02:01: NewerVersionInstalled. Return value 3.\n";
+        let mut all = Vec::new();
+        for day in [16, 18] {
+            let name = format!("app_{day}.log");
+            all.push(agent_start(1, day));
+            all.push(toolkit(1, day, &name, 0)[..3].to_vec());
+            all.push(msi(&format!("Logs/{name}"), day, "10:02", newer));
+            all.push(log("appworkload", "AppWorkload.log", day, "10:09", &[
+                "[Win32App][ExecutionActionHandler] Handler completed with action status: Failed.".into(),
+            ]));
+        }
+        // the first one ran a second package, and that failed for another reason
+        all.push(toolkit(1, 16, "second.log", 0)[..3].to_vec());
+        all.push(msi("Logs/second.log", 16, "10:04", ""));
+        assert_eq!(
+            short(&rows(all)),
+            [
+                (NEWER, 1, None),
+                (NEWER, 1, Some(ACTION)),
+                (ACTION, 1, None),
+            ]
+        );
+    }
+
+    /// The detection before an uninstallation finds the app, and that is no
+    /// success: the same uninstallation failed twice.
+    #[test]
+    fn the_app_an_uninstallation_finds_is_no_success() {
+        let mut all = Vec::new();
+        for day in [16, 18] {
+            let mut start = agent_start(1, day);
+            for e in &mut start {
+                e.message = e.message.replace("type: Install", "type: Uninstall");
+            }
+            let found = log("appworkload", "AppWorkload.log", day, "09:50", &[format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: Detected.", app(1))]);
+            all.extend([found, start, agent_end(day, 1603, "Failed")]);
+        }
+        let r = rows(all);
+        assert_eq!(short(&r), [(CODE, 4, None), (AGENT, 2, Some(CODE))]);
+        assert!(r.iter().all(|x| x.standing.is_active()), "{r:?}");
+    }
+
+    /// A success only the log of the package tells parts them as well.
+    #[test]
+    fn a_success_the_agent_does_not_show_keeps_them_apart() {
+        let mut good = toolkit(1, 18, "app_msi.log", 0);
+        for e in &mut good {
+            e.message = e.message.replace("install failed", "install completed");
+        }
+        let r = rows(vec![
+            toolkit(1, 16, "app_msi.log", 1603),
+            good,
+            toolkit(1, 20, "app_msi.log", 1603),
+        ]);
+        let code: Vec<_> = (r.iter())
+            .filter(|x| x.main.is_none())
+            .map(|x| (x.rule.as_str(), x.count, x.standing))
             .collect();
-        assert_eq!(code, [Standing::Active, Standing::Recurring]);
+        assert_eq!(
+            code,
+            [(CODE, 1, Standing::Active), (CODE, 1, Standing::Resolved)]
+        );
+    }
+
+    /// A part stands under the finding of its own attempt, not under the other
+    /// one of the same rule.
+    #[test]
+    fn a_part_belongs_to_the_finding_with_its_attempt() {
+        let mut good = toolkit(1, 18, "app_msi.log", 0);
+        for e in &mut good {
+            e.message = e.message.replace("install failed", "install completed");
+        }
+        let all = [
+            toolkit(1, 16, "app_msi.log", 1603),
+            good,
+            toolkit(1, 20, "app_msi.log", 1603),
+        ];
+        let (rules, _, hits) = judged(all.concat(), None);
+        let parts: Vec<&Hit> = (hits.iter())
+            .filter(|h| rules[h.rule].def.id == TOOLKIT)
+            .collect();
+        assert_eq!(parts.len(), 2);
+        for h in parts {
+            let main = &hits[h.belongs_to.expect("a main finding")];
+            assert_eq!(main.events, h.events);
+            assert_eq!(main.standing, h.standing);
+        }
     }
 
     #[test]
