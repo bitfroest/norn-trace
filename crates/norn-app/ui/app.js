@@ -983,14 +983,14 @@ function renderGlobal() {
     }
     if (f.count > r.hits.filter((x) => x.id === f.id).length) h += `<div class="muted gs-hit">… more in this file</div>`;
   }
-  if (!r.files.length) h += '<p class="muted" style="padding:6px">No hits.</p>';
+  if (!r.files.length) h += '<p class="muted note">No hits.</p>';
   $("ex-tree").innerHTML = h;
 }
 
 async function runGlobalSearch() {
   const q = $("ex-gsearch").value.trim();
   if (!q) { ex.gres = null; renderTree(); return; }
-  $("ex-tree").innerHTML = '<p class="muted" style="padding:6px">searching all files …</p>';
+  $("ex-tree").innerHTML = '<p class="muted note">searching all files …</p>';
   try {
     ex.gres = await invoke("explorer_search_all", { text: q });
   } catch (e) {
@@ -1023,7 +1023,7 @@ function renderTree() {
     }
     return h + "</ul>";
   };
-  $("ex-tree").innerHTML = items.length ? node(root) : '<p class="muted" style="padding:6px">No files.</p>';
+  $("ex-tree").innerHTML = items.length ? node(root) : '<p class="muted note">No files.</p>';
 }
 $("ex-filter").addEventListener("input", renderTree);
 $("ex-only").addEventListener("change", renderTree);
@@ -1134,12 +1134,15 @@ $("ex-scroll").addEventListener("scroll", () => {
   exQueued = true;
   requestAnimationFrame(() => { exQueued = false; renderReader(); });
 });
-window.addEventListener("resize", () => { if (current === "explorer") { renderReader(); renderMap(); } });
+window.addEventListener("resize", () => { if (current === "explorer") renderReader(); });
+// The marks are placed in pixels: again when the bar gets another height, also
+// when the view is shown after a file was loaded while it was hidden.
+new ResizeObserver(() => renderMap()).observe($("ex-map"));
 
 function renderMap() {
   const map = $("ex-map");
-  if (!ex.meta || !ex.meta.total) { map.innerHTML = ""; return; }
-  const h = map.clientHeight || 1;
+  const h = map.clientHeight;
+  if (!h || !ex.meta || !ex.meta.total) { map.innerHTML = ""; return; }
   const tot = ex.meta.total;
   const marks = new Map(); // pixel -> severity (worst wins)
   const rank = { blocker: 0, warning: 1, context: 2 };
@@ -1148,10 +1151,16 @@ function renderMap() {
     if (!marks.has(y) || rank[sev] < rank[marks.get(y)]) marks.set(y, sev);
   }
   const hits = new Set(ex.hits.slice(0, 20000).map((p) => Math.floor((p / tot) * (h - 2))));
-  let html = '<div class="vp" id="ex-vp"></div>';
-  for (const y of hits) html += `<i class="hit" style="top:${y}px"></i>`;
-  for (const [y, sev] of marks) html += `<i class="${sev}" style="top:${y}px"></i>`;
-  map.innerHTML = html;
+  map.innerHTML = '<div class="vp" id="ex-vp"></div>';
+  // The policy of the window drops style attributes in HTML; element.style works.
+  const add = (cls, y) => {
+    const i = document.createElement("i");
+    i.className = cls;
+    i.style.top = y + "px";
+    map.appendChild(i);
+  };
+  for (const y of hits) add("hit", y);
+  for (const [y, sev] of marks) add(sev, y);
   renderViewport();
 }
 function renderViewport() {

@@ -297,3 +297,10 @@ data, no per-file code). Locations: Patch My PC, "Log Reference Guide"
 - Other `timestamp | text` logs in these folders (e.g. custom remediation
   logs) are read by the generic plain-text reader (ISO/US/German timestamps).
 - Masking: `Context:<host>$` and `Device name:` → host, `Context:<domain>\<user>` → user.
+
+## Window (crates/norn-app)
+
+- The policy in `tauri.conf.json` allows styles only from `app.css`. A style
+  attribute in HTML that `app.js` writes is dropped without a message in the
+  window: use a class, or `element.style` for values that are computed.
+  `scripts/check.sh ui` refuses the attribute.

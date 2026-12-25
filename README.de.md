@@ -348,7 +348,10 @@ cargo build --release --manifest-path crates/norn-app/Cargo.toml
 
 `scripts/check.sh` führt fmt, clippy (`-D warnings`), die Tests, den Linux-Build
 und einen Windows-Cross-Build (`cargo xwin`) aus. Das Frontend des Fensters ist
-reines HTML/CSS/JS in `crates/norn-app/ui/` (kein npm, kein Build-Schritt).
+reines HTML/CSS/JS in `crates/norn-app/ui/` (kein npm, kein Build-Schritt). Seine
+Tests in `crates/norn-app/ui-test/` (`scripts/check.sh ui`) laufen in einem Chrome
+ohne Fenster unter den Regeln des Fensters; sie brauchen Node 22 und Chrome oder
+Chromium und werden ohne sie übersprungen.
 
 Aufbau: `crates/norn-core` (Engine, ohne GUI), `crates/norn-cli` (Konsole),
 `crates/norn-app` (Tauri-2-Fenster).

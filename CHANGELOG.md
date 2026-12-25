@@ -88,6 +88,10 @@
   assessment names the action (#115).
 
 ### Fixed
+- The marks in the bar beside the text of the Explorer sit at the height of their
+  rows. All of them lay on top of each other at the upper end, because the policy of
+  the window drops style attributes in HTML. They also stay right when the file was
+  loaded while another view was shown (#130).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).

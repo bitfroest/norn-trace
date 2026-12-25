@@ -1,0 +1,255 @@
+// Test of the window frontend in a headless Chrome, without npm packages.
+//   node crates/norn-app/ui-test/run.mjs [WORD]     only tests whose name has WORD
+//   node crates/norn-app/ui-test/run.mjs --browser  only say which browser is used
+// Needs Node 22 or later and Chrome or Chromium (CHROME=path if it is not in
+// PATH). The files of ../ui are served with the policy of tauri.conf.json, the
+// Tauri side is a mock with invented data. Exit status 1 if a test fails.
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+
+const APP = join(import.meta.dirname, "..");
+const CSP = JSON.parse(readFileSync(join(APP, "tauri.conf.json"), "utf8")).app.security.csp;
+const MIN_WIDTH = JSON.parse(readFileSync(join(APP, "tauri.conf.json"), "utf8")).app.windows[0].minWidth;
+
+function findChrome() {
+  if (process.env.CHROME) return process.env.CHROME;
+  for (const n of ["google-chrome", "chromium", "chromium-browser", "google-chrome-stable"])
+    for (const d of (process.env.PATH || "").split(delimiter)) if (existsSync(join(d, n))) return join(d, n);
+  // the one Playwright has brought along
+  const cache = join(homedir(), ".cache", "ms-playwright");
+  for (const v of existsSync(cache) ? readdirSync(cache).filter((d) => /^chromium-/.test(d)).sort().reverse() : [])
+    for (const d of ["chrome-linux64", "chrome-linux"]) if (existsSync(join(cache, v, d, "chrome"))) return join(cache, v, d, "chrome");
+  throw new Error("no Chrome found (set CHROME)");
+}
+
+if (process.argv[2] === "--browser") { console.log(findChrome()); process.exit(0); }
+
+// ---------- the mock of the Tauri side; runs in the page before app.js
+function mock() {
+  const calls = [];
+  const held = []; // open file dialogs: { cmd, args, resolve, reject }
+  const total = 1000;
+  const report = (name) => ({
+    masked: true, coords: [], findings: [], flows: [], remediations: [], timeline: [], key_events: [], areas: [],
+    gaps: [], device: [], sources: [], archives: [], clusters: [],
+    summary: { verdict: name, events: 5, files: 1, duration_ms: 1, blockers: 0, warnings: 0, context: 0, active_blockers: 0,
+      active_warnings: 0, flows_failed: 0, flows_failed_historical: 0, belonging: 0, coverage: "", time_note: "" },
+  });
+  let open = null;
+  const cmds = {
+    hello: () => ({ version: "0.0.0", startup: null, codes: 1 }),
+    open_paths: ({ args }) => (open = report(args.paths[0])),
+    set_mask: ({ masked }) => (open = { ...open, masked }),
+    coords_real: () => [], mask_map: () => [], log_sources: () => [],
+    log_query: () => ({ total: 0, offset: 0, rows: [] }),
+    explorer_tree: () => [{ id: 0, path: "logs/sample.log", size: 1, kind: "text", status: "", events: 0, blocker: 1, warning: 1, gap: false }],
+    explorer_open: () => ({ total, path: "logs/sample.log", mode: "text", note: "", truncated: false,
+      marks: [[0, "context"], [250, "warning"], [500, "blocker"], [999, "warning"]] }),
+    explorer_rows: ({ offset, limit }) => Array.from({ length: Math.min(limit, total - offset) }, (_, i) =>
+      ({ line: offset + i + 1, level: "info", mark: null, text: "row " + (offset + i + 1) })),
+    explorer_pos: ({ line }) => line - 1,
+    explorer_detail: ({ pos }) => ({ line: pos + 1, event: null, text: "row", findings: [], codes: [] }),
+    explorer_search: () => [100, 750],
+    explorer_search_all: () => ({ files: [], hits: [], needles: [{ text: "x", form: "as typed" }], searched: 1, truncated: false }),
+    evlog_load: () => ({ records: 0, files: 0, errors: 0, truncated: false, levels: [0, 0, 0, 0, 0, 0], providers: [] }),
+    evlog_query: () => ({ total: 0, offset: 0, rows: [] }),
+  };
+  const DIALOGS = ["export", "pick_input", "load_names"];
+  const listeners = {};
+  window.__TAURI__ = {
+    core: { invoke: (cmd, args) => {
+      calls.push({ cmd, args });
+      if (DIALOGS.includes(cmd)) return new Promise((resolve, reject) => held.push({ cmd, args, resolve, reject }));
+      if (!cmds[cmd]) return Promise.reject("mock: no command " + cmd);
+      return Promise.resolve().then(() => cmds[cmd](args || {}));
+    } },
+    event: { listen: (n, f) => { listeners[n] = f; return Promise.resolve(() => {}); } },
+  };
+  window.MOCK = { calls, held, cmds, listeners, violations: [], errors: [] };
+  document.addEventListener("securitypolicyviolation", (e) => MOCK.violations.push(`${e.violatedDirective} line ${e.lineNumber}`));
+  window.addEventListener("error", (e) => MOCK.errors.push(e.message));
+  window.addEventListener("unhandledrejection", (e) => MOCK.errors.push("unhandled: " + e.reason));
+}
+
+// ---------- helpers that run in the page
+function helpers() {
+  window.tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+  window.byId = (id) => document.getElementById(id);
+  // opens a package; a failure in between must not go unnoticed
+  window.load = async (name) => { await openPaths([name]); if (byId("status").classList.contains("error")) throw new Error(statusText()); };
+  window.view = async (v) => { document.querySelector(`#nav [data-view=${v}]`).click(); await tick(60); };
+  window.exportAs = async (fmt) => { byId("export-btn").click(); document.querySelector(`#export-menu [data-fmt=${fmt}]`).click(); await tick(); };
+  window.statusText = () => (byId("status").hidden ? "" : byId("status").textContent);
+  // marks of the jump bar: [class, distance to the place of the row in px]; a
+  // mark is 3 px high and stays inside the bar, so up to 4 px are right
+  window.markOffsets = () => {
+    const height = byId("ex-map").clientHeight;
+    const rows = { context: [0], warning: [250, 999], blocker: [500], hit: [100, 750] };
+    const seen = { context: 0, warning: 0, blocker: 0, hit: 0 };
+    return [...document.querySelectorAll("#ex-map i")].map((i) => {
+      const row = rows[i.className][seen[i.className]++];
+      return [i.className, Math.round(i.offsetTop - (row / 1000) * height)];
+    });
+  };
+  const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const lum = (c) => rgb(c).map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  window.contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+}
+
+// ---------- tests: name -> function in the page; it returns a list of faults
+const tests = {
+  "marks sit at the height of their rows": { run: async () => {
+    const bad = [];
+    const check = (when, n) => {
+      const m = markOffsets();
+      if (m.length !== n) bad.push(`${when}: ${m.length} marks instead of ${n}`);
+      for (const [c, d] of m) if (Math.abs(d) > 4) bad.push(`${when}: ${c} is ${d} px off`);
+    };
+    await load("a.zip");
+    await view("explorer");
+    await openFile(0);
+    await tick(60);
+    check("after opening", 4);
+    byId("ex-search").value = "row";
+    await runSearch();
+    await tick(60);
+    check("after a search", 6);
+    // the file is opened again while another view is shown
+    await view("findings");
+    byId("mask").click();
+    await tick(100);
+    await view("explorer");
+    check("after Mask in another view", 6);
+    byId("explorer").querySelector(".ex-head").style.height = "300px";
+    await tick(100);
+    check("after the bar got smaller", 6);
+    return bad;
+  } },
+  "short messages in the file tree keep their padding": { run: async () => {
+    const bad = [];
+    const check = (what) => {
+      const p = document.querySelector("#ex-tree > p");
+      if (!p) { bad.push(what + ": no message"); return; }
+      const got = getComputedStyle(p).padding;
+      if (got !== "6px") bad.push(`${what}: padding ${got}`);
+    };
+    await load("a.zip");
+    await view("explorer");
+    byId("ex-filter").value = "nothing"; renderTree(); check("No files");
+    byId("ex-gsearch").value = "x";
+    const done = runGlobalSearch(); check("searching");
+    await done; check("No hits");
+    return bad;
+  } },
+  "the policy blocks nothing the window writes": { run: async () => {
+    await load("a.zip");
+    for (const b of document.querySelectorAll("#nav button")) await view(b.dataset.view);
+    await openFile(0);
+    byId("ex-gsearch").value = "x"; await runGlobalSearch();
+    await tick(100);
+    return MOCK.violations;
+  } },
+};
+
+// ---------- Chrome over the DevTools protocol
+class Page {
+  static async open(port, url) {
+    const r = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" });
+    const p = new Page();
+    p.target = await r.json();
+    p.ws = new WebSocket(p.target.webSocketDebuggerUrl);
+    p.id = 0; p.wait = new Map(); p.loaded = null;
+    p.ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      if (d.id) { p.wait.get(d.id)(d); p.wait.delete(d.id); } else if (d.method === "Page.loadEventFired") p.loaded?.();
+    };
+    await new Promise((ok, no) => { p.ws.onopen = ok; p.ws.onerror = no; });
+    await p.send("Page.enable");
+    await p.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${mock})();(${helpers})();` });
+    p.url = url;
+    return p;
+  }
+  send(method, params = {}) {
+    const id = ++this.id;
+    return new Promise((ok, no) => {
+      this.wait.set(id, (d) => (d.error ? no(new Error(`${method}: ${d.error.message}`)) : ok(d.result)));
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async size(width) { await this.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false }); }
+  async load() {
+    const done = new Promise((ok) => { this.loaded = ok; });
+    await this.send("Page.navigate", { url: this.url });
+    await done;
+    await this.eval("tick(50)");
+  }
+  async eval(expression) {
+    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  }
+  async close(port) { this.ws.close(); await fetch(`http://127.0.0.1:${port}/json/close/${this.target.id}`); }
+}
+
+const TYPES = { html: "text/html", css: "text/css", js: "text/javascript" };
+const server = createServer((q, s) => {
+  const name = q.url === "/" ? "index.html" : q.url.slice(1);
+  if (!/^(index\.html|app\.css|app\.js)$/.test(name)) { s.writeHead(404).end(); return; }
+  s.writeHead(200, { "content-type": TYPES[name.split(".").pop()] + "; charset=utf-8", "content-security-policy": CSP });
+  s.end(readFileSync(join(APP, "ui", name)));
+});
+await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+const url = `http://127.0.0.1:${server.address().port}/`;
+const profile = mkdtempSync(join(tmpdir(), "norn-ui-test-"));
+const chrome = spawn(findChrome(), ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
+  "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+let failed = 0, ran = 0;
+try {
+  const port = await new Promise((ok, no) => {
+    let out = "";
+    const late = setTimeout(() => no(new Error("Chrome did not start: " + out.slice(-400))), 30000);
+    chrome.on("error", no);
+    chrome.stderr.on("data", (d) => {
+      out += d;
+      const m = out.match(/DevTools listening on ws:\/\/[^:]+:(\d+)/);
+      if (m) { clearTimeout(late); ok(Number(m[1])); }
+    });
+  });
+  const word = process.argv[2] || "";
+  for (const [name, t] of Object.entries(tests)) {
+    if (!name.includes(word)) continue;
+    ran++;
+    const page = await Page.open(port, url);
+    let faults;
+    try {
+      await page.size(t.width || 1360);
+      await page.load();
+      if (t.keys) {
+        await page.eval(`(async () => { await load("a.zip"); document.activeElement.blur(); getSelection().collapse(document.body, 0);
+          MOCK.focus = []; MOCK.focusAt = [];
+          document.addEventListener("focusin", (e) => { const r = e.target.getBoundingClientRect(), name = e.target.id || e.target.dataset.view;
+            MOCK.focus.push(name); MOCK.focusAt.push({ name, top: r.top, bottom: r.bottom, left: r.left }); }); })()`);
+        for (let i = 0; i < 16; i++) for (const type of ["rawKeyDown", "keyUp"])
+          await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      }
+      faults = await page.eval(`(${t.run})()`);
+      faults.push(...(await page.eval("MOCK.errors")));
+    } catch (e) { faults = [String(e.message)]; }
+    await page.close(port);
+    if (faults.length) failed++;
+    console.log(`${faults.length ? "FAIL" : "ok  "} ${name}`);
+    for (const f of faults.slice(0, 12)) console.log("     " + f);
+  }
+} finally {
+  const gone = new Promise((ok) => chrome.on("exit", ok));
+  if (chrome.exitCode === null && chrome.kill()) await gone;
+  server.close(); server.closeAllConnections();
+  // helpers of Chrome may still write for a moment; a folder left behind is no fault of the window
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch (e) { console.log(`(left behind: ${profile}, ${e.code})`); }
+}
+console.log(`${ran - failed} of ${ran} window tests passed`);
+process.exitCode = failed || !ran ? 1 : 0;
