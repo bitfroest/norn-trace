@@ -880,6 +880,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::installs::join(&rules, &attempts, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
     crate::action::sort(&mut hits);
+    phase("assessment", &mut t);
     let judged = crate::evidence::judge(
         &crate::evidence::Package {
             rules: &rules,
