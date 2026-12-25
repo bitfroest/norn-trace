@@ -3,6 +3,7 @@
 use crate::action::{Counted, Need};
 use crate::analyze::Analysis;
 use crate::assess::Standing;
+use crate::certainty::TimeBasis;
 use crate::codes;
 use crate::model::{
     first_line, BelongsTo, CodeInfo, Event, Evidence, ExecContext, Finding, Flow, Gap, Level,
@@ -237,6 +238,8 @@ pub struct ClusterOut {
 pub struct TimelineRow {
     pub event: usize,
     pub time: Option<String>,
+    /// What `time` rests on.
+    pub time_basis: TimeBasis,
     pub severity: String,
     pub source: String,
     pub subject: Option<String>,
@@ -566,6 +569,7 @@ pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
         },
         line: e.line,
         time: fmt_time(a, idx),
+        time_basis: TimeBasis::of(e),
         source: origin(a, idx, masked),
         text: crate::model::cut(&text, 1200),
     }
@@ -687,6 +691,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
         let (confidence, confidence_reason) =
             crate::assess::with_gaps(crate::assess::confidence(r, h), &gaps);
+        let uncertain_order = crate::certainty::uncertain_order(a, h, masked);
+        let mut assessment = match h.note.is_empty() {
+            true => r.def.reason.clone(),
+            false => crate::later::finish(&m(&h.note)),
+        };
+        if let Some(x) = &uncertain_order {
+            let blank = if assessment.is_empty() { "" } else { " " };
+            assessment.push_str(&format!("{blank}{}", x.text));
+        }
         let rating = h.rating.clone();
         let rating = rating.unwrap_or_else(|| crate::action::rate(r, h));
         let sources = origins(a, &lines, masked);
@@ -733,11 +746,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 place(&origins(a, list, masked))
             }),
             statements: crate::evidence::statements(a, h, a.judged[at].as_ref(), &ev_idx, masked),
-            assessment: if h.note.is_empty() {
-                r.def.reason.clone()
-            } else {
-                crate::later::finish(&m(&h.note))
-            },
+            assessment,
+            uncertain_order,
             effect: rating.effect,
             action: rating.need,
             action_reason: m(&rating.why),
@@ -867,6 +877,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         rows.push(TimelineRow {
             event: e.idx,
             time: fmt_time(a, e.idx),
+            time_basis: TimeBasis::of(e),
             severity,
             source: ms(&e.source),
             subject: a

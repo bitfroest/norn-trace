@@ -61,7 +61,11 @@ Since 0.4.0 the window and the CLI are in English.
     object: `label`, `name` (file name), `path` (path in the package),
     `kind` (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` and
     `provider` (evtx/ETL only), `unit` (`line`, `record`, `event`),
-    `lines`, `count`, `first`, `last`.
+    `lines`, `count`, `first`, `last`. `time_basis` says what the time of an
+    evidence line or a timeline row (`timeline`, `key_events`) rests on:
+    `stated` (UTC or an offset in the entry), `assumed_user` (`--tz`),
+    `assumed_package` (offset of other sources in the package), `unknown` (local
+    time of the device) or `no_time`.
   - Findings of one failed installation stand together: the most exact one is
     the main finding, the others are under it. Attempts of an app that failed
     with the same exit code, without a success in between, share one: the most
@@ -234,7 +238,10 @@ norn-trace version
 All sources are put on one UTC timeline. The device offset is taken from logs
 that state it (PSADT, ConfigMgr bias, `+0100` suffixes) or from the log of
 norn-collect; otherwise times are
-marked as having no time-zone reference and a gap is reported. Backward jumps of more than
+marked as having no time-zone reference and a gap is reported. A file that ends in the
+middle of its last entry is a gap as well, with the line. A finding that rests on the
+order of two entries says so if the zone of one of them is not known and they are close
+enough for it to matter; `uncertain_order` in the JSON report has the pair. Backward jumps of more than
 90 minutes inside one log are reported as time jumps (files that are not
 chronological at all are skipped). Future timestamps are flagged.
 

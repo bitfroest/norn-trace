@@ -351,6 +351,9 @@ pub fn remediation_hits(
                     h.rated = Some(rules[i].def.severity.max(crate::model::Severity::Context));
                     h.proof = Some(e);
                     h.last_success = Some(e);
+                    if let Some(&failed) = h.events.last() {
+                        crate::certainty::rest_on(events, &mut h, &[(failed, e)]);
+                    }
                 }
             }
             hits.push(h);

@@ -99,6 +99,8 @@ pub struct KeyEvent {
     /// Entry of the first time.
     pub event: usize,
     pub time: Option<String>,
+    /// What `time` rests on.
+    pub time_basis: crate::certainty::TimeBasis,
     /// How often it happened in a row with this result, and when last.
     pub count: usize,
     pub last: Option<String>,
@@ -403,6 +405,7 @@ pub fn build(a: &Analysis, mask: &dyn Fn(&str) -> String) -> (Vec<KeyEvent>, usi
         outcome: r.of.outcome,
         event: r.of.event,
         time: time(r.of.event),
+        time_basis: crate::certainty::TimeBasis::of(&a.events[r.of.event]),
         count: r.count,
         last: (r.count > 1).then(|| time(r.last)).flatten(),
         subject: r.of.subject.map(|s| mask(&s)),

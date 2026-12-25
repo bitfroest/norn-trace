@@ -3,6 +3,32 @@
 ## [Unreleased]
 
 ### Added
+- **The JSON report says what the time of an entry rests on** (#51): `time_basis`
+  at each line of evidence, in `timeline` and in `key_events`. `stated`: the entry
+  names UTC or its offset. `assumed_user`: the offset of `--tz`. `assumed_package`:
+  the offset of other sources of the package. `unknown`: the local time of the
+  device, the "?" or "local" of the other reports. `no_time`: the entry has none.
+  The other fields are as before.
+- **A file that ends in the middle of its last entry is a gap** (#51), with file and
+  line: a CMTrace record without its end, a line that ends in its time, a line of the
+  Windows Installer without its time. An event log that ends before the last block
+  its header names is one, too; it was read without a word before. A missing line
+  break at the end, an empty file or a rotated log is none. There is one gap per file
+  at most, and none where another one says that the file is damaged or was cut by the
+  collector. The gap says that this is normal for a log that was written to while it
+  was copied; it lowers no finding and changes neither the head nor the exit code.
+  Only the lost blocks of an event log count as an incomplete source, as every cut
+  file does: what rests on that log can be rated one level lower.
+- **A finding whose order rests on uncertain times says so** (#51), in one sentence with
+  both places and their times, in every output that shows its assessment: a failure and
+  the success that resolves it or seems to come before it, a restart and what asked for
+  it, and what a rule finds near or before its lines (`correlate`, `follows`, `needs`).
+  Only where the time zone of one of the two is known and that of the other is not, and
+  they are no more than 14 hours apart, the most a zone can be off. Nothing is said for
+  two lines of one file, for two local times, or where another entry settles the order.
+  The JSON report has the sentence, the number of pairs and the two entries as
+  `uncertain_order` of the finding. Severity, state, confidence, numbers and exit code
+  stay as they are.
 - **The report says which source it follows where several answer one question**
   (#47): is the app installed, did the update install, is the user signed in to
   Entra ID, is a restart still due. The order of the sources is data

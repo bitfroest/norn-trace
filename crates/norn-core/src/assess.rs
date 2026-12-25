@@ -7,6 +7,7 @@
 //! and names the event that resolved it.
 
 use crate::analyze::Hit;
+use crate::certainty;
 use crate::codes;
 use crate::flows;
 use crate::model::{instant_text, offset_text, Event, Flow, Severity, TzBasis};
@@ -253,6 +254,9 @@ pub(crate) fn key_of(re: &Regex, text: &str) -> Option<String> {
 struct Successes {
     by_key: HashMap<String, Vec<usize>>,
     by_file: HashMap<String, Vec<usize>>,
+    /// The last one of each file and clock, by key: whether a later success is certain
+    /// is told by these alone.
+    ends: HashMap<String, Vec<usize>>,
 }
 
 fn successes(r: &Rule, events: &[Event]) -> Successes {
@@ -277,6 +281,17 @@ fn successes(r: &Rule, events: &[Event]) -> Successes {
                 out.by_file.entry(e.file.clone()).or_default().push(e.idx);
             }
         }
+    }
+    for (key, all) in &out.by_key {
+        let mut last: BTreeMap<(&str, bool), usize> = BTreeMap::new();
+        for &x in all.iter().filter(|&&x| events[x].utc.is_some()) {
+            let of = (events[x].file.as_str(), events[x].tz == TzBasis::Unknown);
+            let l = last.entry(of).or_insert(x);
+            if (events[x].utc, x) > (events[*l].utc, *l) {
+                *l = x;
+            }
+        }
+        out.ends.insert(key.clone(), last.into_values().collect());
     }
     out
 }
@@ -332,6 +347,27 @@ fn resolution(
         .get(&e.file)
         .and_then(|v| v.iter().find(|x| events[**x].line > e.line))
         .map(|x| (*x, "the same log ends with success".to_string()))
+}
+
+/// The successes of the same thing as line `i` that carry a time, out of `by`: all
+/// of them or the last ones.
+fn same_successes<'a>(
+    r: &Rule,
+    events: &'a [Event],
+    flow: Option<&Flow>,
+    by: &'a HashMap<String, Vec<usize>>,
+    i: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    let key = match &r.success_key_re {
+        Some(k) => key_of(k, &events[i].message),
+        None => Some(String::new()),
+    };
+    let by_key = key.and_then(|k| by.get(&k)).into_iter().flatten();
+    let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
+    let of_app = (flow.filter(|_| app)).and_then(|f| flows::last_success(users::view(f, i)));
+    (by_key.copied())
+        .chain(of_app.map(|s| s.event))
+        .filter(|&x| events[x].utc.is_some())
 }
 
 /// Judge every hit; may split one into an open and a resolved part.
@@ -421,28 +457,36 @@ fn network_facts(events: &[Event]) -> String {
 /// `needs`: the severity of the rule holds only near a hit of the named
 /// rules, which show that the whole operation failed.
 fn needs(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
-    let times = |h: &Hit| -> Vec<DateTime<Utc>> {
-        h.events.iter().filter_map(|&i| events[i].utc).collect()
+    let times = |h: &Hit| -> Vec<(usize, DateTime<Utc>)> {
+        let timed = |&i: &usize| Some((i, events[i].utc?));
+        h.events.iter().filter_map(timed).collect()
     };
     for k in 0..hits.len() {
         let Some(n) = &rules[hits[k].rule].def.needs else {
             continue;
         };
-        let failed: Vec<DateTime<Utc>> = hits
+        let failed: Vec<(usize, DateTime<Utc>)> = hits
             .iter()
             .filter(|h| {
                 n.rules.contains(&rules[h.rule].def.id) && h.severity(rules) <= Severity::Warning
             })
             .flat_map(times)
             .collect();
-        let near = times(&hits[k]).iter().any(|t| {
-            failed
-                .iter()
-                .any(|f| (*f - *t).num_minutes().abs() <= n.within)
-        });
-        if !near {
+        let own = times(&hits[k]);
+        let all = || own.iter().flat_map(|t| failed.iter().map(move |f| (t, f)));
+        let pair = |(t, f): (&(usize, _), &(usize, _))| (t.0, f.0);
+        let near: Vec<(usize, usize)> = all()
+            .filter(|(t, f)| (f.1 - t.1).num_minutes().abs() <= n.within)
+            .map(pair)
+            .collect();
+        if near.is_empty() {
+            let open = |p: &(usize, usize)| certainty::open_order(&events[p.0], &events[p.1]);
+            let others: Vec<_> = all().map(pair).filter(open).collect();
+            certainty::doubt(events, &mut hits[k], &others);
             hits[k].rated = Some(Severity::Context);
             push_note(&mut hits[k], &n.without);
+        } else {
+            certainty::rest_on(events, &mut hits[k], &near);
         }
     }
 }
@@ -540,9 +584,17 @@ fn split_resolved(
     let mut done = Vec::new();
     let mut proof: Option<(usize, String)> = None;
     let earlier = earlier_failure(r, events, flow, local_only, h);
+    let later = |i: usize, x: usize| (events[x].utc, x) > (events[i].utc, i);
     for (i, all) in judge {
         match resolution(r, events, flow, &ok, local_only, i).or_else(|| earlier.clone()) {
             Some(p) => {
+                if certainty::open_order(&events[i], &events[p.0]) {
+                    let settled = same_successes(r, events, flow, &ok.ends, i)
+                        .any(|x| later(i, x) && !certainty::open_order(&events[i], &events[x]));
+                    if !settled {
+                        certainty::doubt(events, h, &[(i, p.0)]);
+                    }
+                }
                 done.extend(all);
                 if proof
                     .as_ref()
@@ -553,6 +605,14 @@ fn split_resolved(
             }
             None => open.extend(all),
         }
+    }
+    // no later success: one that seems to be earlier could be it
+    if let Some(&i) = open.iter().max_by_key(|&&i| events[i].utc) {
+        let pairs: Vec<_> = same_successes(r, events, flow, &ok.by_key, i)
+            .filter(|&x| !later(i, x))
+            .map(|x| (i, x))
+            .collect();
+        certainty::doubt(events, h, &pairs);
     }
     let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
     let seen = |v: &[usize]| {
@@ -634,6 +694,15 @@ fn restart_note(events: &[Event], boots: &Boots, local_only: bool, h: &mut Hit) 
         None => "Whether the restart took place cannot be told: the System event log of that time is not in the package.".into(),
     };
     push_note(h, &text);
+    let starts = events.iter().filter(|x| boot_marker(x));
+    let (after, before): (Vec<&Event>, Vec<&Event>) =
+        (starts.filter(|x| x.utc.is_some())).partition(|x| x.utc > Some(t));
+    let pairs = |l: Vec<&Event>| l.iter().map(|x| (e.idx, x.idx)).collect::<Vec<_>>();
+    match after.is_empty() {
+        false => certainty::rest_on(events, h, &pairs(after)),
+        true if boots.covers(t) => certainty::doubt(events, h, &pairs(before)),
+        true => {}
+    }
 }
 
 fn span(d: chrono::Duration) -> String {

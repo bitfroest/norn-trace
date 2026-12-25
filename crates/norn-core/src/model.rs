@@ -228,6 +228,8 @@ pub struct Evidence {
     pub file: String,
     pub line: usize,
     pub time: Option<String>,
+    /// What `time` rests on.
+    pub time_basis: crate::certainty::TimeBasis,
     /// Where the line comes from (file, channel/provider, line).
     pub source: SourceRef,
     pub text: String,
@@ -298,6 +300,9 @@ pub struct Finding {
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,
+    /// The order `assessment` rests on cannot be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain_order: Option<crate::certainty::UncertainOrder>,
     /// The groups of a finding that stands on several of them, see
     /// [`crate::together`]; left out for every other finding.
     #[serde(skip_serializing_if = "Vec::is_empty")]

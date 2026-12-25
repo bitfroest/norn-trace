@@ -61,7 +61,11 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     `source`: `label`, `name` (Dateiname), `path` (Pfad im Paket), `kind`
     (`log`, `evtx`, `etl`, `registry`, `xml`), `channel` und `provider` (nur
     evtx/ETL), `unit` (`line`, `record`, `event`), `lines`, `count`,
-    `first`, `last`.
+    `first`, `last`. `time_basis` sagt, worauf die Zeit einer Belegzeile oder
+    einer Zeile der Zeitachse (`timeline`, `key_events`) beruht: `stated` (UTC
+    oder ein Offset im Eintrag), `assumed_user` (`--tz`), `assumed_package`
+    (Offset aus anderen Quellen des Pakets), `unknown` (Ortszeit des Geräts)
+    oder `no_time`.
   - Befunde einer fehlgeschlagenen Installation stehen zusammen: der genaueste
     ist der Hauptbefund, die anderen stehen darunter. Versuche einer App, die
     ohne Erfolg dazwischen mit demselben Exit-Code scheiterten, haben einen
@@ -241,6 +245,10 @@ Alle Quellen kommen auf eine gemeinsame UTC-Zeitachse. Den Geräte-Offset nimmt
 es aus Logs, die ihn angeben (PSADT, ConfigMgr-Bias, Suffixe wie `+0100`), oder
 aus dem Log von norn-collect; sonst
 werden Zeiten als «ohne Zeitzonenbezug» markiert und eine Lücke gemeldet.
+Eine Datei, die mitten in ihrem letzten Eintrag endet, ist ebenfalls eine Lücke, mit
+Zeilennummer. Beruht ein Befund auf der Reihenfolge zweier Einträge, von denen einer
+keine bekannte Zeitzone hat, und liegen sie so nah beieinander, dass es darauf ankommt,
+sagt er es; im JSON-Bericht steht das Paar unter `uncertain_order`.
 Rücksprünge von mehr als 90 Minuten innerhalb eines Logs werden als Zeitsprünge
 gemeldet (Dateien, die gar nicht chronologisch sind, werden übersprungen).
 Zeitstempel in der Zukunft werden markiert.

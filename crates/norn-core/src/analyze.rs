@@ -1,6 +1,7 @@
 //! The analysis pipeline: collect → parse → time → flows → rules/detectors → gaps.
 
 use crate::assess::{self, boot_marker, Boots};
+use crate::certainty::{self, Timed};
 use crate::codes;
 use crate::flows;
 use crate::input::{self, FileKind};
@@ -109,6 +110,9 @@ pub struct Hit {
     pub belongs_to: Option<usize>,
     /// What it does to the device and whether it needs action.
     pub rating: Option<crate::action::Rating>,
+    /// Pairs of a line of the finding and another entry whose order matters and
+    /// cannot be told, see [`crate::certainty`].
+    pub open_order: Vec<(usize, usize)>,
     /// The groups of a rule of the kind [`crate::together`].
     pub components: Vec<crate::together::Component>,
 }
@@ -132,6 +136,7 @@ impl Hit {
             under: None,
             belongs_to: None,
             rating: None,
+            open_order: Vec::new(),
             components: Vec::new(),
         }
     }
@@ -457,7 +462,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             named.extend(bundle.gaps[i.gaps.clone()].iter().map(|g| g.what.clone()));
         }
     }
+    // at most one gap per file: any other says more
+    let mut cut_ends: Vec<Gap> = Vec::new();
     for (f, mut p) in bundle.files.iter().zip(parsed) {
+        let known = gaps.len();
         let at = held.next().flatten();
         if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
             clean.extend(at);
@@ -566,6 +574,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 impact: "at least as many entries are missing from the analysis".into(),
             });
         }
+        if let Some(cut) = p.cut.take().filter(|_| gaps.len() == known) {
+            cut_ends.push(cut.gap(&f.path, parse::source_name(&f.path, f.kind)));
+        }
         sources.push(SourceInfo {
             file: f.path.clone(),
             source: parse::source_name(&f.path, f.kind),
@@ -605,6 +616,16 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             }));
         }
     }
+    // the collector names a file it cut itself, by its path in the package
+    cut_ends.retain(|c| {
+        let same = |g: &&Gap| {
+            let above = c.what.strip_suffix(g.what.as_str());
+            above.is_some_and(|x| x.is_empty() || x.ends_with('/'))
+        };
+        let mut cut = gaps.iter().filter(|g| g.kind == GapKind::Cut);
+        cut.find(same).is_none()
+    });
+    gaps.extend(cut_ends);
     if bundle.skipped > 0 {
         let kinds: Vec<String> = bundle
             .skipped_ext
@@ -1491,6 +1512,9 @@ fn remediation_hits(
                     .find(|x| x.state == r.state)
                     .and_then(|x| x.evidence);
                 h.last_success = h.proof;
+                if let (Some(&failed), Some(good)) = (h.events.last(), h.proof) {
+                    certainty::rest_on(events, &mut h, &[(failed, good)]);
+                }
             }
         }
         hits.push(h);
@@ -1555,6 +1579,9 @@ fn pmpc_failures(
             h.standing = crate::assess::Standing::Resolved;
             h.proof = r.back_event;
             h.last_success = r.back_event;
+            if let Some(back) = r.back_event {
+                certainty::rest_on(events, &mut h, &[(r.end_event, back)]);
+            }
         }
         hits.push(h);
     }
@@ -1581,14 +1608,21 @@ fn detectors(
         .collect();
     let mut add = |det: &str, subject: Option<String>, ev: Vec<usize>| {
         if let Some(ri) = rule_index(rules, det) {
-            if let Some(h) = hits
-                .iter_mut()
-                .find(|h| h.rule == ri && h.subject == subject)
-            {
-                h.count += 1;
-                h.events.extend(ev);
-            } else {
-                hits.push(Hit::new(ri, subject, ev, 1));
+            let pairs: Vec<_> = ev.windows(2).map(|x| (x[0], x[1])).collect();
+            let same = |h: &Hit| h.rule == ri && h.subject == subject;
+            let at = match hits.iter().position(same) {
+                Some(at) => {
+                    hits[at].count += 1;
+                    hits[at].events.extend(ev);
+                    at
+                }
+                None => {
+                    hits.push(Hit::new(ri, subject, ev, 1));
+                    hits.len() - 1
+                }
+            };
+            for p in pairs {
+                certainty::rest_on(events, &mut hits[at], &[p]);
             }
         }
     };
@@ -1842,11 +1876,10 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
         let (Some(re), Some(c)) = (&r.correlate_re, &r.def.correlate) else {
             continue;
         };
-        let anchors: Vec<DateTime<Utc>> = h
-            .events
-            .iter()
-            .filter_map(|&i| events.get(i).and_then(|e| e.utc))
+        let own: Vec<(usize, DateTime<Utc>)> = (h.events.iter())
+            .filter_map(|&i| Some((i, events.get(i)?.utc?)))
             .collect();
+        let anchors: Vec<DateTime<Utc>> = own.iter().map(|x| x.1).collect();
         let mut extra: Vec<usize> = Vec::new();
         let close = |a: &DateTime<Utc>, t: DateTime<Utc>| {
             t >= *a - Duration::minutes(c.before) && t <= *a + Duration::minutes(c.after)
@@ -1862,6 +1895,11 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
                 .filter(|a| seen.iter().any(|t| close(a, *t)))
                 .count();
             let text = if n > 0 { &c.found } else { &c.none };
+            if n == 0 && !text.is_empty() {
+                let like = events.iter().filter(|e| re.is_match(&e.message));
+                let like: Vec<usize> = like.map(|e| e.idx).collect();
+                certainty::doubt_each(events, h, &like);
+            }
             h.note = text
                 .replace("{n}", &n.to_string())
                 .replace("{m}", &anchors.len().to_string());
@@ -1876,22 +1914,25 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
                 }
             }
         }
+        for &e in &extra {
+            let near = |x: &&(usize, DateTime<Utc>)| events[e].utc.is_some_and(|t| close(&x.1, t));
+            let pairs: Vec<_> = own.iter().filter(near).map(|x| (x.0, e)).collect();
+            certainty::rest_on(events, h, &pairs);
+        }
         h.events.extend(extra);
     }
     // follows: name an earlier root cause
-    let first_time = |h: &Hit| -> Option<DateTime<Utc>> {
+    let first_time = |h: &Hit| -> Option<Timed> {
         h.events
             .iter()
-            .filter_map(|&i| events.get(i).and_then(|e| e.utc))
+            .filter_map(|&i| Some((events.get(i)?.utc?, i)))
             .min()
     };
-    let times: Vec<(String, Vec<DateTime<Utc>>)> = hits
+    let times: Vec<(String, Vec<Timed>)> = hits
         .iter()
         .map(|h| {
-            let t: Vec<DateTime<Utc>> = h
-                .events
-                .iter()
-                .filter_map(|&i| events.get(i).and_then(|e| e.utc))
+            let t = (h.events.iter())
+                .filter_map(|&i| Some((events.get(i)?.utc?, i)))
                 .collect();
             (rules[h.rule].def.id.clone(), t)
         })
@@ -1903,15 +1944,20 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
         if h.subject.is_some() {
             continue;
         }
-        let Some(first) = first_time(h) else { continue };
+        let Some((first, own)) = first_time(h) else {
+            continue;
+        };
         let from = first - Duration::minutes(f.within);
-        let cause = f.rules.iter().find(|id| {
-            times
-                .iter()
-                .filter(|(rid, _)| rid == *id)
-                .any(|(_, ts)| ts.iter().any(|t| *t >= from && *t <= first))
-        });
-        if let Some(c) = cause {
+        let before = |id: &String| -> Vec<(usize, usize)> {
+            let of = times.iter().filter(|(rid, _)| rid == id);
+            of.flat_map(|(_, ts)| ts)
+                .filter(|(t, _)| *t >= from && *t <= first)
+                .map(|(_, i)| (own, *i))
+                .collect()
+        };
+        let mut causes = f.rules.iter().map(|id| (id, before(id)));
+        if let Some((c, pairs)) = causes.find(|x| !x.1.is_empty()) {
+            certainty::rest_on(events, h, &pairs);
             h.subject = Some(format!("probably a consequence of {c}"));
         }
     }
