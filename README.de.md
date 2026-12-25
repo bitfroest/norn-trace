@@ -317,7 +317,9 @@ selben Benutzer in einem Zeitfenster zusammenstehen; eine Ursache behauptet sie 
 eingebaute (`SIGN-IN-USER`) weist auf ein mögliches Anmeldeproblem hin, wenn beim
 selben Benutzer innert einer Stunde mindestens zwei von Token-Broker, Benutzer-Token
 des MDM-Syncs und Primary Refresh Token scheitern. Wer angemeldet war, sagt ihr das
-System-Protokoll. Die
+System-Protokoll. Störungen von Netz, Proxy, DNS oder Zertifikaten kommen dazu, wo
+ein gemeinsamer Fehlercode, der Name eines Anmeldeservers oder eine wiederholte
+Abfolge sie mit der Anmeldung verbindet. Die
 Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt

@@ -196,3 +196,120 @@ fn a_short_loss_of_the_connection_is_no_warning() {
     assert_eq!(rated(&two(two(kim(), 0), 200)).0, Severity::Warning);
     assert_eq!(rated(&mdm(two(kim(), 0), 9)).0, Severity::Warning);
 }
+
+// ---- network, proxy, DNS and certificates
+
+fn dns(p: Package, minute: i64, name: &str) -> Package {
+    let text = format!("[EventID 1014] Microsoft-Windows-DNS-Client (System): QueryName={name}; AddressLength=16; Address=02");
+    p.entry("evtx:system", minute, &text, None)
+}
+
+fn service(p: Package, minute: i64, code: &str) -> Package {
+    let text = format!("[EventID 7] Contoso-Agent (Application): request failed {code}");
+    p.entry("evtx:application", minute, &text, None)
+}
+
+fn schannel(p: Package, minute: i64) -> Package {
+    let text = "[EventID 36882] Schannel (System): CallerProcessImageName=agent";
+    p.entry("evtx:system", minute, text, None)
+}
+
+/// The line of the group, if it is one of the finding.
+fn line<'a>(h: &'a Hit, name: &str) -> Option<&'a Component> {
+    h.components.iter().find(|c| c.name.starts_with(name))
+}
+
+#[test]
+fn a_shared_error_code_is_a_link() {
+    let two = mdm(wam(kim(), 0, "0xCAA82EE7", Some(KIM)), 5);
+    // the same error, once as the token broker writes it
+    let (names, h, rules) = found(&service(two.clone(), 8, "0x80072EE7")).unwrap();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!(h.severity(&rules), Severity::Warning);
+    let c = line(&h, "DNS").unwrap();
+    assert_eq!(
+        c.link,
+        "same error as 0xCAA82EE7 in Web Account Manager (token broker)"
+    );
+    assert_eq!(c.events.len(), 1);
+    // another error, or hours later
+    for p in [
+        service(two.clone(), 8, "0x80072F05"),
+        service(two.clone(), 200, "0x80072EE7"),
+    ] {
+        assert_eq!(found(&p).unwrap().0.len(), 2);
+    }
+}
+
+#[test]
+fn a_named_sign_in_server_is_a_link() {
+    let two = mdm(wam(kim(), 0, "0xCAA20003", Some(KIM)), 5);
+    let (_, h, _) = found(&dns(two.clone(), 7, "login.microsoftonline.com")).unwrap();
+    assert_eq!(
+        line(&h, "DNS").unwrap().link,
+        "names login.microsoftonline.com"
+    );
+    for other in [
+        "www.contoso.example",
+        "login.microsoftonline.com.contoso.example",
+    ] {
+        assert_eq!(found(&dns(two.clone(), 7, other)).unwrap().0.len(), 2);
+    }
+}
+
+#[test]
+fn a_repeated_sequence_is_a_link() {
+    let turn = |p: Package, m: i64| wam(schannel(p, m), m + 2, "0xCAA20003", Some(KIM));
+    let twice = mdm(turn(turn(kim(), 0), 20), 45);
+    assert_eq!(found(&twice).unwrap().0.len(), 2, "twice can be chance");
+    let three = turn(twice, 40);
+    let (_, h, _) = found(&three).unwrap();
+    let c = line(&h, "Certificates").unwrap();
+    assert_eq!(c.events.len(), 3);
+    assert_eq!(
+        c.link,
+        "3 times within 5 minutes before an entry of the sign-in"
+    );
+    // there all the time: that some of them stand near says nothing
+    let all = (0..12).fold(three, |p, k| schannel(p, -300 + k * 7));
+    assert_eq!(found(&all).unwrap().0.len(), 2);
+    // near each other once, though many
+    let once = (0..6).fold(mdm(wam(kim(), 0, "0xCAA20003", Some(KIM)), 30), |p, _| {
+        schannel(p, 1)
+    });
+    assert_eq!(found(&once).unwrap().0.len(), 2);
+}
+
+/// Without a second component of the sign-in it is no warning, without a link and
+/// without the sign-in nothing at all.
+#[test]
+fn trouble_of_the_network_is_no_sign_in_problem() {
+    let one = wam(kim(), 0, "0xCAA82EE7", Some(KIM));
+    let (names, h, rules) = found(&dns(one.clone(), 3, "login.microsoftonline.com")).unwrap();
+    assert_eq!(names.len(), 2);
+    assert_eq!(h.severity(&rules), Severity::Context);
+    assert!(
+        h.note.contains("not two components of the sign-in"),
+        "{}",
+        h.note
+    );
+    assert!(none(&dns(one.clone(), 3, "www.contoso.example")));
+    assert!(none(&dns(one, 90, "login.microsoftonline.com")));
+    // four groups of them, no sign-in
+    let p = dns(kim(), 0, "login.microsoftonline.com");
+    let p = service(service(p, 1, "0x80072F86"), 2, "0x80072F05");
+    assert!(none(&service(p, 3, "0x80072EE7")));
+}
+
+#[test]
+fn a_proxy_that_wants_a_sign_in() {
+    let two = mdm(wam(kim(), 0, "0xCAA20003", Some(KIM)), 5);
+    let p = two.entry(
+        "evtx:application",
+        6,
+        "[EventID 7] Contoso-Agent (Application): login.microsoftonline.com: 407 Proxy Authentication Required",
+        None,
+    );
+    let (_, h, _) = found(&p).unwrap();
+    assert_eq!(line(&h, "Proxy").unwrap().events.len(), 1);
+}

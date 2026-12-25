@@ -17,6 +17,11 @@
   not established. No finding from one of them alone, from the token of the device,
   while nobody was signed in, without a network, or where the user or the time is not
   known. Nothing but errors of the connection within one hour is context.
+- **Network, proxy, DNS and certificates** stand in the same finding (#42) when
+  something ties them to the sign-in: the same error code, the name of a sign-in
+  server, or the same order three times within five minutes. The line of the group
+  says which. With only one component of the sign-in the finding is context, without
+  any there is none.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

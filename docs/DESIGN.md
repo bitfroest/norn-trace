@@ -36,6 +36,11 @@ needs a reason in its pull request.
      second time, the events are not kept twice.
      `passing`: codes that go away by themselves; if there is nothing else within
      one window, the finding is context.
+     Groups with `supporting` are about the device (network, proxy, DNS,
+     certificates). Standing close is not enough for them: `linked_by` and `names`
+     say what ties an entry to the others (the same error code, a name in the text, a
+     sequence that comes again and again), and the line of the group names it. They
+     never make a finding, or a warning, on their own.
      What counts as a failed sign-in is in the rule `SIGN-IN-USER`. The result of
      dsregcmd states no time and the name of its user, not the SID, so it never
      counts; the finding only names it.

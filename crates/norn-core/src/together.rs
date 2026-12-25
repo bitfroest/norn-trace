@@ -41,6 +41,8 @@ pub struct Def {
     pub groups: Vec<GroupDef>,
     /// What passes by itself is no warning.
     pub passing: Option<PassingDef>,
+    /// Needed for groups that are `supporting`.
+    pub linked_by: Option<LinkDef>,
 }
 
 /// If every entry has only such codes and all of them stand in one window, the
@@ -84,9 +86,30 @@ pub struct GroupDef {
     /// An entry up to so many minutes before a user signs in is about this user.
     #[serde(default)]
     pub before_sign_in: i64,
+    /// About the device, not a user: it counts only with a link to the other
+    /// groups ([`LinkDef`]), and without them there is no finding.
+    #[serde(default)]
+    pub supporting: bool,
+    /// For a supporting group: what an entry has to name to be linked by it,
+    /// in capture group 1.
+    pub names: Option<String>,
     /// Test lines for `match`.
     #[serde(default)]
     pub tests: RuleTests,
+}
+
+/// What ties an entry of a supporting group to those of the others, besides what
+/// it names. That it stands close to one of them is not enough.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct LinkDef {
+    /// Codes for the same error; an entry with one of them is linked to an entry
+    /// with one of the same list in the window.
+    pub same_codes: Vec<Vec<u32>>,
+    /// A sequence: so many times within so many minutes in the same order, and
+    /// at least half of the entries of the group are part of it.
+    pub times: usize,
+    pub minutes: i64,
 }
 
 fn two() -> usize {
@@ -105,6 +128,7 @@ pub struct Together {
     only_while: Vec<State>,
     groups: Vec<Group>,
     passing: Option<PassingDef>,
+    linked_by: Option<LinkDef>,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +143,7 @@ struct State {
 struct Group {
     def: GroupDef,
     pattern: Option<Box<Rule>>,
+    names: Option<Regex>,
 }
 
 /// One group of a finding.
@@ -128,6 +153,8 @@ pub struct Component {
     pub events: Vec<usize>,
     /// Of these, how many got their user from the sign-ins.
     pub by_sign_in: usize,
+    /// What ties a supporting group to the others; empty for the others.
+    pub link: String,
 }
 
 /// The same in the report. `text` is the line every output shows.
@@ -226,8 +253,9 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
     if t.at_least < 2 {
         return err("at_least has to be 2 or more".into());
     }
-    if t.groups.len() < t.at_least {
-        let (n, m) = (t.groups.len(), t.at_least);
+    let own = t.groups.iter().filter(|g| !g.supporting).count();
+    if own < t.at_least {
+        let (n, m) = (own, t.at_least);
         return err(format!("{n} groups, but at_least is {m}"));
     }
     if !(1..=MAX_WITHIN).contains(&t.within) {
@@ -251,6 +279,20 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
                 "group `{name}`: before_sign_in needs `user` and at most `within` minutes"
             ));
         }
+        if !g.supporting && g.names.is_some() || g.supporting && g.before_sign_in > 0 {
+            return err(format!(
+                "group `{}`: names is for a supporting group, before_sign_in for the others",
+                g.name
+            ));
+        }
+        let names = g.names.as_deref().map(Regex::new).transpose();
+        let names = names.map_err(|e| format!("rule {} ({}): {e}", def.id, g.name))?;
+        if names.as_ref().is_some_and(|n| n.captures_len() < 2) {
+            return err(format!(
+                "group `{}`: names has no group for the name",
+                g.name
+            ));
+        }
         let pattern = match &g.matcher {
             None => None,
             Some(m) => {
@@ -263,10 +305,22 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
         groups.push(Group {
             def: g.clone(),
             pattern,
+            names,
         });
     }
     if (t.passing.iter()).any(|p| p.codes.is_empty() || p.text.trim().is_empty()) {
         return err("passing needs codes and text".into());
+    }
+    let whole = |l: &LinkDef| {
+        l.times > 1
+            && (1..=t.within).contains(&l.minutes)
+            && l.same_codes.iter().all(|c| c.len() > 1)
+    };
+    if own < t.groups.len() && t.linked_by.is_none() {
+        return err("a supporting group needs linked_by".into());
+    }
+    if !t.linked_by.iter().all(whole) {
+        return err("linked_by needs times (2 or more), minutes (at most `within`) and lists of at least two same_codes".into());
     }
     let state = |d: &StateDef| State::compile(d);
     let fail = |e| format!("rule {}: together: {e}", def.id);
@@ -277,6 +331,7 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
         only_while: (t.only_while.iter().map(state).collect::<Result<_, _>>()).map_err(fail)?,
         groups,
         passing: t.passing.clone(),
+        linked_by: t.linked_by.clone(),
     }))
 }
 
@@ -346,8 +401,10 @@ impl Together {
     }
     /// The patterns for the entries of `source` whose user has to be known.
     fn asking<'a>(&'a self, source: &str, rules: &'a [Rule]) -> Vec<&'a Rule> {
-        let named = |r: &&Rule| self.rule_ids().any(|id| *id == r.def.id);
-        let own = self.groups.iter().filter_map(|g| g.pattern.as_deref());
+        let of_user = || self.groups.iter().filter(|g| !g.def.supporting);
+        let named = |r: &&Rule| of_user().any(|g| g.def.rules.contains(&r.def.id));
+        let own =
+            (self.groups.iter().filter(|g| !g.def.supporting)).filter_map(|g| g.pattern.as_deref());
         (own.chain(rules.iter().filter(named)))
             .filter(|r| self.user.is_some() && r.source_ok(source))
             .collect()
@@ -569,6 +626,8 @@ struct Line {
 /// The entries of the groups, by user, and those that do not count.
 struct Lines {
     of: BTreeMap<String, Vec<Line>>,
+    /// Those of the supporting groups, about the device.
+    device: Vec<Line>,
     out: Vec<(Option<DateTime<Utc>>, LeftOut)>,
     /// Rules of the groups whose hits name no entry.
     bare: BTreeSet<String>,
@@ -588,6 +647,7 @@ impl Together {
             .collect();
         let mut out = Lines {
             of: BTreeMap::new(),
+            device: Vec::new(),
             out: Vec::new(),
             bare: BTreeSet::new(),
         };
@@ -602,7 +662,7 @@ impl Together {
             if over || !h.unsure.is_empty() {
                 continue;
             }
-            if h.events.is_empty() {
+            if h.events.is_empty() && !self.groups[g].def.supporting {
                 out.bare.insert(id.clone());
             }
             for &i in &h.events {
@@ -624,7 +684,17 @@ impl Together {
             let Some(group) = by_pattern.or_else(|| by_rule.get(&e.idx).copied()) else {
                 continue;
             };
-            let Some(at) = e.utc.filter(|_| e.tz != TzBasis::Unknown) else {
+            let at = e.utc.filter(|_| e.tz != TzBasis::Unknown);
+            if self.groups[group].def.supporting {
+                out.device.extend(at.map(|at| Line {
+                    at,
+                    event: e.idx,
+                    group,
+                    by_sign_in: false,
+                }));
+                continue;
+            }
+            let Some(at) = at else {
                 out.out.push((None, LeftOut::Time));
                 continue;
             };
@@ -648,7 +718,7 @@ impl Together {
                 Err(why) => out.out.push((Some(at), why)),
             }
         }
-        for l in out.of.values_mut() {
+        for l in out.of.values_mut().chain([&mut out.device]) {
             l.sort_by_key(|x| (x.at, x.event));
         }
         out
@@ -700,6 +770,74 @@ impl Together {
         out
     }
 
+    /// The entries of the supporting groups that are tied to `mine`, with what
+    /// ties them, by group. Both lists are sorted by time.
+    fn linked(&self, mine: &[Line], device: &[Line], events: &[Event]) -> Linked {
+        let mut out = Linked::default();
+        let Some(by) = &self.linked_by else {
+            return out;
+        };
+        let near = |t: DateTime<Utc>, span: Duration| {
+            let i = mine.partition_point(|l| l.at < t - span);
+            mine.get(i).is_some_and(|l| l.at - t <= span)
+        };
+        // which list a code is of
+        let list: HashMap<u32, usize> = (by.same_codes.iter().enumerate())
+            .flat_map(|(i, codes)| codes.iter().map(move |c| (*c, i)))
+            .collect();
+        let codes = |l: &Line| {
+            let codes = crate::codes::extract_codes(&events[l.event].message);
+            let of = |c: u32| list.get(&c).map(|i| (*i, c));
+            codes.into_iter().filter_map(of).collect::<Vec<_>>()
+        };
+        let mut said: HashMap<usize, Vec<(DateTime<Utc>, u32, usize)>> = HashMap::new();
+        for l in mine {
+            for (i, c) in codes(l) {
+                said.entry(i).or_default().push((l.at, c, l.group));
+            }
+        }
+        for (g, group) in self.groups.iter().enumerate() {
+            let own: Vec<&Line> = device.iter().filter(|l| l.group == g).collect();
+            let mut why = BTreeSet::new();
+            let mut taken = BTreeSet::new();
+            for l in &own {
+                for (i, _) in codes(l) {
+                    let there = said.get(&i).map_or(&[][..], Vec::as_slice);
+                    let k = there.partition_point(|x| x.0 < l.at - self.within);
+                    if let Some((_, c, of)) = there.get(k).filter(|x| x.0 - l.at <= self.within) {
+                        let of = &self.groups[*of].def.name;
+                        why.insert(format!("same error as 0x{c:08X} in {of}"));
+                        taken.insert((l.at, l.event));
+                    }
+                }
+                let text = &events[l.event].message;
+                let named = group
+                    .names
+                    .as_ref()
+                    .and_then(|n| n.captures(text))
+                    .and_then(|c| c.get(1));
+                if let Some(m) = named.filter(|_| near(l.at, self.within)) {
+                    why.insert(format!("names {}", m.as_str().to_lowercase()));
+                    taken.insert((l.at, l.event));
+                }
+            }
+            if let Some((text, part)) = sequence(by, mine, &own) {
+                why.insert(text);
+                taken.extend(part);
+            }
+            let of_group = |l: &&&Line| taken.contains(&(l.at, l.event));
+            out.lines
+                .extend(own.iter().filter(of_group).map(|l| (*l).clone()));
+            if !why.is_empty() {
+                // the first ones are enough
+                let why: Vec<String> = why.into_iter().take(3).collect();
+                out.why.insert(g, why.join(", "));
+            }
+        }
+        out.lines.sort_by_key(|l| (l.at, l.event));
+        out
+    }
+
     /// The sentence for what passes by itself, if `lines` are nothing else.
     fn passes(&self, lines: &[Line], events: &[Event]) -> Option<&str> {
         let p = self.passing.as_ref()?;
@@ -711,13 +849,14 @@ impl Together {
         (last.at - first.at <= self.within && lines.iter().all(only)).then_some(p.text.trim())
     }
 
-    fn components(&self, lines: &[Line]) -> Vec<Component> {
+    fn components(&self, lines: &[Line], why: &BTreeMap<usize, String>) -> Vec<Component> {
         let of = |g: usize| lines.iter().filter(move |l| l.group == g);
         (0..self.groups.len())
             .map(|g| Component {
                 name: self.groups[g].def.name.clone(),
                 events: of(g).map(|l| l.event).collect(),
                 by_sign_in: of(g).filter(|l| l.by_sign_in).count(),
+                link: why.get(&g).cloned().unwrap_or_default(),
             })
             .filter(|c| !c.events.is_empty())
             .collect()
@@ -765,6 +904,56 @@ impl Together {
     }
 }
 
+/// What [`Together::linked`] finds.
+#[derive(Default)]
+struct Linked {
+    lines: Vec<Line>,
+    /// By group, in words.
+    why: BTreeMap<usize, String>,
+}
+
+/// Time and position of an entry that is linked.
+type Taken = (DateTime<Utc>, usize);
+
+/// A sequence of one group and the entries of the others that comes again and
+/// again in the same order, with the entries that are part of it.
+fn sequence(by: &LinkDef, mine: &[Line], own: &[&Line]) -> Option<(String, Vec<Taken>)> {
+    let span = Duration::minutes(by.minutes);
+    // entries before one of `mine`, and those after one
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for l in own {
+        let i = mine.partition_point(|m| m.at < l.at);
+        let next = mine.get(i).filter(|m| m.at - l.at <= span);
+        let last = i.checked_sub(1).map(|i| &mine[i]);
+        if next.is_some() {
+            before.push(*l);
+        } else if last.is_some_and(|m| l.at - m.at <= span) {
+            after.push(*l);
+        }
+    }
+    let (order, part) = match before.len() >= after.len() {
+        true => ("before", before),
+        false => ("after", after),
+    };
+    // what stands close together is one time
+    let mut times = 0;
+    let mut end = None;
+    for l in &part {
+        if end.is_none_or(|e| l.at > e) {
+            times += 1;
+            end = Some(l.at + span * 2);
+        }
+    }
+    if times < by.times || part.len() * 2 < own.len() {
+        return None;
+    }
+    let text = format!(
+        "{times} times within {} minutes {order} an entry of the sign-in",
+        by.minutes
+    );
+    Some((text, part.iter().map(|l| (l.at, l.event)).collect()))
+}
+
 /// The findings of the rules of this kind, after the other hits are judged.
 pub fn hits(
     rules: &[Rule],
@@ -778,20 +967,41 @@ pub fn hits(
         let Some(t) = &r.together else { continue };
         let all = t.lines(rules, events, signs, hits);
         for (user, lines) in &all.of {
-            let close = t.close(lines);
-            if close.is_empty() {
+            let mut close = t.close(lines);
+            let mut linked = t.linked(lines, &all.device, events);
+            // one group of the user alone: the others are the background at most
+            let alone = close.is_empty();
+            if alone {
+                let mut both = [lines.as_slice(), &linked.lines].concat();
+                both.sort_by_key(|l| (l.at, l.event));
+                close = t.close(&both);
+            } else {
+                linked.lines.retain(|x| {
+                    let i = close.partition_point(|l| l.at < x.at - t.within);
+                    close.get(i).is_some_and(|l| l.at - x.at <= t.within)
+                });
+                close.extend(linked.lines);
+                close.sort_by_key(|l| (l.at, l.event));
+            }
+            let of_user = |l: &&Line| !t.groups[l.group].def.supporting;
+            let mine: Vec<Line> = close.iter().filter(of_user).cloned().collect();
+            if mine.is_empty() {
                 continue;
             }
-            let components = t.components(&close);
+            let components = t.components(&close, &linked.why);
             let mut lines: Vec<usize> = close.iter().map(|l| l.event).collect();
             lines.sort_unstable();
             let subject = (!user.is_empty()).then(|| user.clone());
             let mut h = Hit::new(i, subject, lines, close.len());
-            h.note = t.note(components.len(), &all, &close);
+            h.note = t.note(components.len(), &all, &mine);
             let times: Vec<DateTime<Utc>> = close.iter().map(|l| l.at).collect();
             h.standing = assess::standing_of(&times, end);
             h.components = components;
-            if let Some(text) = t.passes(&close, events) {
+            if alone {
+                h.rated = Some(Severity::Context);
+                h.note
+                    .push_str(" There are not two components of the sign-in among them.");
+            } else if let Some(text) = t.passes(&mine, events) {
                 h.rated = Some(Severity::Context);
                 h.note = format!("{} {text}", h.note);
             }
@@ -851,13 +1061,18 @@ pub fn lines(
             false => format!("{} to {}", t(&first), t(&last)),
         };
         let user = match (h.subject.is_some(), c.by_sign_in) {
+            _ if !c.link.is_empty() => " · about the device, not one user",
             (false, _) => "",
             (_, 0) => " · user named in the entry",
             (_, n) if n == events.len() => " · user known from the sign-in at that time",
             _ => " · user named in the entry or known from the sign-in at that time",
         };
         let n = events.len();
-        let text = format!("{}: {n}×, {when} · {}{user}", c.name, place(&events));
+        let link = match c.link.as_str() {
+            "" => String::new(),
+            why => format!(" · linked: {why}"),
+        };
+        let text = format!("{}: {n}×, {when} · {}{user}{link}", c.name, place(&events));
         ComponentOut {
             name: c.name.clone(),
             count: n,

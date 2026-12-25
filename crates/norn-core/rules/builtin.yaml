@@ -1570,6 +1570,40 @@
           source: 'evtx:microsoft-windows-aad-operational'
           match: ['[EventID 1081] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=invalid_grant; ErrorDescription=AADSTS50155']
           no_match: ['[EventID 1144] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): x']
+      # what follows is about the device and counts only with a link to the sign-in
+      - name: "Proxy"
+        supporting: true
+        names: '(?i)\b(device\.login\.microsoftonline\.com|login\.microsoftonline\.com|login\.windows\.net|enterpriseregistration\.windows\.net)(;|$|[^.\w-])'
+        # 12166 and 12167: the script of the proxy is faulty or not to be had
+        match: { regex: '(?i)(0x80072F8[67]\b|\b407\b[^\n]{0,40}\bproxy authentication required\b)' }
+        tests:
+          source: 'evtx:application'
+          match: ['[EventID 7] Contoso-Agent (Application): 0x80072F87', 'status 407 (Proxy Authentication Required)']
+          no_match: ['[EventID 7] Contoso-Agent (Application): 0x80072F89', 'the proxy authentication required 407 ms']
+      - name: "DNS"
+        supporting: true
+        names: '(?i)\b(device\.login\.microsoftonline\.com|login\.microsoftonline\.com|login\.windows\.net|enterpriseregistration\.windows\.net)(;|$|[^.\w-])'
+        match: { regex: '(?i)(^\[EventID 1014\] Microsoft-Windows-DNS-Client\b|0x80072EE7\b)' }
+        tests:
+          source: 'evtx:system'
+          match: ['[EventID 1014] Microsoft-Windows-DNS-Client (System): QueryName=www.contoso.example', '[EventID 7] Contoso-Agent (Application): 0x80072ee7']
+          no_match: ['[EventID 1014] Contoso-Agent (Application): x']
+      - name: "Certificates"
+        supporting: true
+        names: '(?i)\b(device\.login\.microsoftonline\.com|login\.microsoftonline\.com|login\.windows\.net|enterpriseregistration\.windows\.net)(;|$|[^.\w-])'
+        match: { regex: '(?i)(^\[EventID (36876|3688[1-4])\] Schannel\b|0x80072F(05|06|0D|8F)\b)' }
+        tests:
+          source: 'evtx:system'
+          match: ['[EventID 36884] Schannel (System): Name=login.contoso.example', '[EventID 7] Contoso-Agent (Application): 0x80072F8F']
+          no_match: ['[EventID 36887] Schannel (System): AlertDesc=40']
+      - name: "Network"
+        supporting: true
+        rules: [MDM-SYNC-NETWORK, NETWORK-TIMEOUT]
+    linked_by:
+      # as WinINet and WinHTTP return them, and as the token broker writes them
+      same_codes: [[0x80072EE2, 0xCAA82EE2], [0x80072EE7, 0xCAA82EE7], [0x80072EFD, 0xCAA82EFD], [0x80072EFE, 0xCAA82EFE], [0x80072F8F, 0xCAA82F8F]]
+      times: 3
+      minutes: 5
     passing:
       codes: [0xCAA82EE2, 0xCAA82EE7, 0xCAA82EFD, 0xCAA82EFE, 0x80072EE2, 0x80072EE7, 0x80072EFD, 0x80072EFE, 0xC000023C, 0xC00000BE, 0xC00000C4]
       text: "All of it are errors of the connection within one hour: that fits a device that was offline for a while and passes by itself."
@@ -1578,6 +1612,8 @@
     - https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-hybrid-join-windows-current
     - https://learn.microsoft.com/en-us/troubleshoot/microsoftteams/teams-sign-in/resolve-sign-in-errors
+    - https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages
+    - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/dn786445(v=ws.11)
 
 - id: PMPC-INSTALL-FAILED
   severity: warning

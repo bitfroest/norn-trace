@@ -82,12 +82,19 @@ out = ["# Rules", "",
        "    passing:                   # optional: nothing but these codes within one window is context",
        "      codes: [0x80072EE7]",
        "      text: \"...\"             #   the sentence for it",
+       "    linked_by:                 # needed with a supporting group: what ties it to the others, besides `names`",
+       "      same_codes: [[0x80072EE7, 0xCAA82EE7]] # lists of codes for the same error",
+       "      times: 3                 #   or a sequence: so many times in the same order",
+       "      minutes: 5               #   within so many minutes",
        "    groups:                    # one line per group in the finding",
        "      - name: \"...\"",
        "        rules: [OTHER-RULE]    #   the hits of these rules, unless resolved, noise or unsure; and/or:",
        "        match: { regex: '...', source: '...' } # the same fields as `match` above",
        "        codes: [0x80070005]    #   optional, with match: only entries with one of these codes",
        "        before_sign_in: 2      #   optional: an entry up to so many minutes before a sign-in is about this user",
+       "        supporting: true       #   optional: about the device; counts only with a link to the other groups and",
+       "                               #   never makes a finding of its own, with one other group it is context",
+       "        names: '(...)'         #   optional, supporting: the name in capture group 1 is such a link",
        "        tests: { match: ['...'], no_match: ['...'], source: 'evtx:system' }",
        "  cause: \"...\"", "  fix: \"...\"", "  refs: [https://...]",
        "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }", "```", "",
@@ -123,7 +130,8 @@ for r in rules:
             by += [f"match `{m['regex']}`"] if m.get("regex") else []
             by += [f"source `{m['source']}`"] if m.get("source") else []
             by += ["codes " + ", ".join(f"0x{c:08X}" for c in g["codes"])] if g.get("codes") else []
-            out.append(f"  - {g['name']}: {'; '.join(by)}")
+            also = " (supporting, only with a link)" if g.get("supporting") else ""
+            out.append(f"  - {g['name']}{also}: {'; '.join(by)}")
         for s in t.get("only_while") or []:
             out.append(f"  - Entries without {s['name']} do not count")
     if r.get("detector"):

@@ -380,6 +380,26 @@ fn a_wrong_rule_is_refused_with_the_reason() {
         ("end: [2]", "end: [1]", "both begin and end"),
         ("begin: [1]", "begin: []", "needs name"),
         (
+            "rules: [ONE]",
+            "rules: [ONE]\n        supporting: true",
+            "needs linked_by",
+        ),
+        (
+            "rules: [ONE]",
+            "rules: [ONE]\n        names: 'x'",
+            "names is for",
+        ),
+        (
+            "rules: [ONE]",
+            "rules: [ONE]\n        supporting: true\n        names: 'x'",
+            "names has no group",
+        ),
+        (
+            "    groups:\n",
+            "    linked_by: { same_codes: [], times: 1, minutes: 5 }\n    groups:\n",
+            "linked_by needs",
+        ),
+        (
             "    groups:\n",
             "    passing: { codes: [], text: x }\n    groups:\n",
             "passing needs",
