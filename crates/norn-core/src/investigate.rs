@@ -467,7 +467,10 @@ fn entry(x: &Input, c: &Candidate, masked: bool, mask: &dyn Fn(&str) -> String) 
         ));
         if codes.is_empty() {
             next.push("Look up the event ID with its provider.".into());
-        } else if codes.iter().all(|&c| meaning(c).is_none()) {
+        } else if codes
+            .iter()
+            .all(|&c| codes::db().lookup(c).entries.is_empty())
+        {
             next.push("Look up the error code, it is not in the database.".into());
         }
         example = mask(&cut(&e.text(masked).replace(['\r', '\n'], " "), 600));
@@ -1190,6 +1193,11 @@ mod tests {
         assert!(x.code.as_ref().unwrap().starts_with("5 "), "{:?}", x.code);
         assert_eq!(x.per_day, Some(0.6));
         assert_eq!(x.rate, "0.6 per day in the 10.0 days its event log reaches");
+        assert!(
+            !x.next.iter().any(|n| n.contains("Look up")),
+            "{:?}",
+            x.next
+        );
         assert!(plain.code.is_none() && plain.process.is_none());
         assert_eq!(plain.example, "[EventID 9] y <user-1>");
         let f = facts(plain);
@@ -1200,6 +1208,28 @@ mod tests {
         for e in &r.entries {
             let all: String = facts(e).iter().map(|f| f.1.to_lowercase()).collect();
             assert!(!all.contains("cause"), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_code_that_is_not_known_has_to_be_looked_up() {
+        for (code, known) in [("0x80070005", true), ("0x80338113", false)] {
+            let mut l = Log::default();
+            many(
+                &mut l,
+                "A",
+                3,
+                9 * DAY,
+                10 * DAY,
+                &format!("[EventID 1] x {code}"),
+            );
+            let e = Case::new(10, l).run().entries.remove(0);
+            assert!(e.code.unwrap().starts_with(code));
+            let look = e
+                .next
+                .iter()
+                .any(|n| n.starts_with("Look up the error code"));
+            assert_eq!(look, !known, "{code}");
         }
     }
 
