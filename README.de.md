@@ -353,7 +353,7 @@ Der Markdown-Bericht und der Export `--format llm`
 Der `llm`-Export ergänzt einen kurzen Kopf für einen Assistenten und alle
 Ereignisse aller Quellen ±15 Minuten um jeden Blocker. An der Grössengrenze
 werden zuerst die Zeilen dieser Zeitfenster gekürzt und gezählt; Vollständigkeit
-und Lücken bleiben ganz stehen.
+und Lücken bleiben stehen.
 
 ## Fehlercodes
 
