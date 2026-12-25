@@ -90,7 +90,7 @@ a.ref { color: var(--context); cursor: pointer; text-decoration: underline; }
 .tip b { font-family: var(--mono); }
 
 /* explorer */
-.explorer { display: grid; grid-template-columns: var(--ex-left, 280px) 6px minmax(300px, 1fr) 6px var(--ex-right, 340px); gap: 2px; padding: 8px 10px; overflow: hidden; }
+.explorer { display: grid; grid-template-columns: minmax(160px, var(--ex-left, 280px)) 6px minmax(300px, 1fr) 6px minmax(160px, var(--ex-right, 340px)); gap: 2px; padding: 8px 10px; overflow: hidden; }
 .splitter { cursor: col-resize; border-radius: 3px; background: transparent; touch-action: none; }
 .splitter:hover, .splitter.drag { background: var(--accent); opacity: .6; }
 body:has(.splitter.drag) { cursor: col-resize; user-select: none; }

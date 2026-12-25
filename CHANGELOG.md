@@ -100,7 +100,8 @@
   theme they were white with almost white text (#132).
 - In a narrow window the actions of the header go to a second row. Open, Folder, Mask
   and Export were cut off below 1153 px, the window may be 900 px wide. Escape closes
-  the menus and gives the focus back to their button (#133).
+  the menus and gives the focus back to their button. The sides of the Explorer give
+  way, so its details are not cut off either (#133).
 - "Check for updates" asks before it loads a new version. The question was blocked
   without a message and the update started at once (#131).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape

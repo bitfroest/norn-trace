@@ -285,6 +285,28 @@ const tests = {
     }
     return bad;
   } },
+  "the Explorer fits the smallest width": { width: MIN_WIDTH, run: async () => {
+    const bad = [];
+    await load("a.zip");
+    await view("explorer");
+    const w = (q) => Math.round(document.querySelector(q).getBoundingClientRect().width);
+    // the widths of the start, and sides that were dragged wide in a larger window
+    for (const cols of [{ left: 280, right: 340 }, { left: 280, right: 700 }, { left: 700, right: 340 }]) {
+      applyExCols(cols);
+      const when = `${cols.left}/${cols.right}`;
+      const right = Math.round(byId("ex-detail").getBoundingClientRect().right);
+      if (right > innerWidth) bad.push(`${when}: details end at ${right} of ${innerWidth}`);
+      if (w(".ex-reader") < 300) bad.push(`${when}: text is ${w(".ex-reader")} px wide`);
+      if (w(".ex-tree") < 160 || w("#ex-detail") < 160) bad.push(`${when}: sides are ${w(".ex-tree")} and ${w("#ex-detail")} px wide`);
+    }
+    return bad;
+  } },
+  "the Explorer keeps the chosen widths where there is room": { width: 1360, run: async () => {
+    await load("a.zip");
+    await view("explorer");
+    const got = [".ex-tree", "#ex-detail"].map((q) => document.querySelector(q).getBoundingClientRect().width).join();
+    return got === "280,340" ? [] : ["sides are " + got];
+  } },
   "the header stays whole at a zoom of 150 %": { width: Math.floor(MIN_WIDTH / 1.5), run: async () => {
     const bad = [];
     for (const e of document.querySelectorAll(".top button, .top label")) {
