@@ -778,6 +778,11 @@ const TASK_ACCOUNTS: &[&str] = &[
     "authentifizierte benutzer",
     "benutzer",
     "everyone",
+    "gast",
+    "guest",
+    "guests",
+    "gäste",
+    "hauptbenutzer",
     "interactive",
     "interaktiv",
     "jeder",
@@ -787,6 +792,7 @@ const TASK_ACCOUNTS: &[&str] = &[
     "network service",
     "networkservice",
     "netzwerkdienst",
+    "power users",
     "runasuser",
     "username",
 ];
@@ -816,10 +822,17 @@ fn task_users(s: &str) -> Vec<SwitchUser<'_>> {
         let near = s[start..to].trim_end_matches('\r');
         let quoted = v.quote.map(|q| near.find(q).unwrap_or(near.len()));
         let value = quoted.map_or_else(|| bare_account(near), |end| &near[..end]);
-        // `/ru NT AUTHORITY\SYSTEM` without its quotes
+        // `/ru NT AUTHORITY\SYSTEM` without its quotes; in quotes all of it is
+        // the name (`"Interactive Kiosk"`)
         let low = near.to_lowercase();
-        let built_in = |names: &[&str]| names.iter().any(|n| starts_with_word(&low, n));
-        if built_in(TASK_ACCOUNTS) || built_in(BUILTIN_DOMAINS) {
+        let whole = quoted.map(|_| value.trim().to_lowercase());
+        let built_in = TASK_ACCOUNTS.iter().any(|n| match &whole {
+            Some(name) => name == n,
+            None => starts_with_word(&low, n),
+        });
+        let mut domains = BUILTIN_DOMAINS.iter();
+        let domain = domains.any(|n| low.strip_prefix(n).is_some_and(|r| r.starts_with('\\')));
+        if built_in || domain {
             continue;
         }
         let lead = value.len() - value.trim_start().len();
@@ -836,10 +849,14 @@ fn task_users(s: &str) -> Vec<SwitchUser<'_>> {
     found
 }
 
-/// Does `text` begin with `word` as a whole, not as a part of a longer name?
+/// Does `text` begin with `word` as a whole, not as a part of a longer name or as
+/// the domain before one?
 fn starts_with_word(text: &str, word: &str) -> bool {
-    text.strip_prefix(word)
-        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || "-_.@$".contains(c)))
+    text.strip_prefix(word).is_some_and(|r| {
+        let part = |c: char| c.is_alphanumeric() || "-_.@$".contains(c);
+        let name = r.trim_start_matches('\\');
+        !name.starts_with(part)
+    })
 }
 
 /// An account without quotes: up to a blank or a character no account name can
@@ -894,6 +911,8 @@ fn switch_account(v: &str) -> Option<SwitchUser<'_>> {
         })
     };
     let name_only = |kind, name: &str| {
+        // `.\ kim`: the blank is no part of the name
+        let name = name.trim_start();
         let start = v.len() - name.len();
         let kind_and_name = evt_user_value(name)?;
         let kind = if kind_and_name.0 == "host" {
@@ -2508,6 +2527,125 @@ mod tests {
         }
     }
 
+    /// A blank between the backslash and the name: the range was off by it and
+    /// could end inside a letter.
+    #[test]
+    fn a_blank_before_the_name_of_an_account() {
+        for (text, want) in [
+            (r#"/user:".\ éé" x"#, r#"/user:".\ <user-1>" x"#),
+            (
+                r#"/user:"<domain-1>\ zoé" x"#,
+                r#"/user:"<domain-1>\ <user-1>" x"#,
+            ),
+            (
+                r#"schtasks /ru ".\  ößü" x"#,
+                r#"schtasks /ru ".\  <user-1>" x"#,
+            ),
+        ] {
+            assert_eq!(Masker::build([text], &[]).mask(text), want);
+        }
+        // longer than an account can be, cut inside a letter or not
+        for switch in ["/user:", "/user:a", "schtasks /ru ", "schtasks /ru a"] {
+            let text = format!("{switch}{}", "é".repeat(600));
+            assert_eq!(switch_users(&text).len(), 1);
+        }
+    }
+
+    /// Switches, quotes and letters of several bytes in any order: every range
+    /// that is cut out begins and ends between two letters.
+    #[test]
+    fn switches_and_quotes_in_any_order_end_no_program() {
+        const BEFORE: &[&str] = &[
+            "",
+            "",
+            " ",
+            "é",
+            "€",
+            "\n",
+            "\r\n",
+            "\n😀",
+            "<redacted:password>",
+            "ß ",
+            "|",
+            "\u{a0}",
+        ];
+        const SWITCH: &[&str] = &[
+            "/user:",
+            "/u:",
+            "/ru ",
+            "-ru:",
+            "/rp ",
+            "/rp:",
+            "/p ",
+            "\"/rp\" ",
+            "'/ru','",
+            "\"/rp:",
+            "schtasks /create /ru ",
+            "net use x ",
+            "net user ",
+            "password=",
+            "token: ",
+            "pwd is ",
+            "ConvertTo-SecureString ",
+            "Bearer ",
+            "PASSWORD.1A2B3C4D_0001_4AAA_8BBB_0123456789AB=",
+            "\"DbPassword\" value=",
+            "password%3D",
+        ];
+        const QUOTE: &[&str] = &["", "\"", "'", "\\\"", "`\"", "\"\""];
+        const LEAD: &[&str] = &[
+            "",
+            "",
+            " ",
+            ".\\",
+            ".\\ ",
+            "<domain-1>\\ ",
+            "FABRIKAM\\",
+            "\u{a0}",
+            "<redacted:",
+            "$",
+            "-",
+        ];
+        const WORD: &[&str] = &[
+            "",
+            "é",
+            "zoé",
+            "ÄÖ ü",
+            "Zk7#vQ2pLm",
+            "😀İ",
+            "a",
+            "€uro€ x",
+            "*",
+        ];
+        const AFTER: &[&str] = &[
+            "", "\"", "'", "\\\"", " ", "\\", "\n", ";", "\u{a0}", ", ", "]LOG]!>", "/f ",
+        ];
+        let mut seed = 141_u64;
+        let mut pick = |from: &[&'static str]| {
+            // xorshift, always the same texts
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            from[(seed % from.len() as u64) as usize]
+        };
+        for _ in 0..250 {
+            let mut text = String::new();
+            for _ in 0..4 {
+                for from in [BEFORE, SWITCH, QUOTE, LEAD, WORD, AFTER] {
+                    text.push_str(pick(from));
+                }
+            }
+            let mut end = 0;
+            for u in switch_users(&text) {
+                assert!(end <= u.start && u.start < u.end, "{text:?}");
+                end = u.end;
+            }
+            let shown =
+                std::panic::catch_unwind(|| Masker::build([text.as_str()], &[]).mask(&text));
+            assert!(shown.is_ok(), "{text:?}");
+        }
+    }
+
     #[test]
     fn a_user_switch_without_an_account_stays() {
         let texts = [
@@ -2609,6 +2747,19 @@ mod tests {
             "INTERACTIVE",
             "Administrators",
             "Administrator",
+            "Administratoren",
+            "Benutzer",
+            "Jeder",
+            "Everyone",
+            "Guests",
+            "Gast",
+            "Gäste",
+            "\"Power Users\"",
+            "\"LOKALER DIENST\"",
+            "LOKALER DIENST",
+            "LocalSystem",
+            r"VORDEFINIERT\Benutzer",
+            r#""NT AUTHORITY\NetworkService""#,
             "Users",
             "\"Authenticated Users\"",
             "install",
@@ -2640,6 +2791,20 @@ mod tests {
         }
         for log in ["the install failed", "Users and Service", "zzword"] {
             assert_eq!(m.mask(log), log);
+        }
+        // a name that only begins like a built-in one is an account
+        for (text, want) in [
+            (
+                r#"schtasks /ru "Interactive Kiosk" /f"#,
+                r#"schtasks /ru "<user-1>" /f"#,
+            ),
+            (
+                r#"schtasks /ru "Benutzer Zwei" /f"#,
+                r#"schtasks /ru "<user-1>" /f"#,
+            ),
+            (r"schtasks /ru jeder\zoe /f", "schtasks /ru <account-1> /f"),
+        ] {
+            assert_eq!(Masker::build([text], &[]).mask(text), want);
         }
         // with a domain of its own the account goes, its name is no literal
         let text = r"schtasks /ru CONTOSO\install /f";
