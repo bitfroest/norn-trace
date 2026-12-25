@@ -240,8 +240,8 @@
   or a colon, and as a list of arguments. A star, a variable and a missing value
   stay as they are. The account behind `/ru` is masked like the one behind `/user:`
   when the line shows the command by another of its switches; built-in accounts and
-  ordinary words stay readable. A command written over several lines is read as one
-  (#141).
+  ordinary words stay readable. A command written over several lines is read as one,
+  also when the password or the account stands on a line below its switch (#141).
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).
 - UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed

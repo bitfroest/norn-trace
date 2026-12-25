@@ -274,6 +274,9 @@ fn right_before_the_sign_in() {
     assert!(none(&p.clone().alpha(7, None)));
     let p = Package::default().logon(ALEX, -90).logoff(ALEX, -80);
     assert!(none(&p.logon(KIM, 10).beta(9, None).alpha(11, None)));
+    // before the first record of the log somebody else can be there
+    let p = Package::default().logon(KIM, 10);
+    assert!(none(&p.alpha(8, None).beta(11, None)));
 }
 
 /// The others who sign in right after it make the user of an entry uncertain.

@@ -806,19 +806,25 @@ fn task_users(s: &str) -> Vec<SwitchUser<'_>> {
     // the end of the line that was looked at last, and whether it holds the command
     let (mut line_end, mut is_task) = (0, false);
     for v in crate::secrets::task_accounts(s) {
-        let start = v.start;
-        if start >= line_end {
-            line_end = s[start..].find('\n').map_or(s.len(), |n| start + n);
-            is_task = crate::secrets::is_task_line(&s[crate::secrets::command_lines(s, start)]);
+        let (start, switch) = (v.start, v.switch);
+        if switch >= line_end {
+            line_end = s[switch..].find('\n').map_or(s.len(), |n| switch + n);
+            is_task = crate::secrets::is_task_line(&s[crate::secrets::command_lines(s, switch)]);
         }
         if !is_task {
             continue;
         }
-        let mut to = line_end.min(start + ACCOUNT_LEN);
+        let mut to = s.len().min(start + ACCOUNT_LEN);
         while !s.is_char_boundary(to) {
             to -= 1;
         }
-        let near = s[start..to].trim_end_matches('\r');
+        // the account can stand on a line below its switch
+        let near = s[start..to].split('\n').next().unwrap_or_default();
+        let mut near = near.trim_end_matches('\r');
+        // the mark at the end of the line is the one of the shell
+        if v.quote.is_none() && crate::secrets::ends_line(&s[start + near.len()..]) {
+            near = near.strip_suffix(['^', '`']).unwrap_or(near);
+        }
         let quoted = v.quote.map(|q| near.find(q).unwrap_or(near.len()));
         let value = quoted.map_or_else(|| bare_account(near), |end| &near[..end]);
         // `/ru NT AUTHORITY\SYSTEM` without its quotes; in quotes all of it is
@@ -2728,6 +2734,25 @@ mod tests {
             assert_eq!(m.mask(&text(r"FABRIKAM\ann")), text("<account-1>"));
             let apart = text(r"FABRIKAM\ann").replace(mark, "\n");
             assert_eq!(Masker::build([apart.as_str()], &[]).mask(&apart), apart);
+            // the account on the line below its switch, seven more above it, and
+            // the mark right behind it
+            for (before, after) in [
+                (format!("schtasks /create /ru {mark}  "), " /f"),
+                (format!("schtasks /create /ru:{mark}{mark}"), " /f"),
+                (
+                    format!(
+                        "schtasks /create{}/ru {mark}",
+                        format!(" {mark}/f").repeat(7) + " " + mark
+                    ),
+                    "",
+                ),
+                ("schtasks /create /ru ".into(), mark),
+            ] {
+                let text = |who: &str| format!("{before}{who}{after}");
+                let known = text(r"FABRIKAM\ann");
+                let m = Masker::build([known.as_str()], &[]);
+                assert_eq!(m.mask(&known), text("<account-1>"));
+            }
         }
         let out = Masker::build([], &[]).mask("schtasks /ru \"FABRIKAM\\ann lee\" /f");
         assert!(out.starts_with("schtasks /ru \"<account-x"), "{out}");

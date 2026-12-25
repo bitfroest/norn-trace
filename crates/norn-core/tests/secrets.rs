@@ -3847,7 +3847,7 @@ fn a_scheduled_task_over_several_lines() {
     }
 }
 
-/// The value on the line below its switch, and a mark right behind a value.
+/// The value on a line below its switch, and a mark right behind a value.
 #[test]
 fn a_scheduled_task_that_goes_on_at_the_value() {
     let r = "<redacted:password>";
@@ -3856,21 +3856,43 @@ fn a_scheduled_task_that_goes_on_at_the_value() {
         ("schtasks /create /ru bob /rp `\n", " /f"),
         ("schtasks /create /rp^\n", " ^\n /ru bob"),
         ("schtasks /create /ru bob /rp ^\n \"", "\" /f"),
+        ("schtasks /create /ru bob /rp ^\n  ^\r\n ", " /f"),
+        ("schtasks /create /ru bob /rp:`\n", " /f"),
+        ("schtasks \"/ru\" \"bob\" \"/rp\" `\r\n  \"", "\" /f"),
+        ("schtasks '/ru','bob','/rp', `\n '", "' /f"),
+        // the lines are counted from the switch, not from the value
+        (
+            "schtasks /create ^\n/f ^\n/f ^\n/f ^\n/f ^\n/f ^\n/f ^\n/f ^\n/rp ^\n",
+            "",
+        ),
         ("schtasks /create ^\n /rp ", "^\r\n /ru bob"),
-        ("/rp ", "`\n /ru bob"),
+        ("before\n/rp ", "`\n /ru bob"),
     ] {
         becomes(
             &format!("{before}{S}{after}"),
             &format!("{before}{r}{after}"),
         );
     }
-    stays("schtasks /create /ru bob /rp ^\n /f");
+    // what is masked leaves the lines behind it alone
+    becomes(
+        &format!("schtasks /create /ru bob /rp ^\n{S}\nFolder1234 /f"),
+        &format!("schtasks /create /ru bob /rp ^\n{r}\nFolder1234 /f"),
+    );
+    for text in [
+        "schtasks /create /ru bob /rp ^\n /f",
+        "schtasks /create /ru bob /rp ^\n * /f",
+        "schtasks /create /ru bob /rp ^\n\nFolder1234",
+        "schtasks /create /ru bob /rp\nFolder1234",
+        "/rp ^\nFolder1234",
+    ] {
+        stays(text);
+    }
     // letters of several bytes on both sides of every cut, and the next line stays
     for mark in ["^", "`"] {
         let text = |v: &str| {
-            format!("ä{mark}\r\nschtasks /create /tn Grüße{mark}\r\n /ru bob /rp {v}{mark}\r\nü€ goes on\nß")
+            format!("ä{mark}\r\nschtasks /create /tn Grüße{mark}\r\n /ru bob /rp {v}{mark}\r\nüö goes on\nß")
         };
-        becomes(&text("Kälte-€7ü"), &text(r));
+        becomes(&text("Kälte-ö7ü"), &text(r));
     }
 }
 
@@ -3945,6 +3967,9 @@ fn passwords_of_scheduled_tasks_take_linear_time() {
         "schtasks /create /rp ab1cd ",
         "/rp ab1cd ^\n",
         "schtasks /rp ab1cd `\r\n",
+        "/rp ^\n",
+        "schtasks /create /rp ^\nab1cd ",
+        "schtasks /create /rp ^\n^\n",
         "^\n",
         "\"/rp\",\"ab1cd\",",
     ] {

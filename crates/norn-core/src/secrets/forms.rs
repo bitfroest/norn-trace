@@ -59,14 +59,17 @@ fn prose_form(id: &str) -> String {
 /// The options of `schtasks /create` and `/change`.
 const TASK_OPTIONS: &str = "s|u|p|ru|rp|sc|mo|d|m|i|tn|tr|st|ri|et|du|k|xml|v1|f|rl|delay|it|np|z|sd|ed|ec|hresult|enable|disable|create|change";
 
+/// The end of a line a shell goes on behind, with the indentation of the next.
+const GOES_ON: &str = r"[\^`]\r?\n[ \t]*";
+
 /// A switch of schtasks with the opening quote of its value. The command takes
 /// `/` and `-`, a blank and a colon, no `--` and no `=`. In turn: the switch in
 /// quotes of its own (`"/rp" "x"`, `'/rp','x'`), with its value in the same
-/// quotes (`"/rp:x"`, group 2), and as it is mostly written, also with the value on
-/// the next line of the command.
+/// quotes (`"/rp:x"`, group 2), and as it is mostly written. The value may stand on
+/// a line below when the command goes on there.
 fn task_switch(name: &str) -> String {
     format!(
-        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+)(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]*[\^`]\r?\n[ \t]*|[ \t]+|:)(\\*["'])?)"#
+        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+|{GOES_ON})(?:{GOES_ON}){{0,7}}(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:|{GOES_ON})(?:{GOES_ON}){{0,7}}(\\*["'])?)"#
     )
 }
 
@@ -1036,8 +1039,10 @@ const SENTENCE: &[&str] = &[
     "without",
 ];
 
-/// A value of a switch of schtasks: where it begins, and its quote.
+/// A value of a switch of schtasks: where its switch and where it begins, and its
+/// quote.
 pub(crate) struct TaskValue<'a> {
+    pub(crate) switch: usize,
     pub(crate) start: usize,
     pub(crate) quote: Option<&'a str>,
 }
@@ -1067,7 +1072,13 @@ fn next_task_value<'a>(s: &'a str, re: &Regex, mut pos: usize) -> Option<TaskVal
             && SENTENCE.contains(&word.as_str())
             && end.is_none_or(|n| near[n..].starts_with([' ', ',', '.', ';', '\r', '\n']));
         if !sentence {
-            return Some(TaskValue { start, quote });
+            // the match can begin with the end of the line before
+            let switch = start - all.as_str().trim_start().len();
+            return Some(TaskValue {
+                switch,
+                start,
+                quote,
+            });
         }
         pos = start;
     }
@@ -1089,7 +1100,8 @@ pub(crate) fn is_task_line(line: &str) -> bool {
     forms().task_line.is_match(line)
 }
 
-fn ends_line(rest: &str) -> bool {
+/// Does a line end here?
+pub(crate) fn ends_line(rest: &str) -> bool {
     rest.starts_with('\n') || rest.starts_with("\r\n")
 }
 
@@ -1144,9 +1156,9 @@ pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
             all
         });
         // the line is looked up once for all switches on it
-        if start >= line_end {
-            line_end = s[start..].find('\n').map_or(s.len(), |n| start + n);
-            line = command_lines(s, start);
+        if v.switch >= line_end {
+            line_end = s[v.switch..].find('\n').map_or(s.len(), |n| v.switch + n);
+            line = command_lines(s, v.switch);
         }
         let i = signs.partition_point(|p| *p < line.start);
         if !signs.get(i).is_some_and(|p| *p <= line.end) {
