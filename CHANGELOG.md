@@ -41,7 +41,8 @@
   update or the sign-in that failed, connected with an open finding, repeated. The
   number alone is never enough: an error with thousands of entries is only there
   for another reason and stands last. Entries of one request (same activity ID, or
-  same provider and code within seconds) are one. Each says why it is there, what
+  same provider and code within seconds) are one; one event ID with many codes does
+  not take the places of the others. Each says why it is there, what
   to check next and that its effect is not known, with provider, event ID, error
   code, count, rate, first and last time, service or process; what the entries do
   not give is named. No finding: numbers, head and exit codes are the same. In all

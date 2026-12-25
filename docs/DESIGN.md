@@ -67,10 +67,11 @@ needs a reason in its pull request.
    still active in the last 24 hours of the package; the app or update it names,
    or the part of Windows it belongs to, failed; an open finding rests on the
    same request or provider; repeated. Number and rate are one sign, never two,
-   and with 100 entries or more in the last day being active is no sign of its
-   own. A finding about the same thing is no second connection, a provider that
-   reports about others is none at all, and closeness in time is not used. The
-   order never follows the number. The rate is measured by the time the event log
+   and with 100 different times or more in the last day being active is no sign of
+   its own. A finding about the same thing, or one that does not say what it is
+   about, is no second connection, a provider that reports about others is none at
+   all, and closeness in time is not used. The order never follows the number, and
+   one event ID with several codes gets a second place only after the others. The rate is measured by the time the event log
    reaches, not by the first and last entry; without it, it is unknown. Which
    providers belong to what is in `data/investigate.yaml`. The group is no
    finding: it changes no number, no exit code and not the head of the report,
