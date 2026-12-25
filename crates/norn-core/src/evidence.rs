@@ -13,10 +13,16 @@
 //! What is confirmed and ruled out for the same operation is a contradiction and no
 //! confirmed cause.
 
-use crate::model::Event;
+use crate::analyze::Hit;
+use crate::installs::Attempts;
+use crate::model::{Event, Flow, TzBasis};
+use crate::parse::msidate;
 use crate::rules::{MatchSpec, Rule, RuleDef};
+use crate::users;
+use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Longest window around a hit, in minutes.
 const MAX_WINDOW: i64 = 24 * 60;
@@ -196,5 +202,323 @@ pub fn self_test(r: &Rule) -> Vec<String> {
     fails
 }
 
+// ---- what the package says
+
+/// What the entries say about the hypotheses of a hit.
+#[derive(Debug, Clone, Default)]
+pub struct Judged {
+    /// Operations the hit is about: attempts of an app, runs of the Windows
+    /// Installer, else single entries.
+    pub cases: usize,
+    /// In the order of the rule.
+    pub verdicts: Vec<Verdict>,
+    /// Cases for which more than one hypothesis is confirmed.
+    pub several: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Verdict {
+    /// Cases with an entry for it, against it, and with both.
+    pub confirmed: usize,
+    pub ruled_out: usize,
+    pub both: usize,
+    /// Those entries, one per case.
+    pub for_it: Vec<usize>,
+    pub against_it: Vec<usize>,
+}
+
+/// Where a hypothesis stands for a whole finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum State {
+    /// An entry of the same operation says so, none speaks against it.
+    #[serde(rename = "confirmed")]
+    Confirmed,
+    #[serde(rename = "ruled out")]
+    RuledOut,
+    /// For the same operation one entry confirms it and another rules it out.
+    #[serde(rename = "contradictory")]
+    Contradictory,
+    /// Confirmed for one operation and ruled out for another.
+    #[serde(rename = "differs")]
+    Differs,
+    /// Nothing decides it, or not for every operation.
+    #[serde(rename = "open")]
+    Open,
+}
+
+impl Verdict {
+    pub fn state(&self, cases: usize) -> State {
+        match (self.confirmed, self.ruled_out) {
+            _ if self.both > 0 => State::Contradictory,
+            (1.., 1..) => State::Differs,
+            (1.., 0) => State::Confirmed,
+            (0, n) if n > 0 && n == cases => State::RuledOut,
+            _ => State::Open,
+        }
+    }
+}
+
+/// What a line belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Operation<'a> {
+    /// An attempt of an app, for one user.
+    Attempt(&'a str, usize),
+    /// A run in a log of the Windows Installer that belongs to no app.
+    Run(usize),
+    /// What the rule calls the same thing.
+    Named(usize, String),
+}
+
+struct Case<'a> {
+    /// None: only the lines themselves are known.
+    operation: Option<Operation<'a>>,
+    lines: Vec<usize>,
+}
+
+/// Rule, hypothesis and whether the pattern speaks for it.
+type Side = (usize, usize, bool);
+
+/// The analysis as far as it is needed here.
+pub struct Package<'a> {
+    pub rules: &'a [Rule],
+    pub events: &'a [Event],
+    pub flows: &'a [Flow],
+    /// App of a line.
+    pub subject: &'a [Option<String>],
+    pub attempts: &'a Attempts,
+}
+
+/// Times are compared only where both stand on the same clock: with a known zone,
+/// or both as the local time of the device.
+fn clock(e: &Event) -> Option<(bool, DateTime<Utc>)> {
+    Some((e.tz == TzBasis::Unknown, e.utc?))
+}
+
+impl<'a> Package<'a> {
+    /// The attempt a line belongs to, if it is about the user of that attempt.
+    fn attempt(&self, by_id: &HashMap<&str, &'a Flow>, i: usize) -> Option<Operation<'a>> {
+        let app = self.subject.get(i)?.as_deref()?;
+        let n = self.attempts.operation(app, i)?;
+        let flow = by_id.get(app)?;
+        let same_user = users::of_line(flow, i) == users::of_attempt(flow, flow.attempts.get(n)?);
+        same_user.then_some(Operation::Attempt(app, n))
+    }
+
+    /// The runs in the Windows Installer logs that hold one of these lines.
+    fn runs(&self, lines: &HashSet<usize>) -> HashMap<usize, usize> {
+        let files: HashSet<&str> = (lines.iter().map(|&i| &self.events[i]))
+            .filter(|e| e.source == "msi")
+            .map(|e| e.file.as_str())
+            .collect();
+        let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for e in self.events.iter().filter(|_| !files.is_empty()) {
+            if e.source == "msi" && files.contains(e.file.as_str()) {
+                by_file.entry(e.file.as_str()).or_default().push(e.idx);
+            }
+        }
+        let (mut out, mut run) = (HashMap::new(), 0);
+        for list in by_file.values_mut() {
+            list.sort_by_key(|&i| (self.events[i].line, i));
+            run += 1;
+            for &i in list.iter() {
+                run += usize::from(msidate::header(&self.events[i].message).is_some());
+                out.insert(i, run);
+            }
+        }
+        out
+    }
+}
+
+/// Judge the hypotheses of every hit. The result has one entry per hit, none where
+/// the rule has no hypotheses. One pass over the events, which are not copied.
+pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
+    let of = |h: &Hit| p.rules[h.rule].evidence.as_deref();
+    if hits.iter().all(|h| of(h).is_none()) {
+        return vec![None; hits.len()];
+    }
+    let by_id: HashMap<&str, &Flow> = p.flows.iter().map(|f| (f.id.as_str(), f)).collect();
+    let asked = || hits.iter().filter(|h| of(h).is_some());
+    let lines: HashSet<usize> = (asked().flat_map(|h| &h.events).copied())
+        .filter(|&i| p.attempt(&by_id, i).is_none())
+        .collect();
+    let runs = p.runs(&lines);
+    let name = |rule: usize, i: usize| {
+        let re = p.rules[rule].evidence.as_ref()?.operation.as_ref()?;
+        let c = re.captures(&p.events[i].message)?;
+        Some(Operation::Named(rule, c.get(1)?.as_str().to_lowercase()))
+    };
+    let cases: Vec<Vec<Case>> = (hits.iter())
+        .map(|h| of(h).map_or(Vec::new(), |_| cases(p, h, &by_id, &runs, &name)))
+        .collect();
+
+    // the operations in question, and the patterns asked for them
+    let mut wanted: HashMap<&Operation, BTreeSet<usize>> = HashMap::new();
+    let mut apps: HashSet<&str> = HashSet::new();
+    let mut named: BTreeSet<usize> = BTreeSet::new();
+    for (h, list) in hits.iter().zip(&cases) {
+        for o in list.iter().filter_map(|c| c.operation.as_ref()) {
+            wanted.entry(o).or_default().insert(h.rule);
+            match o {
+                Operation::Attempt(app, _) => _ = apps.insert(app),
+                Operation::Named(rule, _) => _ = named.insert(*rule),
+                Operation::Run(_) => {}
+            }
+        }
+    }
+    let rules: BTreeSet<usize> = asked().map(|h| h.rule).collect();
+    let mut by_source: HashMap<&str, Vec<(Side, &Rule)>> = HashMap::new();
+    // entries that decide something: operation and pattern -> clock, time, event
+    let mut found: HashMap<(&Operation, Side), Vec<(bool, DateTime<Utc>, usize)>> = HashMap::new();
+    for e in p.events {
+        let app = p.subject.get(e.idx).and_then(|s| s.as_deref());
+        let of_app = app.is_some_and(|a| apps.contains(a));
+        let run = runs.get(&e.idx);
+        if !of_app && run.is_none() && named.is_empty() {
+            continue;
+        }
+        let Some((zone, time)) = clock(e) else {
+            continue;
+        };
+        let patterns = by_source
+            .entry(e.source.as_str())
+            .or_insert_with(|| patterns(p.rules, &rules, &e.source));
+        for &(side, pattern) in patterns.iter() {
+            let by_name = named.contains(&side.0);
+            if !(of_app || run.is_some() || by_name) || !pattern.matches(e) {
+                continue;
+            }
+            let operations = [
+                of_app.then(|| p.attempt(&by_id, e.idx)).flatten(),
+                run.map(|&n| Operation::Run(n)),
+                by_name.then(|| name(side.0, e.idx)).flatten(),
+            ];
+            for o in operations.iter().flatten() {
+                if let Some((o, _)) = wanted.get_key_value(o).filter(|x| x.1.contains(&side.0)) {
+                    (found.entry((*o, side)).or_default()).push((zone, time, e.idx));
+                }
+            }
+        }
+    }
+    for list in found.values_mut() {
+        list.sort_unstable();
+    }
+    (hits.iter().zip(&cases))
+        .map(|(h, list)| Some(verdicts(p, h.rule, of(h)?, list, &found)))
+        .collect()
+}
+
+/// The patterns of these rules that can match an entry of `source`.
+fn patterns<'a>(rules: &'a [Rule], of: &BTreeSet<usize>, source: &str) -> Vec<(Side, &'a Rule)> {
+    let mut out = Vec::new();
+    for &r in of {
+        for (n, h) in rules[r]
+            .evidence
+            .iter()
+            .flat_map(|c| &c.hypotheses)
+            .enumerate()
+        {
+            for (speaks_for, pattern) in [(true, &h.confirms), (false, &h.rules_out)] {
+                let there = pattern.as_ref().filter(|x| x.source_ok(source));
+                out.extend(there.map(|x| ((r, n, speaks_for), x)));
+            }
+        }
+    }
+    out
+}
+
+/// The operations a hit is about, in the order of its lines.
+fn cases<'a>(
+    p: &Package<'a>,
+    h: &Hit,
+    by_id: &HashMap<&str, &'a Flow>,
+    runs: &HashMap<usize, usize>,
+    name: &dyn Fn(usize, usize) -> Option<Operation<'a>>,
+) -> Vec<Case<'a>> {
+    let mut out: Vec<Case> = Vec::new();
+    let mut at: HashMap<Operation, usize> = HashMap::new();
+    for &i in &h.events {
+        let one = (p.attempt(by_id, i)).or_else(|| runs.get(&i).map(|&n| Operation::Run(n)));
+        if let Some(o) = one {
+            let k = *at.entry(o.clone()).or_insert(out.len());
+            if k == out.len() {
+                out.push(Case {
+                    operation: Some(o),
+                    lines: Vec::new(),
+                });
+            }
+            out[k].lines.push(i);
+            continue;
+        }
+        // the same thing can fail again later: each entry is a case of its own
+        out.push(Case {
+            operation: name(h.rule, i),
+            lines: vec![i],
+        });
+    }
+    out
+}
+
+fn verdicts(
+    p: &Package,
+    rule: usize,
+    c: &Compiled,
+    cases: &[Case],
+    found: &HashMap<(&Operation, Side), Vec<(bool, DateTime<Utc>, usize)>>,
+) -> Judged {
+    let mut out = Judged {
+        cases: cases.len(),
+        verdicts: vec![Verdict::default(); c.hypotheses.len()],
+        several: 0,
+    };
+    for case in cases {
+        let mut confirmed = 0;
+        for (n, h) in c.hypotheses.iter().enumerate() {
+            let decides = |speaks_for: bool, pattern: &Option<Rule>| {
+                let pattern = pattern.as_ref()?;
+                // an entry that is a hit itself needs no other one
+                let own = (case.lines.iter()).find(|&&i| pattern.matches(&p.events[i]));
+                own.copied().or_else(|| {
+                    let list = found.get(&(case.operation.as_ref()?, (rule, n, speaks_for)))?;
+                    near(p.events, &case.lines, list, h.def.before, h.def.after)
+                })
+            };
+            let v = &mut out.verdicts[n];
+            let (yes, no) = (decides(true, &h.confirms), decides(false, &h.rules_out));
+            match (yes, no) {
+                (Some(_), Some(_)) => v.both += 1,
+                (Some(_), None) => (v.confirmed, confirmed) = (v.confirmed + 1, confirmed + 1),
+                (None, Some(_)) => v.ruled_out += 1,
+                (None, None) => {}
+            }
+            v.for_it.extend(yes);
+            v.against_it.extend(no);
+        }
+        out.several += usize::from(confirmed > 1);
+    }
+    out
+}
+
+/// The first of these entries (sorted) in the window around one of the lines.
+fn near(
+    events: &[Event],
+    lines: &[usize],
+    list: &[(bool, DateTime<Utc>, usize)],
+    before: i64,
+    after: i64,
+) -> Option<usize> {
+    lines.iter().find_map(|&i| {
+        let (zone, time) = clock(&events[i])?;
+        let from = (zone, time - Duration::minutes(before), 0);
+        let k = list.partition_point(|x| *x < from);
+        let (z, t, e) = *list.get(k)?;
+        (z == zone && t <= time + Duration::minutes(after)).then_some(e)
+    })
+}
+
+mod report;
+pub use report::{cause_rows, statements, Statements};
+
+#[cfg(test)]
+mod judge_tests;
 #[cfg(test)]
 mod tests;

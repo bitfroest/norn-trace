@@ -1301,7 +1301,9 @@ fn md_part(o: &mut String, f: &Finding) {
             md_text(&c.text)
         );
     }
-    let _ = writeln!(o, "- {}: {}", f.cause_label, md_text(&f.cause));
+    for x in crate::evidence::cause_rows(f) {
+        let _ = writeln!(o, "- {}: {}", x.label, md_text(&x.text));
+    }
     let _ = writeln!(o, "- Fix: {}", md_text(&f.fix));
     if !f.evidence.is_empty() {
         md_evidence(o, f);
@@ -1363,7 +1365,9 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
             c.source_url
         );
     }
-    let _ = writeln!(o, "- **{}:** {}", f.cause_label, md_text(&f.cause));
+    for x in crate::evidence::cause_rows(f) {
+        let _ = writeln!(o, "- **{}:** {}", x.label, md_text(&x.text));
+    }
     let _ = writeln!(
         o,
         "- **Evidence:** {}. {}",
@@ -2298,11 +2302,13 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
             esc(&c.source_url)
         );
     }
+    let _ = write!(o, "<p>");
+    for x in crate::evidence::cause_rows(f) {
+        let _ = write!(o, "<b>{}:</b> {}<br>", esc(&x.label), esc(&x.text));
+    }
     let _ = write!(
         o,
-        "<p><b>{}:</b> {}<br><b>Fix:</b> {}<br><span class=\"muted\">Evidence {}: {}</span></p>",
-        esc(&f.cause_label),
-        esc(&f.cause),
+        "<b>Fix:</b> {}<br><span class=\"muted\">Evidence {}: {}</span></p>",
         esc(&f.fix),
         f.confidence.as_str(),
         esc(&f.confidence_reason)

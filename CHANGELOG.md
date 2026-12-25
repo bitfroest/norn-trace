@@ -9,6 +9,16 @@
   stays as it is. A faulty hypothesis is refused when the rules are loaded, with
   the rule, the hypothesis and the reason: no observation, no source, no pattern,
   a pattern that matches every line, an unknown field.
+- **A hypothesis becomes a confirmed cause only through an entry of the same
+  operation** (#46): the same attempt of the same app and user, the same run in a
+  log of the Windows Installer, or the value a rule names (`operation`), and within
+  the minutes of the rule. An entry of another app or user, outside the window,
+  without a certain time or only close in time confirms nothing. One that an entry
+  rules out is listed as ruled out. Both for the same operation is shown as
+  contradicting entries and not as a cause; if several are confirmed, all are
+  listed. Findings have `statements` for this in the JSON report, and the same rows
+  in Markdown, HTML, the handoff for an assistant, the command line and the window.
+  Severity, state, numbers and exit code do not change.
 - **Whether the device waits for a restart** (#43), from the facts norn-collect
   notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a
   new computer name, UpdateExeVolatile, Configuration Manager. New rule

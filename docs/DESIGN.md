@@ -28,6 +28,15 @@ needs a reason in its pull request.
      stays how the lines are read. Each hypothesis names its source in the
      documentation; a pattern that matches every line is refused, because it would
      turn a guess into a proof.
+   - Hypotheses are judged after the hits are assessed (`evidence::judge`), in one
+     pass over the events that keeps indexes only. A finding is about cases:
+     attempts of an app, runs in an MSI log, else single lines. An entry decides
+     for the case it belongs to, never by time alone; lines of another user of the
+     same app do not belong, and times are compared only on the same clock (both
+     with a known zone, or both the local time of the device). Where attempts of an
+     app overlap, a line belongs to none. The numbers of cases are part of the
+     report, so that one confirmed case does not stand for all. The result changes
+     neither severity nor `confidence`, which is about `cause`.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

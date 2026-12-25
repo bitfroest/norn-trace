@@ -216,6 +216,8 @@ pub struct Analysis {
     pub pmpc: crate::pmpc::Pmpc,
     /// Whether the device waits for a restart.
     pub restarts: crate::restarts::Restarts,
+    /// Per hit what the entries say about the hypotheses of its rule.
+    pub judged: Vec<Option<crate::evidence::Judged>>,
 }
 
 impl Analysis {
@@ -876,6 +878,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::installs::join(&rules, &attempts, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
     crate::action::sort(&mut hits);
+    let judged = crate::evidence::judge(
+        &crate::evidence::Package {
+            rules: &rules,
+            events: &events,
+            flows: &fr.flows,
+            subject: &fr.subject,
+            attempts: &attempts,
+        },
+        &hits,
+    );
+    phase("evidence", &mut t);
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
@@ -968,6 +981,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         remediations,
         pmpc,
         restarts,
+        judged,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

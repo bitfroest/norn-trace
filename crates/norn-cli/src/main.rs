@@ -469,6 +469,9 @@ fn run_analyze(
             if !f.assessment.is_empty() {
                 println!("      {}", f.assessment);
             }
+            for x in f.statements.iter().flat_map(|s| &s.rows) {
+                println!("      {}: {}", x.label, x.text);
+            }
             if !f.sources.is_empty() {
                 println!("      source: {}", report::source_line(f));
             }
@@ -476,6 +479,9 @@ fn run_analyze(
                 println!("      also reported: {} ({}×)", x.title, x.count);
                 if !x.assessment.is_empty() {
                     println!("        {}", x.assessment);
+                }
+                for x in x.statements.iter().flat_map(|s| &s.rows) {
+                    println!("        {}: {}", x.label, x.text);
                 }
             }
         }

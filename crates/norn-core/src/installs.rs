@@ -89,6 +89,13 @@ impl Attempts {
         all.next().is_none().then_some(one)
     }
 
+    /// The attempt a line belongs to, also as the report of the agent after it.
+    pub(crate) fn operation(&self, app: &str, event: usize) -> Option<usize> {
+        let spans = self.spans.get(app)?;
+        self.at(app, event)
+            .or_else(|| self.reported_after(spans, event))
+    }
+
     /// The failed attempt a rule of this exactness reports with a line.
     fn failed_at(&self, app: &str, event: usize, level: Exactness) -> Option<usize> {
         let spans = self.spans.get(app)?;

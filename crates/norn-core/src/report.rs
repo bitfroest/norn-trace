@@ -700,6 +700,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             confidence_reason,
             gaps,
             cause_label: confidence.cause_label().into(),
+            statements: crate::evidence::statements(a, h, a.judged[at].as_ref(), &ev_idx, masked),
             assessment: if h.note.is_empty() {
                 r.def.reason.clone()
             } else {

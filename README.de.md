@@ -313,7 +313,8 @@ Regeln können das betroffene Objekt benennen (`subject`), zeitnahe Ereignisse
 aus allen Quellen an den Befund hängen (`correlate`) und sich als
 wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`). Sie können
 trennen, was die Zeilen zeigen (`observation`) und was der Grund sein kann
-(`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst; die
+(`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst. Es zählt nur ein
+Eintrag desselben Vorgangs, nicht einer, der bloss zeitlich nah ist; die
 Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt

@@ -1,0 +1,290 @@
+//! Whole packages: when an entry confirms a hypothesis, and when it must not.
+
+use super::State;
+use crate::analyze::{self, Options};
+use crate::model::Finding;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+const OTHER: &str = "11111111-aaaa-4bbb-8ccc-000000000002";
+
+/// `DENIED` confirms the rights, `GRANTED` rules them out, `FULL` the disk.
+pub(super) const RULE: &str = r"
+- id: T-FAILED
+  severity: warning
+  title: The installer failed
+  observation: The installer returned 1603
+  cause: The installation ended with a fatal error
+  fix: Look at the log
+  match: { source: appworkload, regex: 'lpExitCode 1603' }
+  hypotheses:
+    - text: The account may not install
+      refs: [https://example.com/rights]
+      confirmed_by: { regex: 'DENIED' }
+      ruled_out_by: { regex: 'GRANTED' }
+      tests: { confirms: ['DENIED'], rules_out: ['GRANTED'] }
+    - text: The disk is full
+      refs: [https://example.com/disk]
+      confirmed_by: { regex: 'FULL' }
+      tests: { confirms: ['FULL'] }
+  tests: { match: ['lpExitCode 1603'] }
+";
+
+pub(super) fn line(day: u32, time: &str, text: &str) -> String {
+    format!("<![LOG[{text}]LOG]!><time=\"{time}.0000000+000\" date=\"12-{day}-2026\" component=\"AppWorkload\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\n")
+}
+/// One installation that fails, with these lines after its start.
+pub(super) fn run(app: &str, day: u32, hour: u32, inner: &[&str]) -> String {
+    let at = |m: u32| format!("{hour:02}:{m:02}:00");
+    let mut s = line(day, &at(0), &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1."));
+    for x in inner {
+        s += &line(day, &at(1), &format!("[Win32App] {x}"));
+    }
+    s += &line(day, &at(9), "[Win32App] lpExitCode 1603");
+    s += &line(day, &at(9), "[Win32App] lpExitCode is defined as Failed");
+    s += &line(
+        day,
+        &at(9),
+        "[Win32App][ExecutionActionHandler] Handler completed with action status: Failed.",
+    );
+    s + &line(day, &at(10), &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {app} resulted in action status: Success and detection state: NotDetected."))
+}
+fn session(day: u32, time: &str, user: u32) -> String {
+    line(day, time, &format!("[Win32App] ..................... Processing user session {user}, userId: 22222222-aaaa-4bbb-8ccc-{user:012}, userSID:  ..................... "))
+}
+
+pub(super) fn report(rules: &str, files: &[(&str, String)]) -> crate::report::Report {
+    static CALL: AtomicUsize = AtomicUsize::new(0);
+    let call = CALL.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("norn-evidence-{}-{call}", std::process::id()));
+    let (logs, own) = (dir.join("logs"), dir.join("rules"));
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("t.yaml"), rules).unwrap();
+    for (name, text) in files {
+        std::fs::write(logs.join(name), text).unwrap();
+    }
+    let a = analyze::run(&Options {
+        inputs: vec![logs],
+        rules_dir: Some(own),
+        ..Default::default()
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    crate::report::build(&a.unwrap(), true)
+}
+fn findings(log: String) -> Vec<Finding> {
+    let r = report(RULE, &[("AppWorkload.log", log)]);
+    let out: Vec<_> = (r.findings.into_iter())
+        .filter(|f| f.rule_id == "T-FAILED")
+        .collect();
+    assert!(!out.is_empty());
+    out
+}
+/// State, cases, confirmed, ruled out and contradictory of the hypotheses.
+fn states(f: &Finding) -> Vec<(State, [usize; 4])> {
+    (f.statements.as_ref().unwrap().hypotheses.iter())
+        .map(|h| {
+            (
+                h.state,
+                [h.cases, h.confirmed, h.ruled_out, h.contradictory],
+            )
+        })
+        .collect()
+}
+fn first(log: String) -> (State, [usize; 4]) {
+    states(&findings(log)[0])[0]
+}
+fn labels(f: &Finding) -> Vec<String> {
+    (f.statements.as_ref().unwrap().rows.iter())
+        .map(|r| r.label.clone())
+        .collect()
+}
+const OPEN: (State, [usize; 4]) = (State::Open, [1, 0, 0, 0]);
+
+#[test]
+fn an_entry_of_the_same_attempt_confirms_or_rules_out() {
+    assert_eq!(first(run(APP, 20, 10, &[])), OPEN);
+    let f = &findings(run(APP, 20, 10, &["DENIED"]))[0];
+    assert_eq!(states(f), [(State::Confirmed, [1, 1, 0, 0]), OPEN]);
+    assert_eq!(
+        labels(f),
+        [
+            "Observation",
+            "Interpretation",
+            "Confirmed cause",
+            "Not confirmed"
+        ]
+    );
+    let f = &findings(run(APP, 20, 10, &["GRANTED"]))[0];
+    assert_eq!(states(f), [(State::RuledOut, [1, 0, 1, 0]), OPEN]);
+    assert_eq!(labels(f)[2], "Ruled out");
+}
+
+#[test]
+fn an_entry_of_another_app_confirms_nothing() {
+    let log = run(APP, 20, 10, &[]) + &run(OTHER, 20, 11, &["DENIED"]);
+    let list = findings(log);
+    let of = |app: &str| {
+        let f = list
+            .iter()
+            .find(|f| f.subject.as_ref().unwrap().contains(app));
+        states(f.unwrap())[0]
+    };
+    assert_eq!(of(APP), OPEN);
+    assert_eq!(of(OTHER), (State::Confirmed, [1, 1, 0, 0]));
+}
+
+#[test]
+fn an_entry_of_another_user_confirms_nothing() {
+    let log = |second: u32| {
+        session(20, "09:59:00", 1)
+            + &run(APP, 20, 10, &[])
+            + &session(20, "10:20:00", second)
+            + &run(APP, 20, 11, &["DENIED"])
+    };
+    // each user has an attempt of their own, and only one of them the entry
+    let f = &findings(log(2))[0];
+    assert_eq!(states(f)[0], (State::Confirmed, [2, 1, 0, 0]));
+    assert_eq!(labels(f)[2], "Confirmed cause in 1 of 2 cases");
+}
+
+#[test]
+fn a_line_about_another_user_within_the_attempt_confirms_nothing() {
+    let mixed = |user: u32| {
+        let whole = run(APP, 20, 10, &["DENIED"]);
+        let l: Vec<&str> = whole.split_inclusive('\n').collect();
+        session(20, "09:59:00", 1)
+            + l[0]
+            + &session(20, "10:00:30", user)
+            + l[1]
+            + &session(20, "10:02:00", 1)
+            + &l[2..].concat()
+            + &session(20, "12:00:00", 2)
+            + &run(APP, 20, 12, &[])
+    };
+    let confirmed = |user| states(&findings(mixed(user))[0])[0].1[1];
+    assert_eq!((confirmed(1), confirmed(2)), (1, 0));
+}
+
+#[test]
+fn an_entry_outside_the_window_confirms_nothing() {
+    let near = |minutes: u32| {
+        let rule = RULE.replace(
+            "confirmed_by: { regex: 'DENIED' }",
+            &format!("before: {minutes}\n      confirmed_by: {{ regex: 'DENIED' }}"),
+        );
+        let r = report(&rule, &[("AppWorkload.log", run(APP, 20, 10, &["DENIED"]))]);
+        let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
+        states(f)[0]
+    };
+    // the entry is eight minutes older than the failure
+    assert_eq!(near(8), (State::Confirmed, [1, 1, 0, 0]));
+    assert_eq!(near(7), OPEN);
+}
+
+#[test]
+fn an_entry_without_a_certain_time_confirms_nothing() {
+    let whole = run(APP, 20, 10, &["DENIED"]);
+    assert_eq!(first(whole.clone()).0, State::Confirmed);
+    let l: Vec<&str> = whole.split_inclusive('\n').collect();
+    // the same line without its zone, and without any time
+    let no_zone = l[1].replace("+000", "");
+    let no_time = "[Win32App] DENIED\n".to_string();
+    for x in [no_zone, no_time] {
+        assert_ne!(x, l[1]);
+        assert_eq!(first(l[0].to_string() + &x + &l[2..].concat()), OPEN, "{x}");
+    }
+}
+
+#[test]
+fn an_entry_that_is_only_close_in_time_confirms_nothing() {
+    let mut files = vec![("AppWorkload.log", run(APP, 20, 10, &[]))];
+    files.push((
+        "IntuneManagementExtension.log",
+        line(20, "10:08:59", "DENIED"),
+    ));
+    files.push(("AgentExecutor.log", line(20, "10:09:00", "DENIED")));
+    let r = report(RULE, &files);
+    let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
+    assert_eq!(states(f)[0], OPEN);
+    // also in the same file, after the attempt
+    let log = run(APP, 20, 10, &[]) + &line(20, "10:11:00", "DENIED");
+    assert_eq!(first(log), OPEN);
+}
+
+#[test]
+fn confirmed_and_ruled_out_at_once_is_a_contradiction() {
+    let f = &findings(run(APP, 20, 10, &["DENIED", "GRANTED"]))[0];
+    assert_eq!(states(f)[0], (State::Contradictory, [1, 0, 0, 1]));
+    assert_eq!(labels(f)[2], "Contradicting entries, not confirmed");
+    // the same in two attempts is none
+    let log = run(APP, 20, 10, &["DENIED"]) + &run(APP, 21, 10, &["GRANTED"]);
+    let f = &findings(log)[0];
+    assert_eq!(states(f)[0], (State::Differs, [2, 1, 1, 0]));
+    assert_eq!(
+        labels(f)[2],
+        "Confirmed in 1 of 2 cases, ruled out in 1 of 2 cases"
+    );
+}
+
+#[test]
+fn two_confirmed_hypotheses_are_both_listed_and_none_is_preferred() {
+    let f = &findings(run(APP, 20, 10, &["DENIED", "FULL"]))[0];
+    assert!(states(f).iter().all(|x| x.0 == State::Confirmed));
+    assert_eq!(
+        labels(f)[2..],
+        ["Confirmed cause", "Confirmed cause", "Several confirmed"]
+    );
+}
+
+#[test]
+fn a_rule_with_only_a_cause_stays_as_it_was() {
+    let start = RULE.find("  hypotheses:").unwrap();
+    let end = RULE.find("  tests: { match").unwrap();
+    let plain = format!("{}{}", &RULE[..start], &RULE[end..])
+        .replace("  observation: The installer returned 1603\n", "");
+    let log = || run(APP, 20, 10, &["DENIED"]);
+    let of = |rule: &str| {
+        let r = report(rule, &[("AppWorkload.log", log())]);
+        let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
+        (f.clone(), r)
+    };
+    let (old, r) = of(&plain);
+    assert!(old.statements.is_none());
+    let md = crate::render::markdown(&r);
+    assert!(md.contains(&format!("- **{}:** {}", old.cause_label, old.cause)));
+    assert!(!crate::report::to_json(&r).contains("statements"));
+    // with hypotheses nothing else about the finding changes
+    let (mut new, _) = of(RULE);
+    assert!(new.statements.take().is_some());
+    let json = |f: &Finding| serde_json::to_string(f).unwrap();
+    assert_eq!(json(&new), json(&old));
+}
+
+/// Lines of the Windows Installer without an attempt of an app: the run counts.
+#[test]
+fn a_run_of_the_windows_installer_is_an_operation() {
+    let rule = RULE
+        .replace(
+            "source: appworkload, regex: 'lpExitCode 1603'",
+            "source: msi, regex: 'Return value 3'",
+        )
+        .replace("match: ['lpExitCode 1603']", "match: ['Return value 3']");
+    let msi = |hour: u32, inner: &str| {
+        format!("=== Verbose logging started: 20.12.2026  {hour}:00:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\System32\\msiexec.exe ===\nMSI (s) (A0:B0) [{hour}:00:01:000]: {inner}\nAction ended {hour}:00:02: InstallFinalize. Return value 3.\n=== Verbose logging stopped: 20.12.2026  {hour}:00:03 ===\n")
+    };
+    let of = |text: String| {
+        let r = report(&rule, &[("setup.log", text)]);
+        let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
+        states(f)[0]
+    };
+    assert_eq!(
+        of(msi(10, "Error 1. DENIED")),
+        (State::Confirmed, [1, 1, 0, 0])
+    );
+    // the entry of the run before says nothing about the next one
+    assert_eq!(
+        of(msi(10, "Error 1. DENIED") + &msi(11, "x")),
+        (State::Confirmed, [2, 1, 0, 0])
+    );
+}
