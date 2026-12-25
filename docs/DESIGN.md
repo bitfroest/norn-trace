@@ -327,7 +327,9 @@ Graph resource `deviceHealthScript` (beta,
   Kernel-General 12. Both ends must be in the System log. 41 or 6008 at the start
   means a crash and there is no span; fast startup and hibernation write no 12 and
   give none either; a shutdown without a start for 30 minutes and then more entries
-  of one begins anew.
+  of one begins anew. A request between 5 minutes and 2 hours before the shutdown is
+  named with its time and not called the one: updates that are configured on the
+  way down take that long, and a request can be called off.
 - A hit of a rule with `network`, `installation` or `resolved_by: app` in such a
   span gets a sentence, a line whose time zone is unknown never. The span lowers
   nothing: `resolved_by` alone moves a hit to context, by a later success of the
@@ -339,7 +341,11 @@ Graph resource `deviceHealthScript` (beta,
   restart does not make it the reason: who asked is a sentence of its own, from
   User32 1074. `near in time only` is used when Windows Update asked and nothing is
   recorded; it never adds a cause. The 50 newest restarts are listed,
-  the 10 newest in the handoff.
+  the 10 newest with 3 updates each in the handoff.
+- Servicing event 4 and Windows Update 21 and 22 say in their message that a restart
+  is required to complete the update (Microsoft Learn, "Event ID 21" and "Event ID
+  22 — WUA Update Installation"; Windows 11 has the same messages). 21 and 22 were
+  not in a real log so far; the names of their fields are those of the provider.
 - PendingFileRenameOperations alone is a weak sign with a rule of its own
   (context): many programs leave entries there.
 

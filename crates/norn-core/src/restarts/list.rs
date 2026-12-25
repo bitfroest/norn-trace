@@ -22,6 +22,7 @@ const MAX_UPDATES: usize = 10;
 const MAX_NEAR: usize = 3;
 /// How long after the start an update still counts as near.
 const NEAR_MINUTES: i64 = 30;
+const NO_NAME: &str = "a program the entry does not name";
 /// Longest name of an update.
 const MAX_NAME: usize = 160;
 
@@ -120,11 +121,12 @@ pub struct Restart {
 }
 
 impl Restart {
-    /// Its updates, one text each.
-    pub fn updates_text(&self) -> Vec<String> {
-        let mut l: Vec<String> = self.updates.iter().map(Update::text).collect();
-        if self.updates_left_out > 0 {
-            l.push(format!("{} more", self.updates_left_out));
+    /// Its updates, one text each, at most `max`; the others are counted.
+    pub fn updates_text(&self, max: usize) -> Vec<String> {
+        let mut l: Vec<String> = self.updates.iter().take(max).map(Update::text).collect();
+        let more = self.updates.len() - l.len() + self.updates_left_out;
+        if more > 0 {
+            l.push(format!("{more} more"));
         }
         l
     }
@@ -150,6 +152,28 @@ fn kbs(text: &str) -> Vec<String> {
         if !out.contains(&kb) {
             out.push(kb);
         }
+    }
+    out
+}
+
+/// The updates in the list of Windows Update 21 and 22: one per line, by number or
+/// else by title. The reader cuts a long list; a number at its very end may be
+/// half of one and names nothing.
+fn listed(list: &str) -> Vec<String> {
+    let whole = list.chars().count() < crate::parse::evtx::MAX_FIELD;
+    let mut out: Vec<String> = Vec::new();
+    let mut lines = list.lines().peekable();
+    while let Some(line) = lines.next() {
+        let line = line.trim();
+        let title = line.strip_prefix("- ").unwrap_or(line);
+        let mut found = kbs(title);
+        if !whole && lines.peek().is_none() {
+            let last = title.to_ascii_uppercase();
+            found.retain(|kb| !last.ends_with(kb.as_str()));
+        } else if found.is_empty() && !title.is_empty() {
+            found.push(cut(title, MAX_NAME));
+        }
+        out.extend(found);
     }
     out
 }
@@ -213,7 +237,7 @@ impl Updates {
                     }
                 }
             } else if agent && (id == "21" || id == "22") {
-                for k in keys(value("updatelist")) {
+                for k in listed(value("updatelist")) {
                     u.needed.push((t, e.idx, k));
                 }
             } else if agent && id == "19" {
@@ -325,13 +349,18 @@ pub fn of(
             Kind::Unexpected => {
                 "Windows was not shut down cleanly before: a crash, a power loss or a reset.".into()
             }
-            Kind::Unknown if s.shutdown.is_some() => {
-                "Shut down cleanly. The log does not say who asked for it.".into()
-            }
+            Kind::Unknown if s.shutdown.is_some() => match s.older_request {
+                Some(i) => format!(
+                    "Shut down cleanly. The last request before it is from {}, by {}; the log does not say whether it is the one.",
+                    time(i).unwrap_or_default(),
+                    program(&events[i]).as_deref().unwrap_or(NO_NAME)
+                ),
+                None => "Shut down cleanly. The log does not say who asked for it.".into(),
+            },
             Kind::Unknown => "The log does not show how Windows went down before.".into(),
             Kind::Requested => format!(
                 "Asked for by {}{}.",
-                by.as_deref().unwrap_or("a program the entry does not name"),
+                by.as_deref().unwrap_or(NO_NAME),
                 match (agent, windows_update) {
                     (true, _) => " (Windows Update)",
                     (_, true) => ", with an update of Windows as the reason",
@@ -468,6 +497,53 @@ pub(super) mod tests {
         );
     }
 
+    /// Windows Update writes one line per update. One without a number is named as
+    /// well, and a number cut off at the end of a long list is none.
+    #[test]
+    fn a_list_of_updates_is_read_line_by_line() {
+        let waits = "updatelist=- 2026-12 Update (KB5000001)\n- Contoso - Firmware - 1.2.3";
+        let l = list(&[
+            restart(10, AGENT, "0x80020010"),
+            vec![
+                entry(WU, "21", "16 09:00:00", waits),
+                installed("16 10:04:00", "Contoso - Firmware - 1.2.3"),
+            ],
+        ]);
+        let mut names: Vec<_> = (l[0].updates.iter())
+            .map(|u| (u.name.as_str(), u.installed.is_some()))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [("Contoso - Firmware - 1.2.3", true), ("KB5000001", false)]
+        );
+        let long = format!("- {} (KB5000001)\n- Update (KB500000", "x".repeat(467));
+        assert_eq!(long.chars().count(), crate::parse::evtx::MAX_FIELD);
+        let waits = entry(WU, "21", "16 09:00:00", &format!("updatelist={long}"));
+        let l = list(&[restart(10, AGENT, "0x80020010"), vec![waits]]);
+        let names: Vec<_> = l[0].updates.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["KB5000001"]);
+    }
+
+    /// Updates that are configured on the way down can take longer than a request
+    /// counts: it is named, and not called the one.
+    #[test]
+    fn a_request_long_before_the_shutdown_is_named_as_that() {
+        let mut slow = restart(10, AGENT, "0x80020010");
+        slow.remove(0);
+        slow.push(asked("16 09:40:00", AGENT, "0x80020010"));
+        let l = list(&[slow]);
+        assert_eq!((l[0].kind, l[0].windows_update), (Kind::Unknown, false));
+        assert_eq!(l[0].down.as_deref(), Some("10:00:10"));
+        assert_eq!(l[0].text, "Shut down cleanly. The last request before it is from 09:40:00, by MoNotificationUx.exe; the log does not say whether it is the one.");
+        // the day before: no word of it
+        let mut old = restart(10, AGENT, "0x0");
+        old.remove(0);
+        old.push(asked("15 09:40:00", AGENT, "0x0"));
+        let want = "Shut down cleanly. The log does not say who asked for it.";
+        assert_eq!(list(&[old])[0].text, want);
+    }
+
     #[test]
     fn the_time_alone_connects_nothing() {
         let after = || installed("16 10:04:00", TITLE);
@@ -528,7 +604,8 @@ pub(super) mod tests {
         let needed = |i: u32| servicing("4", "16 09:59:00", &format!("KB50000{i:02}"));
         let l = list(&[restart(10, AGENT, "0x0"), (0..13).map(needed).collect()]);
         assert_eq!((l[0].updates.len(), l[0].updates_left_out), (10, 3));
-        assert_eq!(l[0].updates_text().last().unwrap(), "3 more");
+        assert_eq!(l[0].updates_text(usize::MAX).last().unwrap(), "3 more");
+        assert_eq!(l[0].updates_text(4).last().unwrap(), "9 more");
     }
 
     #[test]

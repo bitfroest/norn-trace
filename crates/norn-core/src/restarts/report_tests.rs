@@ -136,9 +136,11 @@ fn a_package_without_the_facts_is_no_all_clear() {
     for files in [other, stray, old] {
         let (r, views) = report(&package(&files));
         let text = &r.restarts.pending.text;
-        assert!(text.starts_with("Unknown"), "{text}");
-        assert!(views[1].1.contains("**Restart pending: unknown.**"));
-        assert!(!views.iter().any(|(_, t)| t.contains("No sign of")));
+        assert_eq!(r.restarts.pending.state.as_str(), "unknown", "{text}");
+        assert!(views[1]
+            .1
+            .contains("**Restart pending: unknown.** The package "));
+        assert!(!views.iter().any(|(_, t)| t.contains("No sign was set")));
     }
 }
 
@@ -205,6 +207,8 @@ fn restarts_and_their_updates_are_in_every_report() {
     r.restarts.list = (0..12)
         .map(|i| super::list::Restart {
             text: format!("Restart number {i}."),
+            updates: vec![r.restarts.list[0].updates[0].clone(); 8],
+            updates_left_out: 2,
             ..r.restarts.list[0].clone()
         })
         .collect();
@@ -214,5 +218,16 @@ fn restarts_and_their_updates_are_in_every_report() {
     assert!(llm.contains("4 older restarts are not in this list."));
     let md = crate::render::markdown(&r);
     assert_eq!(md.matches("Restart number").count(), 12);
+    // three updates of each restart, the others are counted
+    let row = |t: &str| {
+        t.lines()
+            .find(|l| l.contains("Restart number 11."))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(row(&llm).matches("needed a restart").count(), 3);
+    assert!(row(&llm).contains("; 7 more |"), "{}", row(&llm));
+    assert_eq!(row(&md).matches("needed a restart").count(), 8);
+    assert!(row(&md).contains("; 2 more |"));
     assert!(md.contains("2 older restarts are not in this list."));
 }

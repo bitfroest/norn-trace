@@ -15,6 +15,9 @@ use chrono::{DateTime, Duration, Utc};
 /// The request (User32 1074) is the begin of a shutdown if the shutdown follows
 /// within this time. `shutdown /t` announces it long before.
 const REQUEST_MINUTES: i64 = 5;
+/// An older request is named, but it is not known to be the one: updates that are
+/// configured on the way down take their time, and a request can be called off.
+const LATE_MINUTES: i64 = 120;
 /// The entries of one shutdown are at most so far apart.
 const DOWN_MINUTES: i64 = 30;
 /// The entries of one start are at most so far apart.
@@ -37,6 +40,8 @@ pub struct Start {
     pub shutdown: Option<Shutdown>,
     /// The entry that asked for the shutdown.
     pub request: Option<usize>,
+    /// The last request before the shutdown, too old to be known as the one.
+    pub older_request: Option<usize>,
     /// The entry the shutdown begins with.
     pub begin: Option<usize>,
 }
@@ -76,8 +81,14 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
     marks.sort_by_key(|m| (m.0, m.1));
     let mut out: Vec<Start> = Vec::new();
     let mut request: Option<(DateTime<Utc>, usize)> = None;
-    // begin, last entry, request and first entry of the shutdown Windows is in
-    type Down = (DateTime<Utc>, DateTime<Utc>, Option<usize>, usize);
+    // the shutdown Windows is in, and its last entry
+    struct Down {
+        from: DateTime<Utc>,
+        last: DateTime<Utc>,
+        request: Option<usize>,
+        older: Option<usize>,
+        first: usize,
+    }
     let mut down: Option<Down> = None;
     // the last start has its Kernel-General 12
     let mut kernel = false;
@@ -89,12 +100,20 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
                 request = Some((t, event));
             }
             Mark::Down => match &mut down {
-                Some((_, last, ..)) if t - *last <= Duration::minutes(DOWN_MINUTES) => *last = t,
+                Some(d) if t - d.last <= Duration::minutes(DOWN_MINUTES) => d.last = t,
                 _ => {
-                    let asked = request.take();
-                    let asked = asked.filter(|r| t - r.0 <= Duration::minutes(REQUEST_MINUTES));
+                    let within = |m| request.filter(|r| t - r.0 <= Duration::minutes(m));
+                    let asked = within(REQUEST_MINUTES);
+                    let older = within(LATE_MINUTES).filter(|_| asked.is_none());
                     let (from, first) = asked.unwrap_or((t, event));
-                    down = Some((from, t, asked.map(|r| r.1), first));
+                    down = Some(Down {
+                        from,
+                        last: t,
+                        request: asked.map(|r| r.1),
+                        older: older.map(|r| r.1),
+                        first,
+                    });
+                    request = None;
                 }
             },
             Mark::Start | Mark::Crash => {
@@ -112,9 +131,13 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
                         event,
                         at: t,
                         unexpected: false,
-                        shutdown: whole.map(|(from, ..)| Shutdown { from, to: t }),
-                        request: whole.and_then(|w| w.2),
-                        begin: whole.map(|w| w.3),
+                        shutdown: whole.as_ref().map(|d| Shutdown {
+                            from: d.from,
+                            to: t,
+                        }),
+                        request: whole.as_ref().and_then(|d| d.request),
+                        older_request: whole.as_ref().and_then(|d| d.older),
+                        begin: whole.map(|d| d.first),
                     });
                     kernel = false;
                     request = None;
@@ -123,6 +146,7 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
                 if let (Mark::Crash, Some(s)) = (mark, out.last_mut()) {
                     s.unexpected = true;
                     (s.shutdown, s.request, s.begin) = (None, None, None);
+                    s.older_request = None;
                 }
             }
         }

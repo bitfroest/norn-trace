@@ -170,7 +170,7 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(o);
         }
     }
-    md_restarts(&mut o, r, usize::MAX);
+    md_restarts(&mut o, r, usize::MAX, usize::MAX);
     md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
@@ -650,13 +650,15 @@ fn key_repeats(x: &KeyEvent) -> String {
     }
 }
 
-const NO_RESTART: &str = "No start of Windows is in the event logs of this package.";
+pub const NO_RESTART: &str = "No start of Windows is in the event logs of this package.";
 const RESTARTS_LEFT_OUT: &str = "older restarts are not in this list.";
 
-/// Restarts in the handoff, which has a limited size: the newest ones.
+/// Restarts in the handoff, which has a limited size: the newest ones, and so many
+/// updates of each. What stands behind them is cut first.
 const LLM_RESTARTS: usize = 10;
+const LLM_UPDATES: usize = 3;
 
-fn md_restarts(o: &mut String, r: &Report, max: usize) {
+fn md_restarts(o: &mut String, r: &Report, max: usize, updates: usize) {
     let p = &r.restarts.pending;
     let _ = writeln!(
         o,
@@ -684,7 +686,7 @@ fn md_restarts(o: &mut String, r: &Report, max: usize) {
             x.start.as_deref().unwrap_or(""),
             x.down.as_deref().unwrap_or(""),
             md_text(&x.text),
-            md_text(&x.updates_text().join("; "))
+            md_text(&x.updates_text(updates).join("; "))
         );
     }
     let _ = writeln!(o);
@@ -708,7 +710,7 @@ fn html_restarts(o: &mut String, r: &Report) {
     }
     let _ = write!(o, "<table><tr><th>Windows started</th><th>Went down</th><th>How</th><th>Windows updates</th></tr>");
     for x in l {
-        let updates: Vec<String> = x.updates_text().iter().map(|t| esc(t)).collect();
+        let updates: Vec<String> = x.updates_text(usize::MAX).iter().map(|t| esc(t)).collect();
         let _ = write!(
             o,
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -1078,7 +1080,7 @@ pub fn llm(r: &Report) -> String {
     for f in main_findings(r).filter(|f| in_full(f)) {
         md_finding(&mut o, r, f);
     }
-    md_restarts(&mut o, r, LLM_RESTARTS);
+    md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);

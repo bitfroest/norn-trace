@@ -435,9 +435,11 @@ fn run_analyze(
                 x.start.as_deref().unwrap_or("?"),
                 x.text
             );
-            for u in x.updates_text() {
+            for u in x.updates_text(usize::MAX) {
                 println!("  Windows update {u}");
             }
+        } else {
+            println!("Restarts: {}", render::NO_RESTART);
         }
         for x in rep
             .remediations

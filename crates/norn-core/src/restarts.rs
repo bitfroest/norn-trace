@@ -123,7 +123,7 @@ pub struct Sign {
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Pending {
     pub state: State,
-    /// The state in a sentence.
+    /// What it follows from; the state itself is not repeated.
     pub text: String,
     pub signs: Vec<Sign>,
     /// The file that tells it.
@@ -191,7 +191,7 @@ pub fn pending(packages: &[Facts], stated: &[Stated]) -> Pending {
     let utc = |s: &Stated| s.local - chrono::Duration::minutes(s.offset_min.into());
     let Some(newest) = packages.iter().max_by_key(|p| made(p).map(utc)) else {
         return Pending {
-            text: "Unknown: the package does not say whether a restart is pending. norn-collect notes it in system.json.".into(),
+            text: "The package does not say it; norn-collect notes it in system.json.".into(),
             ..Default::default()
         };
     };
@@ -222,13 +222,10 @@ pub fn pending(packages: &[Facts], stated: &[Stated]) -> Pending {
             false => format!(" A weak sign is there: {}.", weak.join(", ")),
         };
         let what = match newest.file {
-            None => "the package has no system.json".to_string(),
+            None => "The package does not say it: it has no system.json".to_string(),
             Some(_) => format!("system.json does not say it for {}", missing.join(" and ")),
         };
-        (
-            State::Unknown,
-            format!("Unknown whether a restart is pending: {what}.{also}"),
-        )
+        (State::Unknown, format!("{what}.{also}"))
     } else if !weak.is_empty() {
         (
             State::Weak,
@@ -237,7 +234,7 @@ pub fn pending(packages: &[Facts], stated: &[Stated]) -> Pending {
     } else {
         (
             State::NoSign,
-            format!("No sign of a pending restart {at}. norn-collect also writes \"not set\" where it could not read a sign."),
+            format!("No sign was set {at}. norn-collect also writes \"not set\" where it could not read a sign."),
         )
     };
     Pending {
@@ -365,7 +362,9 @@ mod tests {
         ] {
             let p = of(v.clone());
             assert_eq!(p.state, State::Unknown, "{v}");
-            assert!(p.text.starts_with("Unknown"), "{}", p.text);
+            assert!(p.text.contains("does not say it"), "{}", p.text);
+            // the state stands in front of it
+            assert!(!p.text.to_lowercase().contains("unknown"), "{}", p.text);
         }
         for text in ["", "{", "[1]", r#"{"reboot": 5}"#] {
             let f = Facts {

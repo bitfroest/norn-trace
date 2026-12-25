@@ -162,7 +162,7 @@ pub fn parse_ext(bytes: &[u8], source: &str, file: &str, all: bool) -> Result<Ev
 }
 
 /// Longest value kept of one field.
-const MAX_FIELD: usize = 500;
+pub(crate) const MAX_FIELD: usize = 500;
 
 /// The data of a record as one line: without its secrets, and as it is when
 /// that differs. Secrets are replaced before anything is cut: the head of a
