@@ -1154,11 +1154,12 @@ pub fn llm(r: &Report) -> String {
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
-    let (tail, gaps) = llm_tail(r, LIMIT / 2);
     let (rows, _) = llm_windows(r, usize::MAX);
-    if o.len() + rows.len() + tail.len() <= LIMIT && gaps == 0 {
+    let (tail, _) = llm_tail(r, usize::MAX);
+    if o.len() + rows.len() + tail.len() <= LIMIT {
         return o + &rows + &tail;
     }
+    let (tail, gaps) = llm_tail(r, LIMIT / 2);
     let mut room = LIMIT.saturating_sub(tail.len() + LLM_NOTES);
     let mut cut = Vec::new();
     if o.len() > room {

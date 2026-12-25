@@ -310,7 +310,8 @@ pub fn os_from_text(text: &str, file: &str) -> Vec<OsFact> {
     out
 }
 
-/// KB numbers mentioned in the events: (KB, count, first, last, example).
+/// KB numbers mentioned in the events: (KB, count, first, last, example). The example
+/// is the whole line: a report masks it before it is shortened.
 /// `local_only`: no source states a time zone (see [`Event::zone`]).
 pub fn kb_mentions(
     events: &[Event],
@@ -342,7 +343,7 @@ pub fn kb_mentions(
         .map(|(k, (n, a, b))| {
             let ex = b
                 .and_then(|i| events.get(i))
-                .map(|e| crate::model::cut(e.first_line(), 300))
+                .map(|e| e.first_line().to_string())
                 .unwrap_or_default();
             (k, n, fmt(a), fmt(b), ex)
         })

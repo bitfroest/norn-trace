@@ -198,3 +198,14 @@ fn a_flood_of_gaps_leaves_room_for_the_findings() {
     let head = out.split("- Result: ").next().unwrap();
     assert!(head.contains(&format!("{rest} gaps")), "{head}");
 }
+
+/// Many gaps in an export that is short otherwise: all of it fits, nothing is counted.
+#[test]
+fn gaps_that_fit_are_all_there() {
+    let mut r = small("fit");
+    r.gaps = gaps(1_000, 50);
+    let out = llm(&r);
+    assert!(out.len() > LIMIT / 2 && out.len() <= LIMIT, "{}", out.len());
+    assert_eq!(out.matches("\n- Demo ").count(), 1_000);
+    assert!(!out.contains("size limit") && !out.contains("- … "));
+}
