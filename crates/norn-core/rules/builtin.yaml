@@ -159,6 +159,7 @@
 
 - id: INSTALL-NOT-DETECTED
   severity: blocker
+  installation: detection
   title: "App not detected after installation (0x87D1041C)"
   match:
     regex: '(?i)(0x87D1041C|-2016345060)'
@@ -1189,6 +1190,7 @@
 
 - id: DETECTION-AFTER-SUCCESS
   severity: blocker
+  installation: detection
   detector: detection_after_success
   title: "Installer reports success, but detection does not find the app"
   resolved_by: { app: true }

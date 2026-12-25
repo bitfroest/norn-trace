@@ -36,7 +36,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   repeat: { count: 5, days: 7 } # for the detectors of series: from how many on; days is not used for
                                #   remediations, they count runs in a row
   installation: exit-code     # optional: reports a failed installation: action | exit-code | toolkit |
-                               #   agent, how exactly it says why; per attempt the most exact finding is the main one, the others
+                               #   agent | detection, how exactly it says why; per attempt the most exact finding is the main one, the others
                                #   stand under it
   restart: true               # optional: say whether Windows was restarted afterwards
   network: true               # optional: name the proxy settings found in the package
@@ -75,6 +75,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Installer reports success, but detection does not find the app**
 
+- Failed installation: detection
 - Detector: `detection_after_success`
 - Cause: The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C.
 - Fix: Check the detection rule against the actual installation result (version, path, 32/64-bit, user context).
@@ -194,6 +195,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **App not detected after installation (0x87D1041C)**
 
 - Match: `(?i)(0x87D1041C|-2016345060)`
+- Failed installation: detection
 - Cause: Intune: 'The application was not detected after installation completed successfully.' The installer reported success, but the detection rule does not find the app.
 - Fix: Check the detection rule against the actual result (path, version, registry key, 32/64-bit path WOW6432Node, user vs. system context).
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>

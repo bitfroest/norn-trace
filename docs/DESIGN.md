@@ -181,8 +181,10 @@ exit code and no success in between are the same failure and have one main
 finding, the most exact of those that report every one of them. What only some
 of the attempts show, as the failed action of the one MSI log that is left,
 stands under it. So the finding ends where the flow says that the app failed
-last. What failed before the last success of the app is a finding of its own, and
-resolved, also when the app failed again later.
+last. When the installer succeeded and the detection afterwards does not find the
+app, the report of the agent belongs to the attempt it follows, up to the
+beginning of the next one. What failed before the last success of the app is a
+finding of its own, and resolved, also when the app failed again later.
 
 Series (`repeats.rs`): installations of one app, revision and session, 5 within
 7 days (`repeat` of the rule). Attempts of the package log alone are grouped by

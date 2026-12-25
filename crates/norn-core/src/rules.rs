@@ -163,6 +163,8 @@ pub enum Exactness {
     Toolkit,
     /// The agent: that it takes the attempt for a failed one.
     Agent,
+    /// The installer succeeded, but the app is not found afterwards.
+    Detection,
 }
 
 #[derive(Debug, Deserialize, Clone)]

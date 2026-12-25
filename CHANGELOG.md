@@ -75,6 +75,11 @@
   failed before the success is resolved. A part shows its assessment in the
   Markdown report and on the command line, and the LLM export has the rows around
   an attempt that only a part is about.
+- **An app that is not found after a successful installation is one finding**
+  (#134), not one for the code the agent reports (INSTALL-NOT-DETECTED) and
+  another one for what its detection found (DETECTION-AFTER-SUCCESS). The one that
+  knows all attempts is the main one, the other stands under it; where only one of
+  them hits, it stands alone. Rules can say so with `installation: detection`.
 - MSI-RETURN-VALUE-3 counts failed installations, not lines: the first action
   that fails counts, `ExecuteAction` and `INSTALL` behind it are evidence. The
   assessment names the action (#115).

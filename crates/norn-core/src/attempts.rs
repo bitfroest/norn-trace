@@ -628,6 +628,14 @@ pub fn exit_code(a: &AppAttempt) -> Option<u32> {
     })
 }
 
+/// The installer succeeded and the detection afterwards does not find the app.
+pub fn not_found(a: &AppAttempt) -> bool {
+    let after = a.stages.iter().find(|s| s.name == AFTERWARDS);
+    a.result_ok == Some(true)
+        && !a.action.eq_ignore_ascii_case("uninstall")
+        && after.is_some_and(|s| s.state == "NotDetected")
+}
+
 /// "Not detected after a successful installation", as the agent stores it.
 const NOT_DETECTED: u32 = 0x87D1_041C;
 
@@ -1038,6 +1046,25 @@ mod tests {
         assert_eq!(run("Detected"), Failed);
         // the check itself failed: nobody knows
         assert_eq!(run("NotComputed"), Unknown);
+    }
+
+    /// Not found afterwards is a failure of an installation only.
+    #[test]
+    fn only_an_installed_app_can_be_missing() {
+        let run = |action: &str, code: i64, state: &str, found: &str| {
+            let lines = [
+                check(),
+                start(action),
+                exit(code, state),
+                end(state),
+                vec![detection(found)],
+            ];
+            not_found(&agent(5, &cat(&lines)).attempts[0])
+        };
+        assert!(run("Install", 0, "Success", "NotDetected"));
+        assert!(!run("Install", 0, "Success", "Detected"));
+        assert!(!run("Install", 1603, "Failed", "NotDetected"));
+        assert!(!run("Uninstall", 0, "Success", "NotDetected"));
     }
 
     /// The agent writes a code of Windows as HRESULT, the installer as it is.

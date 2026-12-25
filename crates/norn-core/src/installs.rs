@@ -22,6 +22,8 @@ struct Span {
     to: usize,
     /// The installer reported a failure.
     failed: bool,
+    /// The installer succeeded, but the app was not found afterwards.
+    missing: bool,
     /// What it failed with; none if the logs do not tell.
     code: Option<u32>,
     /// The app was installed or found later on.
@@ -35,7 +37,12 @@ impl Span {
 }
 
 /// The attempts of every app.
-pub struct Attempts(HashMap<String, Vec<Span>>);
+pub struct Attempts {
+    spans: HashMap<String, Vec<Span>>,
+    /// Per line whether it has a time, so that its place in the order means
+    /// something.
+    timed: Vec<bool>,
+}
 
 impl Attempts {
     pub fn of(flows: &[Flow], events: &[Event]) -> Attempts {
@@ -49,31 +56,53 @@ impl Attempts {
             },
             to: a.last,
             failed: a.result_ok == Some(false),
+            missing: crate::attempts::not_found(a),
             code: crate::attempts::exit_code(a),
             over: success.is_some_and(|s| s >= a.last),
         };
         let list = flows.iter().filter(|f| !f.attempts.is_empty());
-        Attempts(
-            list.map(|f| {
-                let success = flows::last_time_good(f);
-                let spans = f.attempts.iter().map(|a| span(a, success));
-                (f.id.clone(), spans.collect())
-            })
-            .collect(),
-        )
+        Attempts {
+            timed: events.iter().map(|e| e.utc.is_some()).collect(),
+            spans: list
+                .map(|f| {
+                    let success = flows::last_time_good(f);
+                    let spans = f.attempts.iter().map(|a| span(a, success));
+                    (f.id.clone(), spans.collect())
+                })
+                .collect(),
+        }
     }
 
     /// The attempt of the app a line is in; none if it can be more than one.
     fn at(&self, app: &str, event: usize) -> Option<usize> {
-        let spans = self.0.get(app)?;
+        let spans = self.spans.get(app)?;
         let mut all = (0..spans.len()).filter(|&i| spans[i].has(event));
         let one = all.next()?;
         all.next().is_none().then_some(one)
     }
 
-    /// The same, if it failed.
-    fn failed_at(&self, app: &str, event: usize) -> Option<usize> {
-        self.at(app, event).filter(|&i| self.0[app][i].failed)
+    /// The failed attempt a rule of this exactness reports with a line.
+    fn failed_at(&self, app: &str, event: usize, level: Exactness) -> Option<usize> {
+        let spans = self.spans.get(app)?;
+        let i = self.at(app, event);
+        if level != Exactness::Detection {
+            // a step that failed does not say why the app is not found
+            return i.filter(|&i| spans[i].failed);
+        }
+        i.filter(|&i| spans[i].failed || spans[i].missing)
+            .or_else(|| self.reported_after(spans, event))
+    }
+
+    /// The agent reports that the app is not there when the attempt is over: the
+    /// last one before the line, unless another one has begun.
+    fn reported_after(&self, spans: &[Span], event: usize) -> Option<usize> {
+        if !*self.timed.get(event)? || spans.iter().any(|s| s.has(event)) {
+            return None;
+        }
+        let ended = (0..spans.len()).filter(|&i| spans[i].to < event);
+        ended
+            .max_by_key(|&i| spans[i].to)
+            .filter(|&i| spans[i].missing)
     }
 }
 
@@ -144,7 +173,9 @@ pub fn assign_msi_logs(events: &[Event], flows: &[Flow], subject: &mut [Option<S
                 .collect();
             let app = match folders.len() {
                 0 => named_by(&attempts, events, subject, namers, &list),
-                1 => folders.into_iter().find(|id| attempts.0.contains_key(id)),
+                1 => folders
+                    .into_iter()
+                    .find(|id| attempts.spans.contains_key(id)),
                 _ => None,
             };
             for i in list {
@@ -171,7 +202,7 @@ fn named_by(
         .filter_map(|e| {
             let app = subject[e.idx].as_deref()?;
             let i = attempts.at(app, e.idx)?;
-            let span = &attempts.0[app][i];
+            let span = &attempts.spans[app][i];
             (span.has(*from) && span.has(*to)).then_some((app, i))
         })
         .collect();
@@ -207,11 +238,11 @@ fn mains<'a>(
         let (Some(app), Some(level)) = (&h.subject, rules[h.rule].def.installation) else {
             continue;
         };
-        let Some((app, _)) = attempts.0.get_key_value(app.as_str()) else {
+        let Some((app, _)) = attempts.spans.get_key_value(app.as_str()) else {
             continue;
         };
         let own: BTreeSet<usize> = (h.events.iter())
-            .filter_map(|&e| attempts.failed_at(app, e))
+            .filter_map(|&e| attempts.failed_at(app, e, level))
             .collect();
         if !own.is_empty() {
             let worth = (h.severity(rules), level, h.rule);
@@ -221,7 +252,7 @@ fn mains<'a>(
     }
     let mut out = HashMap::new();
     for (app, reports) in reports {
-        let spans = &attempts.0[app];
+        let spans = &attempts.spans[app];
         let mut series: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
         for &i in reports.values().flatten() {
             // without a code nothing says that it is the same failure
@@ -260,7 +291,7 @@ pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
         };
         let (severity, rule) = (h.severity(rules), h.rule);
         let under = |e: usize| {
-            let i = attempts.failed_at(&app, e)?;
+            let i = attempts.failed_at(&app, e, level)?;
             let m = main.get(&(app.as_str(), i))?;
             let (s, l, r) = m.worth;
             // something more exact than the main finding is not hidden behind it,
@@ -269,8 +300,8 @@ pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
         };
         // a failure before the last success is another one than what came after it
         let over = |e: usize| {
-            let i = attempts.failed_at(&app, e);
-            i.is_some_and(|i| attempts.0[&app][i].over)
+            let i = attempts.failed_at(&app, e, level);
+            i.is_some_and(|i| attempts.spans[&app][i].over)
         };
         let key = |e: usize| (under(e), over(e));
         let mut by_main: BTreeMap<_, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
@@ -287,8 +318,10 @@ pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
                 p.1.push(e);
             }
         }
+        // a detector can have several lines per case
+        let lines = (h.events.len() / h.count.max(1)).max(1);
         let mut list = by_main.into_iter().map(|((under, _), (events, also))| Hit {
-            count: events.len(),
+            count: events.len().div_ceil(lines),
             events,
             also,
             under,
@@ -304,22 +337,17 @@ pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
 /// Say which finding every part belongs to. After the assessment and in the
 /// final order.
 pub fn join(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
-    let of = |h: &Hit| -> Option<BTreeSet<usize>> {
-        let app = h.subject.as_ref()?;
-        let all = h.events.iter().map(|&e| attempts.failed_at(app, e));
-        all.collect()
-    };
-    // a main finding can have lines outside of a failed attempt as well
-    let some_of = |h: &Hit| -> BTreeSet<usize> {
+    // the failed attempt of every line
+    let of = |h: &Hit| -> Vec<Option<usize>> {
         let app = h.subject.as_deref().unwrap_or_default();
-        let all = h.events.iter();
-        all.filter_map(|&e| attempts.failed_at(app, e)).collect()
+        let level = rules[h.rule].def.installation;
+        let at = |&e: &usize| attempts.failed_at(app, e, level?);
+        h.events.iter().map(at).collect()
     };
     for k in 0..hits.len() {
         let h = &hits[k];
-        let (Some(rule), Some(own)) = (h.under, of(h)) else {
-            continue;
-        };
+        let Some(rule) = h.under else { continue };
+        let own = of(h);
         let main = hits.iter().position(|m| {
             m.rule == rule
                 && m.under.is_none()
@@ -327,7 +355,8 @@ pub fn join(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
                 // what is open is not put away under something that is over
                 && m.severity(rules) <= h.severity(rules)
                 && (m.standing.is_active() || !h.standing.is_active())
-                && own.is_subset(&some_of(m))
+                // it can have lines outside of a failed attempt as well
+                && own.iter().all(|i| i.is_some() && of(m).contains(i))
         });
         hits[k].belongs_to = main;
     }
@@ -691,6 +720,166 @@ mod tests {
             assert_eq!(main.events, h.events);
             assert_eq!(main.standing, h.standing);
         }
+    }
+
+    const REPORTED: &str = "INSTALL-NOT-DETECTED";
+    const SEEN: &str = "DETECTION-AFTER-SUCCESS";
+
+    fn detection(n: u32, day: u32, state: &str) -> Vec<Event> {
+        log("appworkload", "AppWorkload.log", day, "10:10", &[format!("[Win32App][DetectionActionHandler] Detection for policy with id: {} resulted in action status: Success and detection state: {state}.", app(n))])
+    }
+    /// The agent reports the state of the app when the attempt is over.
+    fn report(n: u32, day: u32, hm: &str, code: i64) -> Vec<Event> {
+        log("appworkload", "AppWorkload.log", day, hm, &[format!("[Win32App][ReportingManager] Execution state for app with id: {} has been updated. Report delta: {{\"EnforcementErrorCode\":{{\"OldValue\":0,\"NewValue\":{code}}}}}", app(n))])
+    }
+    /// The installer succeeded and the app is not there afterwards.
+    fn missing(n: u32, day: u32, reported: bool) -> Vec<Event> {
+        let mut v = [
+            agent_start(n, day),
+            agent_end(day, 0, "Success"),
+            detection(n, day, "NotDetected"),
+        ]
+        .concat();
+        if reported {
+            v.extend(report(n, day, "10:11", -2016345060));
+        }
+        v
+    }
+
+    /// What the agent reports and what its detection found are one failure (#134).
+    #[test]
+    fn an_app_that_is_not_found_afterwards_is_one_finding() {
+        let r = rows(vec![missing(1, 16, true)]);
+        assert_eq!(short(&r), [(SEEN, 1, Some(REPORTED)), (REPORTED, 1, None)]);
+        // each of them alone says it, too
+        let r = rows(vec![missing(1, 16, false)]);
+        assert_eq!(short(&r), [(SEEN, 1, None)]);
+        let r = rows(vec![report(1, 16, "10:11", -2016345060)]);
+        assert_eq!(short(&r), [(REPORTED, 1, None)]);
+        // several attempts: the one that knows all of them
+        let r = rows(vec![missing(1, 16, false), missing(1, 18, true)]);
+        assert_eq!(short(&r), [(SEEN, 2, None), (REPORTED, 1, Some(SEEN))]);
+        assert!(r.iter().all(|x| x.standing.is_active()), "{r:?}");
+        let r = rows(vec![missing(1, 16, true), missing(1, 18, true)]);
+        assert_eq!(short(&r), [(SEEN, 2, Some(REPORTED)), (REPORTED, 2, None)]);
+    }
+
+    #[test]
+    fn a_report_about_something_else_is_not_joined() {
+        // another app
+        let r = rows(vec![
+            missing(1, 16, false),
+            report(2, 16, "10:11", -2016345060),
+        ]);
+        assert_eq!(short(&r), [(SEEN, 1, None), (REPORTED, 1, None)]);
+        // the next attempt has begun
+        let r = rows(vec![
+            missing(1, 16, false),
+            agent_start(1, 18),
+            report(1, 18, "10:05", -2016345060),
+            agent_end(18, 0, "Success"),
+            detection(1, 18, "Detected"),
+        ]);
+        assert!(r.iter().all(|x| x.main.is_none()), "{r:?}");
+        // an attempt that found the app
+        let r = rows(vec![
+            agent_start(1, 16),
+            agent_end(16, 0, "Success"),
+            detection(1, 16, "Detected"),
+            report(1, 16, "10:11", -2016345060),
+        ]);
+        assert_eq!(short(&r), [(REPORTED, 1, None)]);
+    }
+
+    /// A failed step does not say why the app of a successful installer is not
+    /// found, and a report after a failed installer is not about that failure.
+    #[test]
+    fn a_missing_app_and_a_failed_installer_stay_apart() {
+        let r = rows(vec![
+            missing(1, 16, true),
+            toolkit(1, 16, "app_msi.log", 0),
+            msi("Logs/app_msi.log", 16, "10:02", ""),
+        ]);
+        assert_eq!(
+            short(&r),
+            [
+                (SEEN, 1, Some(REPORTED)),
+                (REPORTED, 1, None),
+                (ACTION, 1, None)
+            ]
+        );
+        let r = rows(vec![
+            agent_start(1, 16),
+            agent_end(16, 1603, "Failed"),
+            report(1, 16, "10:11", -2016345060),
+        ]);
+        assert_eq!(
+            short(&r),
+            [(REPORTED, 1, None), (CODE, 2, None), (AGENT, 1, Some(CODE))]
+        );
+    }
+
+    /// A line without a time stands anywhere in the order: "after the attempt"
+    /// means nothing for it.
+    #[test]
+    fn a_report_without_a_time_belongs_to_no_attempt() {
+        let attempts = |timed: bool| Attempts {
+            spans: HashMap::from([(
+                app(1),
+                vec![Span {
+                    from: 0,
+                    to: 1,
+                    failed: false,
+                    missing: true,
+                    code: Some(0),
+                    over: false,
+                }],
+            )]),
+            timed: vec![true, true, timed],
+        };
+        let of = |timed| attempts(timed).failed_at(&app(1), 2, Exactness::Detection);
+        assert_eq!(of(true), Some(0));
+        assert_eq!(of(false), None);
+    }
+
+    /// The part of a finding counts attempts, not the lines it shows for them.
+    #[test]
+    fn a_success_in_between_parts_the_missing_app() {
+        let r = rows(vec![
+            missing(1, 16, false),
+            agent_start(1, 18),
+            agent_end(18, 0, "Success"),
+            detection(1, 18, "Detected"),
+            missing(1, 20, true),
+        ]);
+        assert_eq!(
+            short(&r),
+            [
+                (SEEN, 1, None),
+                (SEEN, 1, Some(REPORTED)),
+                (REPORTED, 1, None)
+            ]
+        );
+        assert_eq!(r[0].standing, Standing::Resolved);
+        assert!(r[1..].iter().all(|x| x.standing == Standing::Active));
+    }
+
+    /// The installer failed: that the app is not there follows from it.
+    #[test]
+    fn not_found_after_a_failed_installer_belongs_to_the_failure() {
+        let r = rows(vec![
+            agent_start(1, 16),
+            report(1, 16, "10:08", -2016345060),
+            agent_end(16, 1603, "Failed"),
+        ]);
+        assert_eq!(
+            short(&r),
+            [
+                (REPORTED, 1, Some(CODE)),
+                (CODE, 2, None),
+                (AGENT, 1, Some(CODE))
+            ]
+        );
     }
 
     #[test]
