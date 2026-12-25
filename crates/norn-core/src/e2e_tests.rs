@@ -3022,6 +3022,20 @@ fn needs_investigation_changes_no_number() {
     assert_eq!(with.key_events.len(), without.key_events.len());
 }
 
+/// An error a rule knows is in its finding, not in the group.
+#[test]
+fn an_error_with_a_rule_is_not_in_the_group() {
+    let mut a = with_unmatched_errors(1);
+    let of = |e: &&crate::model::Event| e.component == "Contoso-Other";
+    let known: Vec<usize> = a.events.iter().filter(of).map(|e| e.idx).collect();
+    assert_eq!(known.len(), 4);
+    a.hits[0].events.extend(known);
+    let r = crate::report::build(&a, true);
+    let entries = &r.needs_investigation.entries;
+    let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Contoso-Setup event 2"]);
+}
+
 /// An empty group is not there at all.
 #[test]
 fn an_empty_group_is_not_shown() {

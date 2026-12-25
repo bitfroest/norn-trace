@@ -233,3 +233,115 @@ fn what_the_list_leaves_out_is_counted() {
         assert_eq!(stdout.contains("\n  2 more in the report\n"), more);
     }
 }
+
+/// An event log of one provider with an error of this event ID at each time
+/// (seconds since 1970). There is no writer for event logs: a file header, and
+/// one chunk whose records name their elements in place.
+fn event_log(event_id: u16, times: &[i64]) -> Vec<u8> {
+    fn put(b: &mut [u8], at: usize, v: &[u8]) {
+        b[at..at + v.len()].copy_from_slice(v);
+    }
+    // a name stands where its offset points to
+    fn name(b: &mut Vec<u8>, base: usize, name: &str) {
+        b.extend((base as u32 + b.len() as u32 + 4).to_le_bytes());
+        b.extend([0; 6]);
+        b.extend((name.len() as u16).to_le_bytes());
+        b.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        b.extend([0, 0]);
+    }
+    fn open(b: &mut Vec<u8>, base: usize, token: u8, element: &str) {
+        b.extend([token, 0xFF, 0xFF, 0, 0, 0, 0]);
+        name(b, base, element);
+    }
+    let mut f = vec![0u8; 4096];
+    let count = times.len() as u64;
+    put(&mut f, 0, b"ElfFile\0");
+    put(&mut f, 24, &(count + 1).to_le_bytes());
+    put(&mut f, 32, &128u32.to_le_bytes());
+    put(&mut f, 36, &[1, 0, 3, 0, 0, 16, 1, 0]);
+    let mut c = vec![0u8; 65536];
+    put(&mut c, 0, b"ElfChnk\0");
+    for (at, n) in [(8, 1), (16, count), (24, 1), (32, count)] {
+        put(&mut c, at, &n.to_le_bytes());
+    }
+    put(&mut c, 40, &128u32.to_le_bytes());
+    let mut at = 512;
+    for (i, time) in times.iter().enumerate() {
+        let (mut b, base) = (vec![0x0F, 1, 1, 0], at + 24);
+        open(&mut b, base, 0x01, "Event");
+        b.push(0x02);
+        open(&mut b, base, 0x01, "System");
+        b.push(0x02);
+        open(&mut b, base, 0x41, "Provider");
+        b.extend([0; 4]);
+        b.push(0x06);
+        name(&mut b, base, "Name");
+        let provider = "Contoso-Disk";
+        b.extend([0x05, 0x01, provider.len() as u8, 0]);
+        b.extend(provider.encode_utf16().flat_map(u16::to_le_bytes));
+        b.push(0x03);
+        open(&mut b, base, 0x01, "EventID");
+        b.extend([0x02, 0x05, 0x06]);
+        b.extend(event_id.to_le_bytes());
+        b.push(0x04);
+        open(&mut b, base, 0x01, "Level");
+        b.extend([0x02, 0x05, 0x04, 2, 0x04]);
+        b.extend([0x04, 0x04, 0x00]);
+        let size = (24 + b.len() + 4) as u32;
+        put(&mut c, 44, &(at as u32).to_le_bytes());
+        put(&mut c, at, &[0x2a, 0x2a, 0, 0]);
+        put(&mut c, at + 4, &size.to_le_bytes());
+        put(&mut c, at + 8, &(i as u64 + 1).to_le_bytes());
+        let filetime = (time + 11_644_473_600) * 10_000_000;
+        put(&mut c, at + 16, &filetime.to_le_bytes());
+        put(&mut c, at + 24, &b);
+        at += size as usize;
+        put(&mut c, at - 4, &size.to_le_bytes());
+    }
+    put(&mut c, 48, &(at as u32).to_le_bytes());
+    f.extend(c);
+    f
+}
+
+/// Errors worth a look are no findings: the exit code follows the blockers, with
+/// and without them. An error a rule knows is a finding and not among them (#70).
+#[test]
+fn errors_worth_a_look_change_no_exit_code() {
+    let d = Dir::new("investigate");
+    let log = d.file("AppWorkload.log", &line("[Win32App] lpExitCode 4711"));
+    let start = 1_797_408_000;
+    let apart = d.file(
+        "System.evtx",
+        &event_log(7, &[0, 600, 1200].map(|s| start + s)),
+    );
+    let other = Dir::new("investigate-once");
+    let once = other.file("System.evtx", &event_log(7, &[start; 3]));
+    let rules = d.0.join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    let out = d.0.join("out");
+    let args = [
+        "analyze",
+        "--out",
+        out.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+    ];
+    for (regex, severity, code) in [
+        ("lpExitCode 4711", "warning", 0),
+        ("lpExitCode 4711", "blocker", 1),
+        ("EventID 7. Contoso-Disk", "warning", 0),
+    ] {
+        let rule = format!("- id: OWN\n  title: Own rule\n  severity: {severity}\n  action: yes\n  match: {{ regex: '{regex}' }}\n");
+        std::fs::write(rules.join("own.yaml"), rule).unwrap();
+        for (events, repeated) in [(&apart, true), (&once, false)] {
+            let (got, stdout, stderr) = run(&args, &[&log, events]);
+            assert_eq!(got, Some(code), "{regex} {severity}: {stdout}{stderr}");
+            assert!(stdout.contains("Own rule"), "{stdout}");
+            let there = repeated && regex.starts_with("lpExitCode");
+            let group = "\nNeeds investigation: ";
+            assert_eq!(stdout.contains(group), there, "{regex}: {stdout}");
+            let entry = "\n  Contoso-Disk event 7\n      Seen: 3×, ";
+            assert_eq!(stdout.contains(entry), there, "{regex}: {stdout}");
+        }
+    }
+}
