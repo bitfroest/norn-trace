@@ -15,6 +15,7 @@ pub mod coords;
 pub mod days;
 pub mod etw;
 pub mod eventlog;
+pub mod evidence;
 pub mod explore;
 pub mod flows;
 pub mod handoff;

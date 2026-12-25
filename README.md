@@ -313,7 +313,9 @@ install/scan/download failures with their result code, USO errors, Autopilot
 and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).
 Rules can name the affected thing (`subject`), pull related events of any
 source from a time window around each hit into the finding (`correlate`) and
-mark themselves as a probable consequence of an earlier rule (`follows`); the
+mark themselves as a probable consequence of an earlier rule (`follows`). They can
+part what the lines show (`observation`) from possible reasons (`hypotheses`), each
+with a pattern that confirms it or rules it out; the
 design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step

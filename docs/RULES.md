@@ -57,6 +57,19 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
     context: user              # optional: system | user | elevated | not-elevated: who ran it; lines of an
                                #   app attempt or remediation run that names no account are no hits, but a gap
   # or instead of match: detector: <built-in detector>
+  observation: "..."         # optional: what the lines show, without how it is read (that is `cause`)
+  operation: 'id=(\d+)'       # optional, with hypotheses: capture group 1 names the operation of a line that
+                               #   belongs to no attempt of an app; it must be equal in hit and entry
+  hypotheses:                 # optional, needs `observation`: possible reasons. An entry of the same operation
+                               #   (attempt of an app and user, run in an MSI log, or `operation`) confirms one or
+                               #   rules it out; an entry that is only close in time never does
+    - text: "..."             #   one sentence
+      refs: [https://...]      #   required: where it is documented
+      confirmed_by: { regex: '...', source: '...' } # the fields of `match` except context; at least one
+      ruled_out_by: { regex: '...' }  #   of the two. Both for the same operation: a contradiction, no cause
+      before: 60               #   minutes before a hit in which the entry can stand (default 60)
+      after: 60                #   minutes after it (default 60)
+      tests: { confirms: ['...'], rules_out: ['...'], neither: ['...'], source: msi }
   cause: "..."
   fix: "..."
   refs: [https://...]

@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- **Rules can part what they observe from what may have caused it** (#46):
+  `observation`, and `hypotheses` with a pattern that confirms or rules each one
+  out, its source in the documentation and test lines. A rule with `cause` alone
+  stays as it is. A faulty hypothesis is refused when the rules are loaded, with
+  the rule, the hypothesis and the reason: no observation, no source, no pattern,
+  a pattern that matches every line, an unknown field.
 - **Whether the device waits for a restart** (#43), from the facts norn-collect
   notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a
   new computer name, UpdateExeVolatile, Configuration Manager. New rule

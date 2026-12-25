@@ -311,7 +311,9 @@ Ergebniscode, USO-Fehler, Autopilot- und MDM-Fehler, fehlgeschlagene
 CSP-Befehle und beim Tracing verlorene Ereignisse. Siehe [docs/RULES.md](docs/RULES.md).
 Regeln können das betroffene Objekt benennen (`subject`), zeitnahe Ereignisse
 aus allen Quellen an den Befund hängen (`correlate`) und sich als
-wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`); die
+wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`). Sie können
+trennen, was die Zeilen zeigen (`observation`) und was der Grund sein kann
+(`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst; die
 Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt

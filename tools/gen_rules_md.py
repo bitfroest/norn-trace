@@ -63,6 +63,19 @@ out = ["# Rules", "",
        "    context: user              # optional: system | user | elevated | not-elevated: who ran it; lines of an",
        "                               #   app attempt or remediation run that names no account are no hits, but a gap",
        "  # or instead of match: detector: <built-in detector>",
+       "  observation: \"...\"         # optional: what the lines show, without how it is read (that is `cause`)",
+       "  operation: 'id=(\\d+)'       # optional, with hypotheses: capture group 1 names the operation of a line that",
+       "                               #   belongs to no attempt of an app; it must be equal in hit and entry",
+       "  hypotheses:                 # optional, needs `observation`: possible reasons. An entry of the same operation",
+       "                               #   (attempt of an app and user, run in an MSI log, or `operation`) confirms one or",
+       "                               #   rules it out; an entry that is only close in time never does",
+       "    - text: \"...\"             #   one sentence",
+       "      refs: [https://...]      #   required: where it is documented",
+       "      confirmed_by: { regex: '...', source: '...' } # the fields of `match` except context; at least one",
+       "      ruled_out_by: { regex: '...' }  #   of the two. Both for the same operation: a contradiction, no cause",
+       "      before: 60               #   minutes before a hit in which the entry can stand (default 60)",
+       "      after: 60                #   minutes after it (default 60)",
+       "      tests: { confirms: ['...'], rules_out: ['...'], neither: ['...'], source: msi }",
        "  cause: \"...\"", "  fix: \"...\"", "  refs: [https://...]",
        "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }", "```", "",
        "Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, "
@@ -89,7 +102,19 @@ for r in rules:
         out.append(f"- Failed installation: {r['installation']}")
     if r.get("detector"):
         out.append(f"- Detector: `{r['detector']}`")
+    if r.get("observation"):
+        out.append(f"- Observation: {r['observation']}")
     out.append(f"- Cause: {r['cause']}")
+    if r.get("operation"):
+        out.append(f"- Same operation: `{r['operation']}`")
+    for h in r.get("hypotheses") or []:
+        out.append(f"- Hypothesis: {h['text']}")
+        for key, word in (("confirmed_by", "Confirmed by"), ("ruled_out_by", "Ruled out by")):
+            if h.get(key):
+                p = h[key]
+                more = "".join(f", {k} `{p[k]}`" for k in ("not", "source", "component", "level") if p.get(k))
+                out.append(f"  - {word}: `{p['regex']}`{more}")
+        out.append("  - Documented: " + " ".join(f"<{x}>" for x in h["refs"]))
     out.append(f"- Fix: {r['fix']}")
     for ref in r.get("refs") or []:
         out.append(f"- Ref: <{ref}>")

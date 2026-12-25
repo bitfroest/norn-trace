@@ -157,6 +157,15 @@ pub struct RuleDef {
     /// The rule reports that an installation failed, and how exactly it says
     /// why: of the findings of one attempt the most exact is the main one.
     pub installation: Option<Exactness>,
+    /// What the lines show, without how it is read (that is `cause`).
+    pub observation: Option<String>,
+    /// Possible reasons, each with what confirms it or rules it out, see
+    /// [`crate::evidence`].
+    #[serde(default)]
+    pub hypotheses: Vec<crate::evidence::HypothesisDef>,
+    /// Regex whose first capture group names the operation of a line that belongs to
+    /// no attempt of an app; an entry with another name decides no hypothesis.
+    pub operation: Option<String>,
 }
 
 /// How exactly a rule says why an installation failed, best first.
@@ -256,6 +265,7 @@ pub struct Rule {
     pub success_re: Option<Regex>,
     pub success_key_re: Option<Regex>,
     pub success_file_re: Option<Regex>,
+    pub evidence: Option<Box<crate::evidence::Compiled>>,
 }
 
 pub const DETECTORS: &[&str] = &[
@@ -368,7 +378,9 @@ impl Rule {
         let success_re = opt(rb.regex.as_ref())?;
         let success_key_re = opt(rb.key.as_ref())?;
         let success_file_re = opt(rb.same_file.as_ref())?;
+        let evidence = crate::evidence::compile(&def)?;
         Ok(Rule {
+            evidence,
             success_re,
             success_key_re,
             success_file_re,
@@ -522,6 +534,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             }
         }
     }
+    fails.extend(rules.iter().flat_map(crate::evidence::self_test));
     fails
 }
 

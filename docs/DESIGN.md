@@ -23,6 +23,11 @@ needs a reason in its pull request.
      rules when one of them hit up to `within` minutes before it.
    - `rank`: order within a severity, so a root cause is listed before its
      consequences.
+   - `observation` and `hypotheses` (`evidence.rs`): what the lines show, and
+     possible reasons with a pattern that confirms one or rules it out. `cause`
+     stays how the lines are read. Each hypothesis names its source in the
+     documentation; a pattern that matches every line is refused, because it would
+     turn a guess into a proof.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with
