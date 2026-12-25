@@ -61,8 +61,8 @@
 
 - A known company is masked without its legal form, too: `Fabrikam Tools` gets
   the placeholder of `Fabrikam Tools AG`. Short names (under 7 characters) and
-  names made of ordinary words only (`Global Services AG`) stay as they are,
-  since they would be replaced all over the logs (#128).
+  names made of ordinary words only (`Global Services AG`, `Explorer AG`) stay as
+  they are, since they would be replaced all over the logs (#128).
 
 ### Changed
 - **A package that cannot be read no longer looks like a healthy device** (#129).
@@ -117,7 +117,8 @@
   and without quotes. Built-in accounts, variables and paths stay readable. A
   password behind an account in quotes with a blank in it
   (`net use \\server\share /user:"DOMAIN\two words" ...`) stayed readable and is
-  removed now (#136).
+  removed now. A plain name that is an ordinary word (`/user:install`) is masked
+  there only, not all over the logs (#136).
 - "Secrets removed" no longer counts the placeholders norn-collect has set
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as
@@ -132,6 +133,9 @@
   command inside another value, properties of a merge module (`PASSWORD.<id>`)
   next to other values. An ordinary field on the line below "Basic" stays
   readable (#97).
+- A value in quotes that was cut off no longer ends at a quote on a line below that
+  opens the next value (`Its value is '`, `the password is '`): that value stayed
+  readable when it began with a mark, and the lines between were lost (#97).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).

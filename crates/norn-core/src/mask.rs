@@ -162,18 +162,21 @@ const STOP_WORDS: &[&str] = &[
 
 /// Legal forms at the end of a company name, in lower case and without dots.
 const LEGAL_FORMS: &[&str] = &[
+    "a/s",
     "ab",
     "ag",
     "aps",
     "as",
-    "a/s",
+    "asa",
     "bv",
     "corp",
     "corporation",
     "eg",
+    "gesmbh",
     "gmbh",
     "inc",
     "kg",
+    "kgaa",
     "limited",
     "llc",
     "llp",
@@ -183,13 +186,14 @@ const LEGAL_FORMS: &[&str] = &[
     "oy",
     "oyj",
     "plc",
+    "pty",
     "sa",
     "sarl",
-    "sàrl",
     "sas",
     "se",
     "spa",
     "srl",
+    "sàrl",
     "ug",
 ];
 
@@ -355,6 +359,170 @@ const COMPANY_WORDS: &[&str] = &[
     "worldwide",
 ];
 
+/// Words the logs need. A company or an account of just one of them is not
+/// replaced everywhere; two of them in a row (`Explorer Record`) are a name.
+const LOG_WORDS: &[&str] = &[
+    "access",
+    "account",
+    "administration",
+    "administrator",
+    "advanced",
+    "agent",
+    "android",
+    "apple",
+    "archive",
+    "assembly",
+    "assignment",
+    "assistant",
+    "authentication",
+    "autopilot",
+    "background",
+    "browser",
+    "catalog",
+    "center",
+    "certificate",
+    "channel",
+    "collection",
+    "command",
+    "commercial",
+    "compliance",
+    "component",
+    "components",
+    "configuration",
+    "connection",
+    "connector",
+    "console",
+    "content",
+    "context",
+    "controller",
+    "cookies",
+    "coverage",
+    "defender",
+    "dependency",
+    "detection",
+    "diagnostic",
+    "diagnostics",
+    "directory",
+    "discovery",
+    "download",
+    "driver",
+    "drivers",
+    "dynamic",
+    "dynamics",
+    "encryption",
+    "endpoint",
+    "engine",
+    "enrollment",
+    "environment",
+    "event",
+    "events",
+    "exchange",
+    "execution",
+    "explorer",
+    "extension",
+    "feature",
+    "features",
+    "firewall",
+    "folder",
+    "framework",
+    "function",
+    "functions",
+    "gateway",
+    "graphics",
+    "identity",
+    "installation",
+    "installer",
+    "interface",
+    "inventory",
+    "launcher",
+    "license",
+    "licensing",
+    "local",
+    "location",
+    "manager",
+    "message",
+    "metadata",
+    "module",
+    "modules",
+    "notification",
+    "notifications",
+    "object",
+    "objects",
+    "outlook",
+    "parameter",
+    "password",
+    "payload",
+    "permission",
+    "permissions",
+    "policies",
+    "policy",
+    "process",
+    "processing",
+    "processor",
+    "profile",
+    "property",
+    "protection",
+    "protocol",
+    "proxy",
+    "python",
+    "record",
+    "recovery",
+    "registry",
+    "release",
+    "remediation",
+    "report",
+    "reporting",
+    "reports",
+    "repository",
+    "requirement",
+    "resource",
+    "response",
+    "restart",
+    "result",
+    "results",
+    "return",
+    "runtime",
+    "scheduler",
+    "script",
+    "scripts",
+    "sensor",
+    "sequence",
+    "settings",
+    "share",
+    "source",
+    "staging",
+    "start",
+    "state",
+    "status",
+    "store",
+    "summary",
+    "surface",
+    "target",
+    "template",
+    "terminal",
+    "toolkit",
+    "transaction",
+    "trusted",
+    "uninstall",
+    "universal",
+    "upgrade",
+    "validation",
+    "vendor",
+    "verification",
+    "visual",
+    "warning",
+    "website",
+    "worker",
+    "workflow",
+];
+
+/// A word that stands in logs whatever the company or the user is called.
+fn is_log_word(word: &str) -> bool {
+    let w = word.to_lowercase();
+    let lists = [COMPANY_WORDS, LOG_WORDS, STOP_WORDS, STD_NAME_PARTS];
+    lists.iter().any(|l| l.contains(&w.as_str()))
+}
+
 /// Shortest name without its legal form that counts as a name of its own.
 const MIN_COMPANY: usize = 7;
 
@@ -373,7 +541,7 @@ fn without_legal_form(company: &str) -> Option<&str> {
         let last = last.replace('.', "").to_lowercase();
         if matches!(
             last.split_whitespace().collect::<Vec<_>>()[..],
-            ["co", "kg" | "ohg"]
+            ["co", "kg" | "kgaa" | "ohg"]
         ) {
             name = first.trim_end();
         }
@@ -393,7 +561,7 @@ fn without_legal_form(company: &str) -> Option<&str> {
     let own = short
         .split(|c: char| !c.is_alphanumeric())
         .any(|w| !w.is_empty() && !ordinary(w));
-    (short.chars().count() >= MIN_COMPANY && own).then_some(short)
+    (short.chars().count() >= MIN_COMPANY && own && !is_log_word(short)).then_some(short)
 }
 
 /// Parts of file names that carry no identity.
@@ -915,10 +1083,16 @@ impl Masker {
             }
         }
         for u in switch_users(t) {
+            // an account named like a word of every log (`/user:install`) goes
+            // where it stands, but it is no name to look for everywhere
+            if u.kind == "user" && is_log_word(&u.value) {
+                continue;
+            }
             self.assign(u.kind, &u.value);
             if u.kind == "account" {
                 if let Some((_, name)) = u.value.split_once('\\') {
-                    if let Some((kind, name)) = evt_user_value(name) {
+                    let known = evt_user_value(name).filter(|(_, n)| !is_log_word(n));
+                    if let Some((kind, name)) = known {
                         self.assign(kind, name);
                     }
                 }
@@ -2132,6 +2306,11 @@ mod tests {
             ("Business Solutions GmbH", None),
             ("Software AG", None),
             ("Update Service Inc.", None),
+            ("Explorer AG", None),
+            ("Manager GmbH", None),
+            ("Explorer Record GmbH", Some("Explorer Record")),
+            ("Fabrikam SE & Co. KGaA", Some("Fabrikam")),
+            ("Fabrikam KGaA", Some("Fabrikam")),
             ("Fabrikam", None),
             ("Fabrikam Tools", None),
             ("Fabrikam & Partner", None),
@@ -2207,6 +2386,23 @@ mod tests {
             let out = Masker::build([], &[]).mask(text);
             assert!(out.starts_with(start) && out.ends_with(end), "{out}");
             assert_eq!(out.len(), start.len() + 4 + end.len(), "{out}");
+        }
+    }
+
+    /// An account named like a word of every log is masked where it is given only.
+    #[test]
+    fn an_account_named_like_an_ordinary_word_is_no_literal() {
+        for name in ["install", "Service", "setup"] {
+            let text = format!("runas /user:{name} x");
+            let m = Masker::build([text.as_str()], &[]);
+            assert!(!m.mask(&text).contains(name), "{}", m.mask(&text));
+            let log = format!("the {name} failed");
+            assert_eq!(m.mask(&log), log);
+            // with its domain it is known as a whole
+            let text = format!(r"runas /user:CONTOSO\{name} x");
+            let m = Masker::build([text.as_str()], &[]);
+            assert_eq!(m.mask(&text), "runas /user:<account-1> x");
+            assert_eq!(m.mask(&log), log);
         }
     }
 
