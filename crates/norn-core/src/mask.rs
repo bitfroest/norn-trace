@@ -2884,7 +2884,7 @@ mod tests {
     /// 2000; read to its end for every switch it takes up to eight times as long. Both
     /// sides are the same amount of work, so a busy machine slows both down, and what
     /// it adds goes away with the best of several rounds. Only a factor that stays
-    /// through all of them fails.
+    /// through them fails: three at least, no more once they took half a minute.
     fn takes_linear_time(switch: &str) {
         const N: usize = 2_000;
         let (short, long) = (switch.repeat(N), switch.repeat(8 * N));
@@ -2896,12 +2896,16 @@ mod tests {
             t0.elapsed()
         };
         let (mut eight, mut one) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        let began = std::time::Instant::now();
         for round in 1..=8 {
             eight = eight.min(time(&short, N, 8));
             one = one.min(time(&long, 8 * N, 1));
             // not before the short side had its chance as well
             if round >= 3 && one * 2 < eight * 5 {
                 return;
+            }
+            if round >= 3 && began.elapsed().as_secs() >= 30 {
+                break;
             }
         }
         panic!("eight short lines {eight:?}, one long line {one:?}");
