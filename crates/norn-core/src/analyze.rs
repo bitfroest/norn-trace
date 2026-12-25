@@ -268,9 +268,22 @@ impl Analysis {
     }
 }
 
+/// Memory of this process in MB: resident now and at its peak (Linux only).
+fn memory_mb() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb = |key: &str| {
+        let line = status.lines().find_map(|l| l.strip_prefix(key))?;
+        line.split_whitespace().next()?.parse::<u64>().ok()
+    };
+    Some((kb("VmRSS:")? / 1024, kb("VmHWM:")? / 1024))
+}
+
 fn phase(label: &str, t: &mut Instant) {
     if std::env::var_os("NORN_TRACE_TIMING").is_some() {
-        eprintln!("[timing] {label}: {} ms", t.elapsed().as_millis());
+        let mem = memory_mb().map_or(String::new(), |(now, peak)| {
+            format!(", {now} MB resident, peak {peak} MB")
+        });
+        eprintln!("[timing] {label}: {} ms{mem}", t.elapsed().as_millis());
     }
     *t = Instant::now();
 }
@@ -396,6 +409,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     };
     crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
     let parsed = parse_all(&bundle.files, &ctx, &opts.progress);
+    phase("parse", &mut t);
     let read: Vec<bool> = parsed.iter().map(parse::Parsed::says_something).collect();
     let failed: Vec<(String, String)> = (bundle.files.iter().zip(&parsed))
         .filter_map(|(f, p)| Some((f.path.clone(), p.why_nothing()?)))
@@ -576,7 +590,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
 
-    phase("parse", &mut t);
+    phase("collect results", &mut t);
     crate::progress::report(&opts.progress, "time", 0, 1);
     if etl_count > 0 && !etl_note.is_empty() {
         gaps.push(Gap {
@@ -829,6 +843,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     crate::attempts::join_stored(&mut fr.flows, &mut apps);
     flows::rate(&mut fr.flows, package_period(&events).1);
+    phase("states", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);
     let no_secrets = |t: &input::TreeEntry| match &t.content {
         input::Content::Mem(d) => clean.contains(&std::sync::Arc::as_ptr(d)),
