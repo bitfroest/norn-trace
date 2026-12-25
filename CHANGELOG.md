@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- **Whether the device waits for a restart** (#43), from the facts norn-collect
+  notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a
+  new computer name, UpdateExeVolatile, Configuration Manager. New rule
+  RESTART-PENDING. PendingFileRenameOperations alone is called a weak sign and is
+  context (RESTART-FILE-RENAMES). A package that does not say it (another tool, an
+  old collector, a value that is missing) is "unknown", never "no restart needed".
+  A section Restarts in all reports, a line on the command line and above the
+  timeline of the window. JSON: `restarts.pending`.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

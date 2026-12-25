@@ -170,6 +170,7 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(o);
         }
     }
+    md_restarts(&mut o, r);
     md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
@@ -649,6 +650,26 @@ fn key_repeats(x: &KeyEvent) -> String {
     }
 }
 
+fn md_restarts(o: &mut String, r: &Report) {
+    let p = &r.restarts.pending;
+    let _ = writeln!(
+        o,
+        "## Restarts\n\n**Restart pending: {}.** {}\n",
+        p.state.as_str(),
+        md_text(&p.text)
+    );
+}
+
+fn html_restarts(o: &mut String, r: &Report) {
+    let p = &r.restarts.pending;
+    let _ = write!(
+        o,
+        "<h2>Restarts</h2><p><b>Restart pending: {}.</b> {}</p>",
+        p.state.as_str(),
+        esc(&p.text)
+    );
+}
+
 fn md_key_events(o: &mut String, r: &Report) {
     if r.key_events.is_empty() {
         return;
@@ -1006,6 +1027,7 @@ pub fn llm(r: &Report) -> String {
     for f in main_findings(r).filter(|f| in_full(f)) {
         md_finding(&mut o, r, f);
     }
+    md_restarts(&mut o, r);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
@@ -1653,6 +1675,7 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</details>");
     }
 
+    html_restarts(&mut o, r);
     html_key_events(&mut o, r);
 
     if !r.clusters.is_empty() {

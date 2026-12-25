@@ -296,13 +296,13 @@ App-Namen maskiert.
 
 ## Regeln
 
-84 YAML-Regeln (26 Blocker, 29 Warnungen, 21 Kontext, 8 Rauschen) sind eingebaut;
+86 YAML-Regeln (26 Blocker, 30 Warnungen, 22 Kontext, 8 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
 Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen. `effect` und
 `action` sagen, was der Befund am Gerät bewirkt und ob jemand handeln muss; eigene
 Regeln ohne diese Felder laden weiter, der Bericht nennt es dann unbekannt.
 Zeilenregeln bringen ihre eigenen Testzeilen mit; Detektorregeln (Neustart
-ausstehend nach 3010, Neustart während der Installation, nach Erfolg nicht
+ausstehend, auch nach 3010, Neustart während der Installation, nach Erfolg nicht
 erkannt, immer wieder installierte Apps, bei jedem Lauf wieder nötige
 Remediations, Zeitsprung, dsregcmd nicht gejoint / kein PRT / kein MDM) sind durch
 Unit-Tests abgedeckt. ETL-Regeln (`ETL-*`, Quelle `etl:*`) erkennen
@@ -320,6 +320,11 @@ Der Markdown-Bericht und der Export `--format llm`
 (`<name>.norn-trace.llm.md`, maskiert ausser mit `--no-mask`, höchstens etwa
 190 KB) enthalten zusätzlich:
 
+- **Restarts**: ob das Gerät auf einen Neustart wartet, aus den Angaben von
+  norn-collect: ja, nur ein schwaches Zeichen (Dateien, die beim nächsten Start
+  umbenannt werden), kein Zeichen oder unbekannt. Sagt das Paket nichts dazu, ist
+  es unbekannt und kein Nein. Auch im HTML-Bericht, in der Kommandozeile und im
+  Fenster über der Zeitleiste.
 - **Unmatched errors**: Ereignisprotokoll-Fehler, die keine Regel abdeckt,
   gruppiert nach Provider + Event-ID (+ Prozess oder Code), mit Anzahl,
   erster/letzter Zeit und einem Beispiel. Zuerst solche, die eine

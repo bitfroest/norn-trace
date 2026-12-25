@@ -423,6 +423,11 @@ fn run_analyze(
             "Active: {} blockers, {} warnings · all: {} blockers, {} warnings, {} context · noise {}{} · flows {} (failed {}) · gaps {} · {} entries from {} files in {} ms",
             s.active_blockers, s.active_warnings, s.blockers, s.warnings, s.context, s.noise, match norn_core::render::counted(s).as_str() { "" => String::new(), t => format!(" ({t})") }, s.flows, norn_core::render::failed_count(s), rep.gaps.len(), s.events, s.files, s.duration_ms
         );
+        println!(
+            "Restart pending: {}. {}",
+            rep.restarts.pending.state.as_str(),
+            rep.restarts.pending.text
+        );
         for x in rep
             .remediations
             .iter()

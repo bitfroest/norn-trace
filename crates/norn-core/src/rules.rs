@@ -261,6 +261,8 @@ pub struct Rule {
 pub const DETECTORS: &[&str] = &[
     "soft_reboot_without_reboot",
     "reboot_during_install",
+    crate::restarts::PENDING,
+    crate::restarts::FILE_RENAMES,
     "detection_after_success",
     "time_jump",
     "dsreg_not_joined",

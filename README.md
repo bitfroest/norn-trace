@@ -300,12 +300,12 @@ like app names.
 
 ## Rules
 
-84 YAML rules (26 blocker, 29 warning, 21 context, 8 noise) are embedded;
+86 YAML rules (26 blocker, 30 warning, 22 context, 8 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. `effect` and `action` say what it does
 to the device and whether somebody has to do something; a rule of your own
 without them loads as well, the report then says that it is not known. Line rules carry their own test
-lines; detector rules (reboot pending after 3010, reboot during install, not
+lines; detector rules (restart pending, also after 3010, reboot during install, not
 detected after success, apps installed again and again, remediations needed
 again on every run, time jump, dsregcmd not joined / no PRT / no MDM) are
 covered by unit tests. ETL rules (`ETL-*`, source `etl:*`) catch Windows Update
@@ -322,6 +322,10 @@ Besides findings, flows and the timeline the Markdown report and the
 `--format llm` export (`<name>.norn-trace.llm.md`, masked unless `--no-mask`,
 at most ~190 KB) contain:
 
+- **Restarts**: whether the device waits for a restart, from the facts of
+  norn-collect: yes, only a weak sign (files to be renamed at the next start), no
+  sign, or unknown. A package that does not say it is unknown, not a no. Also in
+  the HTML report, on the command line and above the timeline of the window.
 - **Unmatched errors**: event-log errors no rule covers, grouped by
   provider + event ID (+ process or code), with count, first/last time and one
   example. First those that name an app or update that failed, then by time

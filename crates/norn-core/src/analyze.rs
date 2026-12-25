@@ -208,6 +208,8 @@ pub struct Analysis {
     pub remediations: Vec<crate::remediations::Remediation>,
     /// Patch My PC client logs (detection checks, ScriptRunner, install logs).
     pub pmpc: crate::pmpc::Pmpc,
+    /// Whether the device waits for a restart.
+    pub restarts: crate::restarts::Restarts,
 }
 
 impl Analysis {
@@ -609,6 +611,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
 
     // what it knows about the device
     let roots = crate::collector::roots(&bundle.files);
+    let mut noted: Vec<crate::restarts::Facts> = (roots.iter())
+        .map(|root| crate::restarts::Facts {
+            root: root.clone(),
+            file: None,
+        })
+        .collect();
     for f in &bundle.files {
         if roots
             .iter()
@@ -623,9 +631,18 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                     s.rule = (rule.offset(s.local).fits(s.offset_min)).then(|| rule.clone());
                 }
             }
+            let of =
+                |p: &&mut crate::restarts::Facts| crate::collector::is_system(&f.path, &p.root);
+            if let Some(p) = noted.iter_mut().find(of) {
+                p.file = Some((f.path.clone(), text));
+            }
         }
     }
 
+    let restarts = crate::restarts::Restarts {
+        pending: crate::restarts::pending(&noted, &stated),
+    };
+    drop(noted);
     phase("collect results", &mut t);
     crate::progress::report(&opts.progress, "time", 0, 1);
     if etl_count > 0 && !etl_note.is_empty() {
@@ -815,6 +832,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::repeats::hits(&rules, &events, &fr.flows, tz.local_only, &mut hits);
     let pmpc = crate::pmpc::build(&events, &unclear_dates);
     pmpc_failures(&rules, &events, &pmpc, tz.local_only, &mut hits);
+    crate::restarts::pending_hit(&rules, &restarts.pending, &mut hits);
     phase("detectors", &mut t);
     remediation_hits(&rules, &events, &remediations, &mut hits);
     crate::repeats::remediation_hits(&rules, &events, &remediations, tz.local_only, &mut hits);
@@ -932,6 +950,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         os,
         remediations,
         pmpc,
+        restarts,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

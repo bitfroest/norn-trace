@@ -2,7 +2,7 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. This page lists the rule texts as they ship.
 
-84 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+86 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
@@ -620,6 +620,16 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Fix: Open the script named in the evidence line and correct the error; for an unreadable result check whether the script cache (IMECache\HealthScripts) was removed during the run.
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/remediations>
 
+### RESTART-PENDING — warning
+
+**The device waits for a restart**
+
+- Effect: limited. Action needed: yes. What waits for the restart is not in effect before it.
+- Detector: `restart_pending`
+- Cause: Windows servicing, Windows Update or an installer left a mark that is removed by the next restart. Until then an update or a component is installed only in part, and further installations can fail or be put off.
+- Fix: Restart the device (Restart, not Shut down: with fast startup a shutdown does not count). If the mark is still there afterwards, look at CBS.log and the update history.
+- Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works>
+
 ### SCRIPT-STDERR — warning
 
 **Script wrote errors and did not end with exit code 0**
@@ -850,6 +860,17 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: A requirement rule (script, registry, file, OS, architecture) is not met on this device.
 - Fix: If the app is expected on this device, check its requirement rules against the device.
 - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32>
+
+### RESTART-FILE-RENAMES — context
+
+**Files are renamed or deleted at the next start (weak sign of a pending restart)**
+
+- Severity reason: PendingFileRenameOperations alone is a weak sign: browsers, virus scanners and installers leave entries there without the need of a restart.
+- Effect: none. Action needed: no. Such entries are common and go away with the next restart.
+- Detector: `restart_file_renames`
+- Cause: A program asked Windows to replace or delete files that were in use.
+- Fix: Nothing to do on its own. If an installation or an app does not work as expected, restart the device first.
+- Ref: <https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw>
 
 ### SCRIPT-32BIT — context
 

@@ -304,6 +304,19 @@ IMECache folder, `Reports\<user>\<policy>\Result` with `*Output` fields);
 Graph resource `deviceHealthScript` (beta,
 <https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscript?view=graph-rest-beta>).
 
+## Restarts
+
+`restarts.rs` answers what a package says about restarts of the device.
+
+- **Pending** comes from `reboot.pending` in the `system.json` of norn-collect,
+  of the newest package if there are several. The names of the signs are in
+  `SIGNS`; a sign that is set and not in the list counts as a strong one. The state
+  is "no sign" only if both marks of Windows itself (servicing and Windows Update)
+  are in the file as false. Everything else that is missing is "unknown".
+  norn-collect writes false also for a key it could not open, the text says so.
+- PendingFileRenameOperations alone is a weak sign with a rule of its own
+  (context): many programs leave entries there.
+
 ## Patch My PC client logs
 
 Files whose path has a part starting with `patchmypc` (folders

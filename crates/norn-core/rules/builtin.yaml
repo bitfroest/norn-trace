@@ -1280,6 +1280,31 @@
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
 
+- id: RESTART-PENDING
+  severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "What waits for the restart is not in effect before it."
+  detector: restart_pending
+  title: "The device waits for a restart"
+  cause: "Windows servicing, Windows Update or an installer left a mark that is removed by the next restart. Until then an update or a component is installed only in part, and further installations can fail or be put off."
+  fix: "Restart the device (Restart, not Shut down: with fast startup a shutdown does not count). If the mark is still there afterwards, look at CBS.log and the update history."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
+
+- id: RESTART-FILE-RENAMES
+  severity: context
+  effect: none
+  action: "no"
+  action_reason: "Such entries are common and go away with the next restart."
+  detector: restart_file_renames
+  reason: "PendingFileRenameOperations alone is a weak sign: browsers, virus scanners and installers leave entries there without the need of a restart."
+  title: "Files are renamed or deleted at the next start (weak sign of a pending restart)"
+  cause: "A program asked Windows to replace or delete files that were in use."
+  fix: "Nothing to do on its own. If an installation or an app does not work as expected, restart the device first."
+  refs:
+    - https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
+
 - id: HOTPATCH-MSI-C0000099
   severity: blocker
   effect: blocks

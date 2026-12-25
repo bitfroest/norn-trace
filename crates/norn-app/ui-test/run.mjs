@@ -202,6 +202,17 @@ const tests = {
     eq("a click opens the group", groups[2].open, true);
     return bad;
   } },
+  "the timeline says whether a restart is pending": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), restarts: { pending: { state: "yes", text: "Asked for by <b>x</b>.", signs: [] } } });
+    await load("a.zip");
+    await view("timeline");
+    MOCK.cmds.open_paths = open;
+    eq("text", byId("restarts").textContent, "Restart pending: yes. Asked for by <b>x</b>.");
+    return bad;
+  } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

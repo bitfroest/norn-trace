@@ -31,6 +31,7 @@ pub mod remediations;
 pub mod render;
 pub mod repeats;
 pub mod report;
+pub mod restarts;
 pub mod rules;
 pub mod sample;
 pub mod search;

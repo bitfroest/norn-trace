@@ -802,7 +802,14 @@ function renderKeyEvents(q) {
   $("tl-body").innerHTML = rows.map((x) => `<tr class="click" data-event="${x.event}"><td>${esc(x.time || "")}</td><td><span class="badge ${KEY_CLS[x.outcome] || ""}">${esc(KEY_KINDS[x.kind] || x.kind)}</span></td><td>${esc(x.rule || "")}</td><td>${esc(x.subject || "")}</td><td>${withCodes(x.text)}<div class="muted">${esc(note(x))}</div></td></tr>`).join("");
 }
 
+// restarts: does the device wait for one?
+function renderRestarts() {
+  const p = report.restarts && report.restarts.pending;
+  $("restarts").innerHTML = p ? `<div class="line"><b>Restart pending: ${esc(p.state)}.</b> ${esc(p.text)}</div>` : "";
+}
+
 function renderTimeline() {
+  renderRestarts();
   const q = $("tl-search").value.toLowerCase();
   const key = $("tl-kind").value === "key";
   $("tl-col-2").textContent = key ? "Kind" : "Severity";
