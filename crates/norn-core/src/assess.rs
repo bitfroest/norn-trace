@@ -242,7 +242,7 @@ fn s(n: usize) -> &'static str {
 
 /// First capture group that took part in the match (the whole match without
 /// groups), lower case.
-fn key_of(re: &Regex, text: &str) -> Option<String> {
+pub(crate) fn key_of(re: &Regex, text: &str) -> Option<String> {
     let c = re.captures(text)?;
     let m = c.iter().skip(1).flatten().next().or_else(|| c.get(0))?;
     Some(m.as_str().trim().to_lowercase())

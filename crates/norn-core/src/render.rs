@@ -2,6 +2,7 @@
 
 use crate::action::{overview_text, Counted, Group, Need};
 use crate::assess::Standing;
+use crate::contradict;
 use crate::investigate;
 use crate::keyevents::{KeyEvent, Outcome};
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
@@ -35,7 +36,7 @@ fn md_code(s: &str) -> String {
 /// Text outside of a code span, no raw HTML or link syntax: a viewer would drop
 /// a token such as `<domain-1>` as an unknown tag. A backslash before
 /// punctuation is doubled, else it would escape the character behind it.
-fn md_text(s: &str) -> String {
+pub(crate) fn md_text(s: &str) -> String {
     let s = s.replace("\r\n", " ");
     let mut o = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
@@ -184,6 +185,7 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(o);
         }
     }
+    md_contradictions(&mut o, r);
     md_restarts(&mut o, r, usize::MAX, usize::MAX);
     md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
@@ -672,6 +674,53 @@ const RESTARTS_LEFT_OUT: &str = "older restarts are not in this list.";
 const LLM_RESTARTS: usize = 10;
 const LLM_UPDATES: usize = 3;
 
+fn md_contradictions(o: &mut String, r: &Report) {
+    if r.contradictions.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## {}\n\n{}\n", contradict::TITLE, contradict::INTRO);
+    for c in &r.contradictions {
+        let _ = writeln!(o, "- **{}**", md_text(&c.head()));
+        for s in &c.sides {
+            let _ = writeln!(o, "  - {}: {}", md_text(&s.says), md_text(&s.place));
+        }
+        let _ = writeln!(o, "  - {}{}", c.text, md_text(&about(r, c)));
+    }
+    let _ = writeln!(o);
+}
+
+/// The rules of the findings a contradiction is about.
+fn about(r: &Report, c: &contradict::Contradiction) -> String {
+    let rules: Vec<&str> = (c.findings.iter())
+        .filter_map(|&i| r.findings.get(i))
+        .map(|f| f.rule_id.as_str())
+        .collect();
+    match rules.is_empty() {
+        true => String::new(),
+        false => format!(" Rules: {}.", rules.join(", ")),
+    }
+}
+
+fn html_contradictions(o: &mut String, r: &Report) {
+    if r.contradictions.is_empty() {
+        return;
+    }
+    let _ = write!(
+        o,
+        "<h2>{}</h2><p>{}</p><ul>",
+        contradict::TITLE,
+        contradict::INTRO
+    );
+    for c in &r.contradictions {
+        let _ = write!(o, "<li><b>{}</b><ul>", esc(&c.head()));
+        for s in &c.sides {
+            let _ = write!(o, "<li>{}: {}</li>", esc(&s.says), esc(&s.place));
+        }
+        let _ = write!(o, "</ul>{}{}</li>", c.text, esc(&about(r, c)));
+    }
+    let _ = write!(o, "</ul>");
+}
+
 fn md_restarts(o: &mut String, r: &Report, max: usize, updates: usize) {
     let p = &r.restarts.pending;
     let _ = writeln!(
@@ -1147,9 +1196,27 @@ pub fn llm(r: &Report) -> String {
         let _ = writeln!(o);
     }
     let _ = writeln!(o, "## Findings\n");
+    // the room is limited: reasons nothing decides are listed once
+    let mut listed: std::collections::HashMap<String, &str> = Default::default();
     for f in main_findings(r).filter(|f| in_full(f)) {
-        md_finding(&mut o, r, f);
+        let mut text = String::new();
+        md_finding(&mut text, r, f);
+        let rows = f.statements.iter().flat_map(|s| &s.rows);
+        for x in rows.filter(|x| x.label == crate::evidence::OPEN) {
+            let line = format!("- **{}:** {}\n", x.label, md_text(&x.text));
+            if let Some(rule) = listed.get(&line) {
+                let short = format!(
+                    "- **{}:** the same reasons as at the first finding of rule `{rule}`\n",
+                    x.label
+                );
+                text = text.replacen(&line, &short, 1);
+            } else {
+                listed.insert(line, &f.rule_id);
+            }
+        }
+        o.push_str(&text);
     }
+    md_contradictions(&mut o, r);
     md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
@@ -1398,7 +1465,9 @@ fn md_part(o: &mut String, main: &Finding, f: &Finding) {
             md_text(&c.text)
         );
     }
-    let _ = writeln!(o, "- {}: {}", f.cause_label, md_text(&f.cause));
+    for x in crate::evidence::cause_rows(f) {
+        let _ = writeln!(o, "- {}: {}", x.label, md_text(&x.text));
+    }
     let _ = writeln!(o, "- Fix: {}", md_text(&f.fix));
     if !f.evidence.is_empty() {
         md_evidence(o, f);
@@ -1464,7 +1533,9 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
             c.source_url
         );
     }
-    let _ = writeln!(o, "- **{}:** {}", f.cause_label, md_text(&f.cause));
+    for x in crate::evidence::cause_rows(f) {
+        let _ = writeln!(o, "- **{}:** {}", x.label, md_text(&x.text));
+    }
     let _ = writeln!(
         o,
         "- **Evidence:** {}. {}",
@@ -1885,6 +1956,7 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</details>");
     }
 
+    html_contradictions(&mut o, r);
     html_restarts(&mut o, r);
     html_key_events(&mut o, r);
     html_investigate(&mut o, r);
@@ -2404,11 +2476,13 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
             esc(&c.source_url)
         );
     }
+    let _ = write!(o, "<p>");
+    for x in crate::evidence::cause_rows(f) {
+        let _ = write!(o, "<b>{}:</b> {}<br>", esc(&x.label), esc(&x.text));
+    }
     let _ = write!(
         o,
-        "<p><b>{}:</b> {}<br><b>Fix:</b> {}<br><span class=\"muted\">Evidence {}: {}</span></p>",
-        esc(&f.cause_label),
-        esc(&f.cause),
+        "<b>Fix:</b> {}<br><span class=\"muted\">Evidence {}: {}</span></p>",
         esc(&f.fix),
         f.confidence.as_str(),
         esc(&f.confidence_reason)

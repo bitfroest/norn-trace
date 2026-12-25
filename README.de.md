@@ -319,8 +319,13 @@ selben Benutzer innert einer Stunde mindestens zwei von Token-Broker, Benutzer-T
 des MDM-Syncs und Primary Refresh Token scheitern. Wer angemeldet war, sagt ihr das
 System-Protokoll. Störungen von Netz, Proxy, DNS oder Zertifikaten kommen dazu, wo
 ein gemeinsamer Fehlercode, der Name eines Anmeldeservers oder eine wiederholte
-Abfolge sie mit der Anmeldung verbindet. Die
-Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
+Abfolge sie mit der Anmeldung verbindet.
+
+Regeln können auch trennen, was die Zeilen zeigen (`observation`) und was der Grund
+sein kann (`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst.
+Es zählt nur ein Eintrag desselben Vorgangs, nicht einer, der bloss zeitlich nah ist.
+Sagt das Paket über dieselbe Sache zweierlei, zeigt der Bericht beides mit Datei und
+Zeile. Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt
 

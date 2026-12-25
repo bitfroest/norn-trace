@@ -321,8 +321,13 @@ two of the token broker, the user token of the MDM sync and the Primary Refresh
 Token fail for one user within an hour. It needs the System log to know who was
 signed in. Trouble of the network, a proxy, DNS or certificates is added where a
 shared error code, the name of a sign-in server or a repeated sequence ties it to
-the sign-in. The
-design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
+the sign-in.
+
+Rules can also part what the lines show (`observation`) from possible reasons
+(`hypotheses`), each with a pattern that confirms it or rules it out. Only an
+entry of the same operation counts, not one that is merely close in time. Where
+the package says two different things about the same thing, the report shows both
+with file and line. The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step
 

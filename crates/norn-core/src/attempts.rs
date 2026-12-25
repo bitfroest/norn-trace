@@ -639,18 +639,20 @@ pub fn not_found(a: &AppAttempt) -> bool {
 /// "Not detected after a successful installation", as the agent stores it.
 const NOT_DETECTED: u32 = 0x87D1_041C;
 
+/// Whether both are about the same revision for the same session, as far as known.
+pub(crate) fn same_target(a: &AppAttempt, x: &AppState) -> bool {
+    !a.revision.is_empty()
+        && a.revision == x.version
+        && !a.session.is_empty()
+        && a.session.eq_ignore_ascii_case(&x.context)
+}
+
 /// Whether a stored state can be the report of this attempt: revision, session
 /// and error code have to be known on both sides and agree.
 fn reports(a: &AppAttempt, x: &AppState) -> bool {
-    let Some(code) = x.last_error else {
+    let Some(code) = x.last_error.filter(|_| same_target(a, x)) else {
         return false;
     };
-    if a.revision.is_empty() || a.revision != x.version {
-        return false;
-    }
-    if a.session.is_empty() || !a.session.eq_ignore_ascii_case(&x.context) {
-        return false;
-    }
     let stage = |n: &str| a.stages.iter().find(|s| s.name == n);
     let exit = stage(EXIT_CODE).and_then(|s| s.state.parse::<i64>().ok());
     let exit = exit.map(|c| c as u32);

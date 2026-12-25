@@ -24,6 +24,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   follows:                    # optional: mark as probable consequence of earlier rules
     rules: [OTHER-RULE]        #   if one of them hit up to `within` minutes earlier
     within: 180                #   minutes (default 180)
+  contradicted_by: { within: 5, not: '...' } # optional, needs resolved_by with regex and key: a hit up to
+                               #   so many minutes after such a success is listed as contradicting evidence
   resolved_by:                # optional: a later success moves the hit to context
     app: true                  #   the app flow shows success afterwards
     regex: '...'               #   success event, any source
@@ -91,6 +93,19 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
                                #   never makes a finding of its own, with one other group it is context
         names: '(...)'         #   optional, supporting: the name in capture group 1 is such a link
         tests: { match: ['...'], no_match: ['...'], source: 'evtx:system' }
+  observation: "..."         # optional: what the lines show, without how it is read (that is `cause`)
+  operation: 'id=(\d+)'       # optional, with hypotheses: capture group 1 names the operation of a line that
+                               #   belongs to no attempt of an app; it must be equal in hit and entry
+  hypotheses:                 # optional, needs `observation`: possible reasons. An entry of the same operation
+                               #   (attempt of an app and user, run in an MSI log, or `operation`) confirms one or
+                               #   rules it out; an entry that is only close in time never does
+    - text: "..."             #   one sentence
+      refs: [https://...]      #   required: where it is documented
+      confirmed_by: { regex: '...', source: '...' } # the fields of `match` except context; at least one
+      ruled_out_by: { regex: '...' }  #   of the two. Both for the same operation: a contradiction, no cause
+      before: 60               #   minutes before a hit in which the entry can stand (default 60)
+      after: 60                #   minutes after it (default 60)
+      tests: { confirms: ['...'], rules_out: ['...'], neither: ['...'], source: msi }
   cause: "..."
   fix: "..."
   refs: [https://...]
@@ -118,7 +133,11 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Effect: limited. Action needed: yes. Intune does not find the app after its installation and keeps counting it as failed until the detection rule fits.
 - Failed installation: detection
 - Detector: `detection_after_success`
+- Observation: The exit code counts as success, and the detection afterwards does not find the app
 - Cause: The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C.
+- Hypothesis: The file or folder the detection rule names is not where the rule looks for it
+  - Confirmed by: `Checked under path: .*applicationDetected: False`, source `^(appworkload|intunemanagementextension)$`
+  - Documented: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune>
 - Fix: Check the detection rule against the actual installation result (version, path, 32/64-bit, user context).
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>
 
@@ -140,7 +159,20 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `(?i)("NewValue":"ErrorDownloadingContent"|download (failed|error)|failed to download)`
 - Not: `(?i)Adding new state transition`
 - Source: `(?i)^(appworkload|intunemanagementextension|appactionprocessor)$`
-- Cause: The content (.intunewin) could not be downloaded; network, proxy, Delivery Optimization or CDN reachability.
+- Observation: The agent reports that the content of the app was not downloaded
+- Cause: The content (.intunewin) did not reach the device, so nothing was installed. The state alone does not say why.
+- Hypothesis: The request to the server timed out
+  - Confirmed by: `(?i)\b0x80072EE2\b|-2147012894\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors>
+- Hypothesis: The name of the server could not be resolved
+  - Confirmed by: `(?i)\b0x80072EE7\b|-2147012889\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors>
+- Hypothesis: The connection to the server failed
+  - Confirmed by: `(?i)\b0x80072EFD\b|-2147012867\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b0x80070070\b|-2147024784\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 - Fix: Check reachability of the Intune CDN endpoints and proxy/SSL inspection; review Delivery Optimization events and free disk space.
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints>
 
@@ -249,6 +281,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Effect: limited. Action needed: yes. Intune does not find the app after its installation and keeps counting it as failed until the detection rule fits.
 - Match: `(?i)(0x87D1041C|-2016345060)`
 - Failed installation: detection
+- Observation: The agent reports 0x87D1041C for the app
 - Cause: Intune: 'The application was not detected after installation completed successfully.' The installer reported success, but the detection rule does not find the app.
 - Fix: Check the detection rule against the actual result (path, version, registry key, 32/64-bit path WOW6432Node, user vs. system context).
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>
@@ -272,7 +305,30 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)`
 - Not: `(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);`
 - Source: `^evtx:application`
+- Observation: The Windows Installer wrote an event about a failed installation
 - Cause: MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message.
+- Hypothesis: The account that ran the installer has no rights to install for all users
+  - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
+  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+- Hypothesis: The installer may not write to a folder or a file it needs
+  - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b(Error|Fehler) 1307\b|\bError 1601\.? ?Out of disk space`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A script, a program or a DLL inside the package failed
+  - Confirmed by: `\b(Error|Fehler) (1720|1721|1722|1723)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A file of the installation source is missing
+  - Confirmed by: `\b(Error|Fehler) (1308|1311|1706)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: Another installation was in progress
+  - Confirmed by: `(?i)\b(Error|Fehler) 1500\b|success or error status: 1618\b|MainEngineThread is returning 1618\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=1618;`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+- Hypothesis: The Windows Installer service could not be reached
+  - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Fix: Look up the code in the explanation; read the verbose MSI log of the product (MDM: %windir%\system32\config\systemprofile\AppData\Local\mdm\<ProductCode>.log, IME: %ProgramData%\Microsoft\IntuneManagementExtension\Logs). Error 1719 right after a Hotpatch-Loader error points to HOTPATCH-MSI-C0000099.
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
@@ -295,7 +351,30 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Effect: blocks. Action needed: yes. A step of the installer failed and the installation was rolled back.
 - Match: `(?:Return value|Rückgabewert) 3\b`
 - Failed installation: action
+- Observation: An action of the Windows Installer ended with return value 3
 - Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation and quotes the message of the installer right before it, if there is one; else the lines before it show why. The 3 is the result of the action (failed), not an error code.
+- Hypothesis: The account that ran the installer has no rights to install for all users
+  - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
+  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+- Hypothesis: The installer may not write to a folder or a file it needs
+  - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b(Error|Fehler) 1307\b|\bError 1601\.? ?Out of disk space`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A script, a program or a DLL inside the package failed
+  - Confirmed by: `\b(Error|Fehler) (1720|1721|1722|1723)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A file of the installation source is missing
+  - Confirmed by: `\b(Error|Fehler) (1308|1311|1706)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: Another installation was in progress
+  - Confirmed by: `(?i)\b(Error|Fehler) 1500\b|success or error status: 1618\b|MainEngineThread is returning 1618\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=1618;`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+- Hypothesis: The Windows Installer service could not be reached
+  - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Fix: In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem).
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
@@ -318,7 +397,30 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]`
 - Not: `(?i)exit code \[(3010|1641|60001)\]`
 - Failed installation: toolkit
+- Observation: The log of the package ends with an exit code that is an error
 - Cause: The PSADT package exited with an error code.
+- Hypothesis: The account that ran the installer has no rights to install for all users
+  - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
+  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+- Hypothesis: The installer may not write to a folder or a file it needs
+  - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b(Error|Fehler) 1307\b|\bError 1601\.? ?Out of disk space`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A script, a program or a DLL inside the package failed
+  - Confirmed by: `\b(Error|Fehler) (1720|1721|1722|1723)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A file of the installation source is missing
+  - Confirmed by: `\b(Error|Fehler) (1308|1311|1706)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: Another installation was in progress
+  - Confirmed by: `(?i)\b(Error|Fehler) 1500\b|success or error status: 1618\b|MainEngineThread is returning 1618\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=1618;`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+- Hypothesis: The Windows Installer service could not be reached
+  - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Fix: In the PSADT log, read the lines before 'exit code'; look up the code (norn-trace codes <code>).
 - Ref: <https://psappdeploytoolkit.com/docs/reference/exit-codes>
 
@@ -363,7 +465,30 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Effect: blocks. Action needed: yes. The app is not installed; until the cause in the installer log is removed, the next attempt will most likely fail the same way.
 - Match: `(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)`
 - Failed installation: exit-code
-- Cause: Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. Common causes: missing prerequisite, a running process locking files, missing permissions in SYSTEM context, a failed custom action.
+- Observation: The installer ended with exit code 1603
+- Cause: Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. The code alone does not say why.
+- Hypothesis: The account that ran the installer has no rights to install for all users
+  - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
+  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+- Hypothesis: The installer may not write to a folder or a file it needs
+  - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b(Error|Fehler) 1307\b|\bError 1601\.? ?Out of disk space`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A script, a program or a DLL inside the package failed
+  - Confirmed by: `\b(Error|Fehler) (1720|1721|1722|1723)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A file of the installation source is missing
+  - Confirmed by: `\b(Error|Fehler) (1308|1311|1706)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: Another installation was in progress
+  - Confirmed by: `(?i)\b(Error|Fehler) 1500\b|success or error status: 1618\b|MainEngineThread is returning 1618\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=1618;`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+- Hypothesis: The Windows Installer service could not be reached
+  - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Fix: Check the installer's MSI log (msiexec /l*v) and find the first line with 'Return value 3'; the action just before it is usually the cause. Test the install command locally as SYSTEM (psexec -s).
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
@@ -385,7 +510,30 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Effect: blocks. Action needed: yes. Intune counts the installation as failed until the cause is removed or the exit code is listed in the app.
 - Match: `(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)`
 - Failed installation: agent
+- Observation: The installer ended with an exit code for which the app has no return code
 - Cause: The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping).
+- Hypothesis: The account that ran the installer has no rights to install for all users
+  - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
+  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+- Hypothesis: The installer may not write to a folder or a file it needs
+  - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b(Error|Fehler) 1307\b|\bError 1601\.? ?Out of disk space`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A script, a program or a DLL inside the package failed
+  - Confirmed by: `\b(Error|Fehler) (1720|1721|1722|1723)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: A file of the installation source is missing
+  - Confirmed by: `\b(Error|Fehler) (1308|1311|1706)\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
+- Hypothesis: Another installation was in progress
+  - Confirmed by: `(?i)\b(Error|Fehler) 1500\b|success or error status: 1618\b|MainEngineThread is returning 1618\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=1618;`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
+- Hypothesis: The Windows Installer service could not be reached
+  - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Fix: Look up the exit code (norn-trace codes <code>). If it is a legitimate vendor success code, add it under Return codes in Intune; otherwise look for the cause in the installer log (MSI/PSADT).
 - Ref: <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32>
 
@@ -528,7 +676,14 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `(?i)(download\w*[^\n]{0,160}\bfail(ed|ure)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Download\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})`
 - Not: `(\*FAILED\* \[0x|ResetPendingBlocks|0x8024001[Ee])`
 - Source: `^etl:`
-- Cause: An update download ended with an error (BITS/Delivery Optimization, network, disk space, proxy).
+- Observation: The trace of Windows Update has an error code for the download of an update
+- Cause: An update download ended with an error. The explanation of the code says what it stands for.
+- Hypothesis: The connection to the update source failed or timed out
+  - Confirmed by: `(?i)\b0x(80072EE2|80072EFD|80072EFE|8024402C)\b`
+  - Documented: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors> <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b0x80070070\b|-2147024784\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 - Fix: Look up the code; check Delivery Optimization and BITS reachability, free disk space and proxy settings.
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq>
@@ -541,7 +696,23 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `(?i)((install(ation)?|commit)[^\n]{0,160}\bfail(ed|ure|s)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· (InstallResult|DriverInstallResult|Commit|Install)\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult|extendedErrorResult|installResult)=0x[8C][0-9A-F]{7})`
 - Not: `\*FAILED\* \[0x`
 - Source: `^etl:`
-- Cause: The Windows Update Agent or Update Orchestrator reports an error while installing or committing an update. The code explanation names the cause (e.g. 0x80070643 installation error, 0x800F0922 system reserved partition/network, 0x80240034 download failed).
+- Observation: The trace of Windows Update has an error code for the installation of an update
+- Cause: The Windows Update Agent or the Update Orchestrator reports an error while installing or committing an update. The explanation of the code says what it stands for.
+- Hypothesis: Another installation was in progress, or a mandatory restart was pending
+  - Confirmed by: `(?i)\b0x80240016\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The update could not be downloaded
+  - Confirmed by: `(?i)\b0x80240034\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The connection to the update source failed or timed out
+  - Confirmed by: `(?i)\b0x(80072EE2|80072EFD|80072EFE|8024402C)\b`
+  - Documented: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors> <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The component store of Windows is damaged
+  - Confirmed by: `(?i)\b0x(800F081F|800F0831|80070570|80073701|8007371B)\b`
+  - Documented: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b0x80070070\b|-2147024784\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 - Fix: Look up the code in the explanation; find the affected update in the timeline (ETL Windows Update / USO). For servicing errors (0x800F....) run DISM /Online /Cleanup-Image /RestoreHealth and check CBS.log; review update rings and restart deadlines in Intune.
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors>
@@ -736,7 +907,23 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `\[EventID 20\] Microsoft-Windows-WindowsUpdateClient`
 - Not: `(?i)errorCode=0x80073d02`
 - Source: `^evtx:system`
+- Observation: Windows Update wrote event 20: an update was not installed
 - Cause: Windows Update recorded that an update was not installed; the code says at which point. The title of the update stands in each line.
+- Hypothesis: Another installation was in progress, or a mandatory restart was pending
+  - Confirmed by: `(?i)\b0x80240016\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The update could not be downloaded
+  - Confirmed by: `(?i)\b0x80240034\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The connection to the update source failed or timed out
+  - Confirmed by: `(?i)\b0x(80072EE2|80072EFD|80072EFE|8024402C)\b`
+  - Documented: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors> <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
+- Hypothesis: The component store of Windows is damaged
+  - Confirmed by: `(?i)\b0x(800F081F|800F0831|80070570|80073701|8007371B)\b`
+  - Documented: <https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors>
+- Hypothesis: The disk is full
+  - Confirmed by: `(?i)\b0x80070070\b|-2147024784\b`
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 - Fix: Compare with the update history of the device; if the same update fails again, look up the code and read the Windows Update ETL of that time.
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
 

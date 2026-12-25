@@ -3,6 +3,41 @@
 ## [Unreleased]
 
 ### Added
+- **Rules can part what they observe from what may have caused it** (#46):
+  `observation`, and `hypotheses` with a pattern that confirms or rules each one
+  out, its source in the documentation and test lines. A rule with `cause` alone
+  stays as it is. A faulty hypothesis is refused when the rules are loaded, with
+  the rule, the hypothesis and the reason: no observation, no source, no pattern,
+  a pattern that matches every line, an unknown field.
+- **A hypothesis becomes a confirmed cause only through an entry of the same
+  operation** (#46): the same attempt of the same app and user, the same run in a
+  log of the Windows Installer, or the value a rule names (`operation`), and within
+  the minutes of the rule. An entry of another app or user, outside the window,
+  without a certain time or only close in time confirms nothing. One that an entry
+  rules out is listed as ruled out. Both for the same operation is shown as
+  contradicting entries and not as a cause; if several are confirmed, all are
+  listed. Findings have `statements` for this in the JSON report, and the same rows
+  in Markdown, HTML, the handoff for an assistant, the command line and the window.
+  Each names its lines with file and line number, also those that rule something
+  out: up to three, and how many more there are. The handoff, whose size is
+  limited, writes the same undecided reasons out once.
+  Severity, state, numbers and exit code do not change.
+- **Contradicting evidence is shown, with file and line of both sides** (#46), in a
+  section of its own in every report and as `contradictions` in the JSON report:
+  the exit code the package wrote against the one the agent got for the same
+  attempt, a failure within minutes after a success of the same thing (rule field
+  `contradicted_by`, so far for updates and for products of the Windows Installer
+  in the event logs), and an error state stored in the registry against the last
+  attempt of the same revision and session. Neither side is preferred. A success
+  after a failure still resolves it and is no contradiction.
+- **Ten built-in rules name possible reasons with their proof** (#46): exit code
+  1603, an exit code without a mapping, a failed PSAppDeployToolkit run, return
+  value 3, MsiInstaller errors in the Application log, an app that is not detected
+  after a success, a failed download of an app, and failed downloads and
+  installations of updates. They were chosen by importance and by what a log can
+  prove; how often they occur was not measured. Each reason and code is documented
+  by Microsoft. Reasons that were only listed as common, without a source, are no
+  longer part of `cause` of 1603, of the download of an app and of failed updates.
 - **Whether the device waits for a restart** (#43), from the facts norn-collect
   notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a
   new computer name, UpdateExeVolatile, Configuration Manager. New rule

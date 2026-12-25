@@ -219,6 +219,10 @@ pub struct Analysis {
     pub pmpc: crate::pmpc::Pmpc,
     /// Whether the device waits for a restart.
     pub restarts: crate::restarts::Restarts,
+    /// Per hit what the entries say about the hypotheses of its rule.
+    pub judged: Vec<Option<crate::evidence::Judged>>,
+    /// What the package says in two ways.
+    pub contradictions: Vec<crate::contradict::Found>,
 }
 
 impl Analysis {
@@ -885,6 +889,18 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::together::join(&rules, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
     crate::action::sort(&mut hits);
+    phase("assessment", &mut t);
+    let judged = crate::evidence::judge(
+        &crate::evidence::Package {
+            rules: &rules,
+            events: &events,
+            flows: &fr.flows,
+            subject: &fr.subject,
+            attempts: &attempts,
+        },
+        &hits,
+    );
+    phase("evidence", &mut t);
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
@@ -925,6 +941,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     crate::attempts::join_stored(&mut fr.flows, &mut apps);
     flows::rate(&mut fr.flows, package_period(&events).1);
+    let contradictions = crate::contradict::find(&rules, &events, &fr.flows, &apps, &hits);
     phase("states", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);
     // read again later: it may be another text then, and has no address
@@ -977,6 +994,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         remediations,
         pmpc,
         restarts,
+        judged,
+        contradictions,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

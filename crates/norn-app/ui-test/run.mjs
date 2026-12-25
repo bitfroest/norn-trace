@@ -241,6 +241,27 @@ const tests = {
       ["Lines per day", "2026-12-01 to 2026-12-03, most on 2026-12-01 (2), 4 before that, 5 after that; hatched: its logs do not cover the day", "2026-12-01: 2 lines"]]);
     return bad;
   } },
+  "a finding keeps what it shows apart from what may have caused it": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const f = (more) => ({ rule_id: "R", title: "t", severity: "blocker", severity_reason: "", cause: "the cause", fix: "f", cause_label: "Possible cause", refs: [], subject: null, count: 1, first: null, last: null, last_success: null,
+      per_day: [], earlier_hits: 0, later_hits: 0, untimed_hits: 0, per_day_unit: "hits", codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
+      confidence: "possible", confidence_reason: "", gaps: [], assessment: "", action: "yes", effect: "blocks", action_reason: "", group: "action required", ...more });
+    const rows = [["Observation", "<b>seen</b>"], ["Interpretation", "the cause"], ["Confirmed cause in 1 of 2 cases", "disk"], ["Ruled out", "rights"]].map(([label, text]) => ({ label, text }));
+    const open = MOCK.cmds.open_paths;
+    const contradictions = [{ what: "Two results", subject: "<i>app</i>", count: 2, text: "Not known which.", sides: [{ says: "one", place: "a.log:1" }, { says: "other", place: "b.log:2" }] }];
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), findings: [f({ statements: { rows } }), f({})], contradictions });
+    await load("a.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    const cards = [...document.querySelectorAll("#finding-list .card")].map((c) => [...c.querySelector("dl").querySelectorAll("dt")].map((t) => `${t.textContent}: ${t.nextElementSibling.textContent}`));
+    eq("with hypotheses", cards[0].slice(0, 5), ["Observation: <b>seen</b>", "Interpretation: the cause", "Confirmed cause in 1 of 2 cases: disk", "Ruled out: rights", "Fix: f"]);
+    const both = [...document.querySelectorAll("#finding-list > details")].find((g) => g.querySelector(".gt").textContent === "Contradicting evidence");
+    eq("both sides", both && [both.open, [...both.querySelectorAll(".line > *")].map((x) => x.textContent)], [true, ["Two results – <i>app</i>", "2×, the last one", "one: a.log:1", "other: b.log:2", "Not known which."]]);
+    eq("with a cause only", cards[1].slice(0, 2), ["Possible cause: the cause", "Fix: f"]);
+    eq("copied", findingFacts(report.findings[0]).split("\n").filter((x) => /^(Obs|Conf)/.test(x)), ["Observation: <b>seen</b>", "Confirmed cause in 1 of 2 cases: disk"]);
+    return bad;
+  } },
   "errors worth a look are no findings": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

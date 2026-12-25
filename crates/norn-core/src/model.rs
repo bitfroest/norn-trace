@@ -292,6 +292,9 @@ pub struct Finding {
     pub gaps: Vec<String>,
     /// "Cause" only if it is confirmed, else "Likely/Possible cause".
     pub cause_label: String,
+    /// Observation, interpretation and hypotheses, if the rule keeps them apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statements: Option<crate::evidence::Statements>,
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,

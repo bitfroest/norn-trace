@@ -51,6 +51,27 @@ needs a reason in its pull request.
      What counts as a failed sign-in is in the rule `SIGN-IN-USER`. The result of
      dsregcmd states no time and the name of its user, not the SID, so it never
      counts; the finding only names it.
+   - `observation` and `hypotheses` (`evidence.rs`): what the lines show, and
+     possible reasons with a pattern that confirms one or rules it out. `cause`
+     stays how the lines are read. Each hypothesis names its source in the
+     documentation; a pattern that matches every line is refused, because it would
+     turn a guess into a proof.
+   - Hypotheses are judged after the hits are assessed (`evidence::judge`), in one
+     pass over the events that keeps indexes only. A finding is about cases:
+     attempts of an app, runs in an MSI log, else single lines. An entry decides
+     for the case it belongs to, never by time alone; lines of another user of the
+     same app do not belong, and times are compared only on the same clock (both
+     with a known zone, or both the local time of the device). Where attempts of an
+     app overlap, a line belongs to none. The numbers of cases are part of the
+     report, so that one confirmed case does not stand for all. The result changes
+     neither severity nor `confidence`, which is about `cause`.
+   - Contradictions of the package (`contradict.rs`) are listed with both sides and
+     without a verdict: exit code of the package and of the agent in one attempt, a
+     failure shortly after a success with the same key (`contradicted_by`), and the
+     stored state of an app against its last attempt. The stored state has no time,
+     and the report says so. One that reports an earlier attempt is no
+     contradiction. `check.rs` is something else: it looks for statements of the
+     report itself that do not fit.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

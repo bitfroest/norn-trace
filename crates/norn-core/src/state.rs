@@ -33,6 +33,9 @@ pub struct AppState {
     /// Registry key (path inside the dump).
     pub key: String,
     pub file: String,
+    /// Line of the value in it, 0 if not known.
+    #[serde(skip)]
+    pub line: usize,
     /// Who the state belongs to: "device" or "user <id>" (IME), "" if unknown.
     pub context: String,
     /// Outcome in the app log with its time, "" if the log does not name the app.
@@ -174,6 +177,7 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                 package,
                 key: key.to_string(),
                 file: file.to_string(),
+                line: 0,
                 context: String::new(),
                 log_state: String::new(),
                 attempt: String::new(),
@@ -201,6 +205,7 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                     package: String::new(),
                     key: key.to_string(),
                     file: file.to_string(),
+                    line: v.line,
                     context: crate::flows::session_text(&c[1]),
                     log_state: String::new(),
                     attempt: String::new(),
@@ -362,6 +367,7 @@ mod tests {
             key: k.into(),
             name: n.into(),
             value: v.into(),
+            line: 0,
         }
     }
 

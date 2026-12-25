@@ -12,7 +12,77 @@
   match:
     regex: '(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)'
   resolved_by: { app: true }
-  cause: "Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. Common causes: missing prerequisite, a running process locking files, missing permissions in SYSTEM context, a failed custom action."
+  observation: "The installer ended with exit code 1603"
+  cause: "Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. The code alone does not say why."
+  hypotheses:
+    - &msi_rights
+      text: "The account that ran the installer has no rights to install for all users"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+        - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
+        - https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '\b(Error|Fehler) 1925\b' }
+      ruled_out_by: { regex: '(?i)Launch Win32AppInstaller in machine session' }
+      tests:
+        source: 'msi'
+        confirms: ['Product: Contoso Agent -- Error 1925. You do not have sufficient privileges to complete this installation for all users of the machine.']
+        rules_out: ['[Win32App] Launch Win32AppInstaller in machine session']
+        neither: ['Product: Contoso Agent -- Error 1920. Service Contoso failed to start.']
+    - &msi_access
+      text: "The installer may not write to a folder or a file it needs"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+        - https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '\b(Error|Fehler) (1303|1321)\b' }
+      tests:
+        source: 'msi'
+        confirms: ['Product: Contoso Agent -- Error 1303. The installer has insufficient privileges to access this directory: C:\Program Files\Contoso.']
+        neither: ['Product: Contoso Agent -- Error 1304. Error writing to file.']
+    - &msi_disk
+      text: "The disk is full"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '(?i)\b(Error|Fehler) 1307\b|\bError 1601\.? ?Out of disk space' }
+      tests:
+        source: 'msi'
+        confirms: ['Product: Contoso Agent -- Error 1307. There is not enough disk space remaining to install this file.', 'Error 1601. Out of disk space -- Volume: C:']
+        neither: ['Error 1601. The Windows Installer service could not be accessed.']
+    - &msi_action
+      text: "A script, a program or a DLL inside the package failed"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '\b(Error|Fehler) (1720|1721|1722|1723)\b' }
+      tests:
+        source: 'msi'
+        confirms: ['Product: Contoso Agent -- Error 1722. There is a problem with this Windows Installer package. A program run as part of the setup did not finish as expected.']
+        neither: ['Product: Contoso Agent -- Error 1724. Removal completed successfully.']
+    - &msi_source
+      text: "A file of the installation source is missing"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '\b(Error|Fehler) (1308|1311|1706)\b' }
+      tests:
+        source: 'msi'
+        confirms: ['Product: Contoso Agent -- Error 1311. Source file not found: C:\Windows\Temp\contoso.cab.']
+        neither: ['Product: Contoso Agent -- Error 1310. Error writing to file.']
+    - &msi_other
+      text: "Another installation was in progress"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+        - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '(?i)\b(Error|Fehler) 1500\b|success or error status: 1618\b|MainEngineThread is returning 1618\b|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=1618;' }
+      tests:
+        source: 'msi'
+        confirms: ['Error 1500. Another installation is in progress.', 'MSI (s) (A8:BC) [10:00:00:000]: MainEngineThread is returning 1618']
+        neither: ['MSI (s) (A8:BC) [10:00:00:000]: MainEngineThread is returning 1603']
+    - &msi_service
+      text: "The Windows Installer service could not be reached"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
+      confirmed_by: { source: '^(msi|evtx:application)$', regex: '\b(Error|Fehler) 1719\b' }
+      tests:
+        source: 'msi'
+        confirms: ['Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.']
   fix: "Check the installer's MSI log (msiexec /l*v) and find the first line with 'Return value 3'; the action just before it is usually the cause. Test the install command locally as SYSTEM (psexec -s)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
@@ -110,7 +180,16 @@
   match:
     regex: '(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)'
   resolved_by: { app: true }
+  observation: "The installer ended with an exit code for which the app has no return code"
   cause: "The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping)."
+  hypotheses:
+    - *msi_rights
+    - *msi_access
+    - *msi_disk
+    - *msi_action
+    - *msi_source
+    - *msi_other
+    - *msi_service
   fix: "Look up the exit code (norn-trace codes <code>). If it is a legitimate vendor success code, add it under Return codes in Intune; otherwise look for the cause in the installer log (MSI/PSADT)."
   refs:
     - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
@@ -147,7 +226,16 @@
     regex: '(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]'
     not: '(?i)exit code \[(3010|1641|60001)\]'
   resolved_by: { app: true }
+  observation: "The log of the package ends with an exit code that is an error"
   cause: "The PSADT package exited with an error code."
+  hypotheses:
+    - *msi_rights
+    - *msi_access
+    - *msi_disk
+    - *msi_action
+    - *msi_source
+    - *msi_other
+    - *msi_service
   fix: "In the PSADT log, read the lines before 'exit code'; look up the code (norn-trace codes <code>)."
   refs:
     - https://psappdeploytoolkit.com/docs/reference/exit-codes
@@ -165,7 +253,16 @@
   match:
     regex: '(?:Return value|Rückgabewert) 3\b'
   resolved_by: { app: true, same_file: '(?i)installation success or error status: (0|3010|1641)\.|MainEngineThread is returning (0|3010|1641)\b' }
+  observation: "An action of the Windows Installer ended with return value 3"
   cause: "A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation and quotes the message of the installer right before it, if there is one; else the lines before it show why. The 3 is the result of the action (failed), not an error code."
+  hypotheses:
+    - *msi_rights
+    - *msi_access
+    - *msi_disk
+    - *msi_action
+    - *msi_source
+    - *msi_other
+    - *msi_service
   fix: "In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem)."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
@@ -197,6 +294,7 @@
   match:
     regex: '(?i)(0x87D1041C|-2016345060)'
   resolved_by: { app: true }
+  observation: "The agent reports 0x87D1041C for the app"
   cause: "Intune: 'The application was not detected after installation completed successfully.' The installer reported success, but the detection rule does not find the app."
   fix: "Check the detection rule against the actual result (path, version, registry key, 32/64-bit path WOW6432Node, user vs. system context)."
   refs:
@@ -346,7 +444,44 @@
     not: '(?i)Adding new state transition'
     source: '(?i)^(appworkload|intunemanagementextension|appactionprocessor)$'
   resolved_by: { app: true }
-  cause: "The content (.intunewin) could not be downloaded; network, proxy, Delivery Optimization or CDN reachability."
+  observation: "The agent reports that the content of the app was not downloaded"
+  cause: "The content (.intunewin) did not reach the device, so nothing was installed. The state alone does not say why."
+  hypotheses:
+    - &net_timeout
+      text: "The request to the server timed out"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
+      confirmed_by: { regex: '(?i)\b0x80072EE2\b|-2147012894\b' }
+      tests:
+        source: 'appworkload'
+        confirms: ['error 0x80072ee2']
+        neither: ['error 0x80072efd']
+    - &net_name
+      text: "The name of the server could not be resolved"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
+      confirmed_by: { regex: '(?i)\b0x80072EE7\b|-2147012889\b' }
+      tests:
+        source: 'appworkload'
+        confirms: ['error 0x80072EE7']
+    - &net_connect
+      text: "The connection to the server failed"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
+      confirmed_by: { regex: '(?i)\b0x80072EFD\b|-2147012867\b' }
+      tests:
+        source: 'appworkload'
+        confirms: ['error 0x80072EFD']
+        neither: ['error 0x80072EE2']
+    - &disk_code
+      text: "The disk is full"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
+      confirmed_by: { regex: '(?i)\b0x80070070\b|-2147024784\b' }
+      tests:
+        source: 'appworkload'
+        confirms: ['error 0x80070070']
+        neither: ['error 0x80070005']
   fix: "Check reachability of the Intune CDN endpoints and proxy/SSL inspection; review Delivery Optimization events and free disk space."
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
@@ -714,7 +849,17 @@
     regex: '(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)'
     not: '(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);'
   resolved_by: { regex: '\[EventID 11707\] MsiInstaller|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);', key: 'MsiInstaller(?: \([^)]*\))?: Data=(?:Product: )?([^;\n]+?)(?: -- |;)' }
+  contradicted_by: { within: 5, not: '(?i)(Removal|Configuration) failed' }
+  observation: "The Windows Installer wrote an event about a failed installation"
   cause: "MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message."
+  hypotheses:
+    - *msi_rights
+    - *msi_access
+    - *msi_disk
+    - *msi_action
+    - *msi_source
+    - *msi_other
+    - *msi_service
   fix: "Look up the code in the explanation; read the verbose MSI log of the product (MDM: %windir%\\system32\\config\\systemprofile\\AppData\\Local\\mdm\\<ProductCode>.log, IME: %ProgramData%\\Microsoft\\IntuneManagementExtension\\Logs). Error 1719 right after a Hotpatch-Loader error points to HOTPATCH-MSI-C0000099."
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
@@ -795,7 +940,44 @@
     not: '\*FAILED\* \[0x'
   resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
   code_context: windows-update
-  cause: "The Windows Update Agent or Update Orchestrator reports an error while installing or committing an update. The code explanation names the cause (e.g. 0x80070643 installation error, 0x800F0922 system reserved partition/network, 0x80240034 download failed)."
+  observation: "The trace of Windows Update has an error code for the installation of an update"
+  cause: "The Windows Update Agent or the Update Orchestrator reports an error while installing or committing an update. The explanation of the code says what it stands for."
+  hypotheses:
+    - &wu_busy
+      text: "Another installation was in progress, or a mandatory restart was pending"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+      confirmed_by: { regex: '(?i)\b0x80240016\b' }
+      tests:
+        source: 'evtx:system'
+        confirms: ['errorCode=0x80240016']
+    - &wu_download
+      text: "The update could not be downloaded"
+      refs:
+        - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+      confirmed_by: { regex: '(?i)\b0x80240034\b' }
+      tests:
+        source: 'evtx:system'
+        confirms: ['errorCode=0x80240034']
+    - &wu_net
+      text: "The connection to the update source failed or timed out"
+      refs:
+        - https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors
+        - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
+      confirmed_by: { regex: '(?i)\b0x(80072EE2|80072EFD|80072EFE|8024402C)\b' }
+      tests:
+        source: 'evtx:system'
+        confirms: ['hr=0x80072EFE']
+    - &wu_store
+      text: "The component store of Windows is damaged"
+      refs:
+        - https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors
+      confirmed_by: { regex: '(?i)\b0x(800F081F|800F0831|80070570|80073701|8007371B)\b' }
+      tests:
+        source: 'evtx:system'
+        confirms: ['errorCode=0x800f0831']
+        neither: ['errorCode=0x800F0922']
+    - *disk_code
   fix: "Look up the code in the explanation; find the affected update in the timeline (ETL Windows Update / USO). For servicing errors (0x800F....) run DISM /Online /Cleanup-Image /RestoreHealth and check CBS.log; review update rings and restart deadlines in Intune."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
@@ -821,8 +1003,16 @@
     regex: '\[EventID 20\] Microsoft-Windows-WindowsUpdateClient'
     not: '(?i)errorCode=0x80073d02'
   resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
+  contradicted_by: { within: 5 }
   code_context: windows-update
+  observation: "Windows Update wrote event 20: an update was not installed"
   cause: "Windows Update recorded that an update was not installed; the code says at which point. The title of the update stands in each line."
+  hypotheses:
+    - *wu_busy
+    - *wu_download
+    - *wu_net
+    - *wu_store
+    - *disk_code
   fix: "Compare with the update history of the device; if the same update fails again, look up the code and read the Windows Update ETL of that time."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
@@ -891,7 +1081,11 @@
   resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
   code_context: windows-update
   network: true
-  cause: "An update download ended with an error (BITS/Delivery Optimization, network, disk space, proxy)."
+  observation: "The trace of Windows Update has an error code for the download of an update"
+  cause: "An update download ended with an error. The explanation of the code says what it stands for."
+  hypotheses:
+    - *wu_net
+    - *disk_code
   fix: "Look up the code; check Delivery Optimization and BITS reachability, free disk space and proxy settings."
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
@@ -1444,7 +1638,18 @@
   detector: detection_after_success
   title: "Installer reports success, but detection does not find the app"
   resolved_by: { app: true }
+  observation: "The exit code counts as success, and the detection afterwards does not find the app"
   cause: "The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C."
+  hypotheses:
+    - text: "The file or folder the detection rule names is not where the rule looks for it"
+      refs:
+        - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune
+      confirmed_by: { source: '^(appworkload|intunemanagementextension)$', regex: 'Checked under path: .*applicationDetected: False' }
+      before: 0
+      tests:
+        source: 'appworkload'
+        confirms: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: False.']
+        neither: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: True.']
   fix: "Check the detection rule against the actual installation result (version, path, 32/64-bit, user context)."
   refs:
     - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes

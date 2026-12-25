@@ -120,6 +120,8 @@ pub struct RuleDef {
     pub follows: Option<Follows>,
     /// Later events that show the problem is over; the hit moves to Context.
     pub resolved_by: Option<ResolvedBy>,
+    /// A hit right after such a success is listed as a contradiction.
+    pub contradicted_by: Option<crate::contradict::ContradictedBy>,
     /// The hits are echoes: they matter only when a hit of one of these rules
     /// carries the same code, otherwise they are noise.
     #[serde(default)]
@@ -160,6 +162,15 @@ pub struct RuleDef {
     /// Instead of a line match: entries of several components that count only
     /// together, see [`crate::together`].
     pub together: Option<crate::together::Def>,
+    /// What the lines show, without how it is read (that is `cause`).
+    pub observation: Option<String>,
+    /// Possible reasons, each with what confirms it or rules it out, see
+    /// [`crate::evidence`].
+    #[serde(default)]
+    pub hypotheses: Vec<crate::evidence::HypothesisDef>,
+    /// Regex whose first capture group names the operation of a line that belongs to
+    /// no attempt of an app; an entry with another name decides no hypothesis.
+    pub operation: Option<String>,
 }
 
 /// How exactly a rule says why an installation failed, best first.
@@ -258,8 +269,10 @@ pub struct Rule {
     pub correlate_re: Option<Regex>,
     pub success_re: Option<Regex>,
     pub success_key_re: Option<Regex>,
+    pub contradicted_not: Option<Regex>,
     pub success_file_re: Option<Regex>,
     pub together: Option<crate::together::Together>,
+    pub evidence: Option<Box<crate::evidence::Compiled>>,
 }
 
 pub const DETECTORS: &[&str] = &[
@@ -376,9 +389,18 @@ impl Rule {
         let success_re = opt(rb.regex.as_ref())?;
         let success_key_re = opt(rb.key.as_ref())?;
         let success_file_re = opt(rb.same_file.as_ref())?;
+        let evidence = crate::evidence::compile(&def)?;
+        let keyed = success_re.is_some() && success_key_re.is_some();
+        let contradicted_not = (def.contradicted_by.as_ref())
+            .map(|d| crate::contradict::check(d, keyed))
+            .transpose()
+            .map_err(|e| format!("rule {}: {e}", def.id))?
+            .flatten();
         Ok(Rule {
+            evidence,
             success_re,
             success_key_re,
+            contradicted_not,
             success_file_re,
             together,
             def,
@@ -534,6 +556,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
             }
         }
     }
+    fails.extend(rules.iter().flat_map(crate::evidence::self_test));
     fails
 }
 

@@ -486,6 +486,7 @@ function findingFacts(f) {
     actionText(f),
     ...(f.assessment ? [f.assessment] : []),
     ...(f.components || []).map((c) => `- ${c.text}`),
+    ...(f.statements ? f.statements.rows.map((x) => `${x.label}: ${x.text}`) : []),
     `State: ${f.standing} · evidence: ${f.confidence} (${f.confidence_reason})`,
     ...(f.gaps.length ? [`Gaps: ${f.gaps.join("; ")}`] : []),
     `Rule: ${f.rule_id} · ${f.count}× · ${f.first || "?"} – ${f.last || "?"}`];
@@ -547,6 +548,8 @@ function partsHtml(f) {
   if (!parts.length) return "";
   return `<div class="muted">${(f.components || []).length ? "Also a finding of its own" : "Also reported for this failed installation"}:</div>${parts.map((i) => findingCard(report.findings[i], i)).join("")}`;
 }
+// observation, interpretation and hypotheses in the words of the reports (evidence/report.rs)
+const causeRows = (f) => f.statements ? f.statements.rows : [{ label: f.cause_label, text: f.cause }];
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}${f.belongs_to ? "|" + f.belongs_to.rule_id : ""}`;
   const head = `<span class="sev ${f.severity}">${sevLabel(f.severity)}</span><b>${esc(f.title)}</b>${f.subject ? ` <span class="subj">${esc(f.subject)}</span>` : ""} <span class="badge">${esc(f.standing)}</span> <span class="badge ${f.action === "yes" ? "b" : f.action === "no" ? "" : "w"}">action: ${esc(f.action)}</span> <span class="muted">${f.count}× · ${esc(f.last || f.first || "")}</span> ${headSources(f)}${f.assessment ? `<span class="say ${esc(f.standing)}">${linkRules(esc(f.assessment))}</span>` : ""}<button class="cp fcopy" data-fcopy="${i}" title="Copy the key facts of this finding (title, assessment, rule, period, sources, codes) as shown">⧉</button>`;
@@ -558,7 +561,7 @@ function findingCard(f, i) {
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `${groupsHtml(f)}<div class="todo">${esc(actionText(f))}</div><dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
+  const body = `${groupsHtml(f)}<div class="todo">${esc(actionText(f))}</div><dl>${causeRows(f).map((x) => `<dt>${esc(x.label)}</dt><dd>${esc(x.text)}</dd>`).join("")}<dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}
     ${partsHtml(f)}`;
@@ -576,6 +579,8 @@ function investigateHtml(g) {
   return `<p class="muted">${esc(INVESTIGATE)} ${esc(FULL_LIST)}</p>${g.entries.map((x, k) => fold(`i:${k}:${x.title}`, false, `<b>${esc(x.title)}</b> <span class="muted">${x.count}× · ${esc(x.last || "unknown")}</span><span class="say">${esc(x.why.join("; "))}</span>`,
     `<dl>${investigateFacts(x).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}<dt>Last entry</dt><dd class="mono">${esc(x.example)}</dd></dl>`, "card")).join("")}${more}`;
 }
+// both sides with their place, as in the reports (contradict.rs)
+const contradictionHtml = (c) => `<div class="line"><b>${esc(c.what)}${c.subject ? " – " + esc(c.subject) : ""}</b>${c.count > 1 ? ` <span class="muted">${c.count}×, the last one</span>` : ""}${c.sides.map((s) => `<div>${esc(s.says)}: ${esc(s.place)}</div>`).join("")}<div class="muted">${esc(c.text)}</div></div>`;
 function renderFindings() {
   const out = [];
   const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev || ""}`) : "";
@@ -590,6 +595,8 @@ function renderFindings() {
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   findings("check first");
+  const both = report.contradictions || [];
+  out.push(group({ key: "grp:contradict", title: "Contradicting evidence", note: "the package says two different things about the same thing; neither side is preferred", open: true, badge: "w" }, both.length, both.map(contradictionHtml).join("")));
   const look = report.needs_investigation || { entries: [] };
   out.push(group({ key: "grp:norule", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,

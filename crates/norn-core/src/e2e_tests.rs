@@ -5467,6 +5467,7 @@ fn tokens_stay_visible_in_rendered_markdown() {
         example: t(),
     }];
     r.apps = vec![crate::state::AppState {
+        line: 0,
         kind: "MSI",
         id: t(),
         name: t(),

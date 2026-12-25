@@ -472,6 +472,9 @@ fn run_analyze(
             for c in &f.components {
                 println!("      - {}", c.text);
             }
+            for x in f.statements.iter().flat_map(|s| &s.rows) {
+                println!("      {}: {}", x.label, x.text);
+            }
             if !f.sources.is_empty() {
                 println!("      source: {}", report::source_line(f));
             }
@@ -480,11 +483,24 @@ fn run_analyze(
                 if !x.assessment.is_empty() {
                     println!("        {}", x.assessment);
                 }
+                for x in x.statements.iter().flat_map(|s| &s.rows) {
+                    println!("        {}: {}", x.label, x.text);
+                }
             }
         }
         let more = rep.findings.iter().filter(named).count();
         if more > MAX_LISTED {
             println!("  {} more in the report", more - MAX_LISTED);
+        }
+        if !rep.contradictions.is_empty() {
+            println!("{}:", norn_core::contradict::TITLE);
+        }
+        for c in &rep.contradictions {
+            println!("  {}", c.head());
+            for s in &c.sides {
+                println!("      {}: {}", s.says, s.place);
+            }
+            println!("      {}", c.text);
         }
         for line in norn_core::investigate::console(&rep.needs_investigation) {
             println!("{line}");
