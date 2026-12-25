@@ -168,18 +168,28 @@ fn a_line_about_another_user_within_the_attempt_confirms_nothing() {
 
 #[test]
 fn an_entry_outside_the_window_confirms_nothing() {
-    let near = |minutes: u32| {
+    let judged = |side: &str, minutes: u32, log: String| {
         let rule = RULE.replace(
             "confirmed_by: { regex: 'DENIED' }",
-            &format!("before: {minutes}\n      confirmed_by: {{ regex: 'DENIED' }}"),
+            &format!("{side}: {minutes}\n      confirmed_by: {{ regex: 'DENIED' }}"),
         );
-        let r = report(&rule, &[("AppWorkload.log", run(APP, 20, 10, &["DENIED"]))]);
+        let r = report(&rule, &[("AppWorkload.log", log)]);
         let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
         states(f)[0]
     };
+    let confirmed = (State::Confirmed, [1, 1, 0, 0]);
     // the entry is eight minutes older than the failure
-    assert_eq!(near(8), (State::Confirmed, [1, 1, 0, 0]));
-    assert_eq!(near(7), OPEN);
+    let old = |minutes| judged("before", minutes, run(APP, 20, 10, &["DENIED"]));
+    assert_eq!((old(8), old(7)), (confirmed, OPEN));
+    // or eight minutes younger, in the same attempt
+    let whole = run(APP, 20, 10, &[]);
+    let l: Vec<&str> = whole.split_inclusive('\n').collect();
+    let log = l[0].to_string()
+        + &line(20, "10:01:00", "[Win32App] lpExitCode 1603")
+        + &line(20, "10:09:00", "[Win32App] DENIED")
+        + &l[2..].concat();
+    let young = |minutes| judged("after", minutes, log.clone());
+    assert_eq!((young(8), young(7)), (confirmed, OPEN));
 }
 
 #[test]
@@ -225,6 +235,12 @@ fn confirmed_and_ruled_out_at_once_is_a_contradiction() {
         labels(f)[2],
         "Confirmed in 1 of 2 cases, ruled out in 1 of 2 cases"
     );
+}
+
+#[test]
+fn ruled_out_in_one_case_of_two_is_open() {
+    let log = run(APP, 20, 10, &["GRANTED"]) + &run(APP, 21, 10, &[]);
+    assert_eq!(first(log), (State::Open, [2, 0, 1, 0]));
 }
 
 #[test]

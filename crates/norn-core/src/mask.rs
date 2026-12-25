@@ -2442,6 +2442,15 @@ mod tests {
         assert_eq!(Masker::build([], &given).mask("Fabrikam"), "Fabrikam");
     }
 
+    /// The domain can be masked already; the name behind it is known all the same.
+    #[test]
+    fn an_account_begins_with_a_placeholder() {
+        assert_eq!(bare_account(r"<domain-1>\kimxy /y"), r"<domain-1>\kimxy");
+        let m = Masker::build([r"net use X: \\zzfs\zz /user:<domain-1>\kimxy z"], &[]);
+        let out = m.mask("profile of kimxy");
+        assert!(!out.contains("kimxy"), "{out}");
+    }
+
     /// The account a command line names with `/user:` or `/u:` (#136).
     #[test]
     fn accounts_behind_a_user_switch() {

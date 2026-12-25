@@ -3804,6 +3804,13 @@ fn the_password_of_a_scheduled_task() {
         "schtasks /create /ru bob /rp '$Zk7vQ2' /f",
         &format!("schtasks /create /ru bob /rp '{r}' /f"),
     );
+    // in single quotes a `$` is one of the password, also before letters only
+    for v in ["$Sommer", "$(Sommer"] {
+        becomes(
+            &format!("schtasks /create /ru bob /rp '{v}' /f"),
+            &format!("schtasks /create /ru bob /rp '{r}' /f"),
+        );
+    }
     // however far the two are from each other, and once per command
     let tr = format!("/tr \"C:\\Tools\\{}.exe\"", "a".repeat(400));
     becomes(
@@ -4262,7 +4269,7 @@ fn commands_over_several_lines_take_linear_time() {
 // ---- UTF-16 text inside an ANSI log
 
 /// What stands behind a character outside Latin-1 is part of the value.
-const WIDE_VALUES: [&str; 8] = [
+const WIDE_VALUES: [&str; 9] = [
     "Zk7#v\u{416}Q2pLm",
     "Zk7#\u{20AC}vQ2pLm",
     "Zk7#v\u{4E2D}\u{6587}Q2pLm",
@@ -4271,6 +4278,7 @@ const WIDE_VALUES: [&str; 8] = [
     "\u{416}\u{44F}Zk7#vQ2pLm",
     "\u{E4}Zk7\u{2019}\u{E9}Q2pLm",
     "Zk7#vQ2pLm\u{416}\u{44F}",
+    "Zk7#v\u{800C}\u{8020}Q2pLm",
 ];
 
 #[test]
@@ -4405,5 +4413,38 @@ fn utf16_in_ansi_takes_linear_time() {
     ] {
         takes_linear_time("", form, "");
         takes_linear_time("a\0b\0c\0d\0e\0f\0g\0h\0i\0", form, "x\0");
+    }
+}
+
+/// Parts of a record that change without a hit are taken as well.
+#[test]
+fn a_part_that_changes_without_a_hit_is_taken() {
+    let part = |v: &str| (String::new(), v.to_string());
+    let url = |kind: &str| format!("https://ann:<redacted:{kind}>@h.example/x");
+    let (texts, hits) = norn_core::secrets::mask_parts(&[part(&url("password"))]).unwrap();
+    assert_eq!(texts, [url("url-password")]);
+    assert!(hits.is_empty());
+}
+
+/// A value that was cut off, and the sentence of the installer on the line below: its
+/// quote opens the next value, also when that begins like the text behind a closing one.
+#[test]
+fn an_open_value_above_a_changed_property_ends_with_its_line() {
+    for value in [" Tail9x b", ", Tail9x b", ")Tail9x b"] {
+        becomes(
+            &format!("{P}='{S} a\nPROPERTY CHANGE: Adding PASSWORD property. Its value is '{value}'."),
+            &format!("{P}='<redacted:{P}>\nPROPERTY CHANGE: Adding PASSWORD property. Its value is '<redacted:{P}>'."),
+        );
+    }
+}
+
+/// The same for a pair on the line below, where its line is cut off behind the quote.
+#[test]
+fn an_open_value_above_a_pair_that_is_cut_off_ends_with_its_line() {
+    for end in ["", ")", " "] {
+        becomes(
+            &format!("{P}=\"{S} a\nname='token' value=\"{end}"),
+            &format!("{P}=\"<redacted:{P}>\nname='token' value=\"{end}"),
+        );
     }
 }
