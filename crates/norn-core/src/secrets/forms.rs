@@ -62,10 +62,11 @@ const TASK_OPTIONS: &str = "s|u|p|ru|rp|sc|mo|d|m|i|tn|tr|st|ri|et|du|k|xml|v1|f
 /// A switch of schtasks with the opening quote of its value. The command takes
 /// `/` and `-`, a blank and a colon, no `--` and no `=`. In turn: the switch in
 /// quotes of its own (`"/rp" "x"`, `'/rp','x'`), with its value in the same
-/// quotes (`"/rp:x"`, group 2), and as it is mostly written.
+/// quotes (`"/rp:x"`, group 2), and as it is mostly written, also with the value on
+/// the next line of the command.
 fn task_switch(name: &str) -> String {
     format!(
-        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+)(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:)(\\*["'])?)"#
+        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+)(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]*[\^`]\r?\n[ \t]*|[ \t]+|:)(\\*["'])?)"#
     )
 }
 
@@ -1088,6 +1089,10 @@ pub(crate) fn is_task_line(line: &str) -> bool {
     forms().task_line.is_match(line)
 }
 
+fn ends_line(rest: &str) -> bool {
+    rest.starts_with('\n') || rest.starts_with("\r\n")
+}
+
 /// The line around `at` and those a shell reads as one command with it: a caret or
 /// a backtick at the very end of a line goes on with the next. At most so many up
 /// and down, a log full of such marks is no command.
@@ -1151,6 +1156,10 @@ pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
         // a part of it that looked like a secret of its own went before
         while quote.is_none() && super::masked_len(&s[end..]).is_some() {
             end += word_len(&s[end..]);
+        }
+        // the mark at the end of the line is the one of the shell
+        if quote.is_none() && s[start..end].ends_with(['^', '`']) && ends_line(&s[end..]) {
+            end -= 1;
         }
         let v = &s[start..end];
         // `/rp /sc daily`: without a password the command asks for it

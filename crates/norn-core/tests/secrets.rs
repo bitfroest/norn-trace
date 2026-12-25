@@ -3847,6 +3847,26 @@ fn a_scheduled_task_over_several_lines() {
     }
 }
 
+/// The value on the line below its switch, and a mark right behind a value.
+#[test]
+fn a_scheduled_task_that_goes_on_at_the_value() {
+    let r = "<redacted:password>";
+    for (before, after) in [
+        ("schtasks /create /ru bob /rp ^\r\n  ", " /f"),
+        ("schtasks /create /ru bob /rp `\n", " /f"),
+        ("schtasks /create /rp^\n", " ^\n /ru bob"),
+        ("schtasks /create /ru bob /rp ^\n \"", "\" /f"),
+        ("schtasks /create ^\n /rp ", "^\r\n /ru bob"),
+        ("/rp ", "`\n /ru bob"),
+    ] {
+        becomes(
+            &format!("{before}{S}{after}"),
+            &format!("{before}{r}{after}"),
+        );
+    }
+    stays("schtasks /create /ru bob /rp ^\n /f");
+}
+
 /// The mark has to stand at the end of the line, and only so many lines are one.
 #[test]
 fn lines_that_do_not_go_on_stay_apart() {
