@@ -6366,3 +6366,143 @@ fn confirmed_rules_have_an_example_with_the_result() {
         assert!(missing.is_empty(), "no case of {missing:?} in the package");
     }
 }
+
+/// Texts that are shortened while the package is read, before the names in it are
+/// known (#146): the report cuts them behind the masking.
+#[test]
+fn texts_kept_from_reading_are_masked_before_they_are_cut() {
+    let id = |n: u32| format!("{n}1111111-2222-3333-4444-555555555555");
+    // the name begins five letters before the place
+    let at = |n: usize| format!("{} wwolfgang done", "x".repeat(n - 6));
+    let start = |n: u32| format!("[HS] Processing policy with id = {}", id(n));
+    let mut log = vec!["user name is CORP\\wwolfgang".to_string()];
+    // outputs of a script and an error line of its own
+    log.extend([
+        start(1),
+        format!("[HS] std output = {}", at(600)),
+        format!("[HS] err output = {}", at(600)),
+        "[HS] exit code of the script is 1".into(),
+        format!("[HS] failed {}", at(300 - 12)),
+        // a timeout, whose line is part of the reason
+        start(2),
+        format!("[HS] Script execution timed out after {}", at(300 - 38)),
+        // PowerShell could not read the script
+        start(3),
+        format!("[HS] err output = At C:\\Windows\\IMECache\\HealthScripts\\{}_1\\detect.ps1:1 char:1\n{}\n    + CategoryInfo          : ParserError: (:) []", id(3), at(200)),
+        "[HS] exit code of the script is 1".into(),
+    ]);
+    let log: String = (log.iter().enumerate())
+        .map(|(i, l)| cm_record(l, i, if l.contains("failed") { 3 } else { 1 }))
+        .collect();
+    let key = |n: u32| {
+        format!("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\SideCarPolicies\\Scripts\\Execution\\00000000-0000-0000-0000-000000000000\\{}", id(n))
+    };
+    let reg = format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n[{}]\r\n\"LastText\"=\"{}\"\r\n",
+        key(1),
+        at(200)
+    );
+    let msi = format!("=== Verbose logging started: 12/16/2026  7:33:30  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nMSI (s) (A8:BC) [07:33:31:000]: Doing action: CA_WriteLicense\r\nAction start 7:33:31: CA_WriteLicense.\r\nError 1722. {}\r\nAction ended 7:33:32: CA_WriteLicense. Return value 3.\r\nAction ended 7:33:32: INSTALL. Return value 3.\r\n", at(300 - 12));
+    let script = format!("Windows/IMECache/HealthScripts/{}_1/detect.ps1", id(1));
+    let input = tmp("kept-then-cut").join("d.zip");
+    let files: [(&str, Vec<u8>); 4] = [
+        ("Logs/HealthScripts.log", log.into_bytes()),
+        ("Logs/ime.reg", reg.into_bytes()),
+        ("Logs/app_msi.log", msi.into_bytes()),
+        (&script, format!("# {}", at(198)).into_bytes()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let texts = |masked: bool| -> Vec<(&str, usize, String)> {
+        let r = checked_report(&a, masked);
+        let of = |n: u32| r.remediations.iter().find(|x| x.id == id(n)).unwrap();
+        let note = |id: &str| {
+            let f = r.findings.iter().find(|f| f.rule_id == id);
+            f.map_or(String::new(), |f| f.assessment.clone())
+        };
+        let value = of(1).registry.iter().find(|x| x.0.contains("LastText"));
+        vec![
+            ("output", 602, of(1).detect_output.clone().unwrap()),
+            ("error output", 602, of(1).detect_error.clone().unwrap()),
+            ("error", 300, of(1).errors.last().unwrap().clone()),
+            ("registry", 200, value.unwrap().1.clone()),
+            ("script", 200, of(1).scripts[0].head[0].clone()),
+            ("timeout", 400, of(2).reason.clone()),
+            ("run", 400, of(2).run_list[0].reason.clone()),
+            ("syntax", 400, of(3).reason.clone()),
+            ("installer", 600, note("MSI-RETURN-VALUE-3")),
+        ]
+    };
+    // names shown: cut in the middle, as before
+    for (name, max, t) in texts(false) {
+        assert!(t.contains(" wwolf") && !t.contains("wwolfg"), "{name}: {t}");
+        assert!(t.chars().count() <= max, "{name}: {}", t.len());
+    }
+    for (name, max, t) in texts(true) {
+        assert!(t.contains("xxx") && !t.contains("wwo"), "{name}: {t}");
+        assert!(t.chars().count() <= max, "{name}: {}", t.len());
+    }
+    // no mark is left anywhere
+    for masked in [true, false] {
+        let json = crate::report::to_json(&checked_report(&a, masked));
+        assert!(!json.contains(|c: char| c as u32 >= 0x10_0000));
+    }
+}
+
+/// The text around a hit of the search is cut at both ends behind the masking.
+#[test]
+fn the_text_around_a_hit_is_masked_before_it_is_cut() {
+    let fill = |n: usize| "x".repeat(n);
+    // the name reaches over the place on either side, near and far from the hit
+    let line = |n: usize| format!("wwolfgang {} needle {} wwolfgang", fill(n), fill(n));
+    let long = |n: usize| {
+        let names = "wwolfgang ".repeat(200);
+        format!("{names}{} needle {} {names}", fill(n), fill(n))
+    };
+    let mut log = cm_record("user name is CORP\\wwolfgang", 0, 1);
+    let mut lines = Vec::new();
+    for n in 60..100 {
+        lines.push(line(n));
+    }
+    for n in [0, 3, 40, 85] {
+        lines.push(long(n));
+        lines.push(long(n).replace(' ', ";"));
+    }
+    log.extend(lines.iter().enumerate().map(|(i, l)| cm_record(l, i, 1)));
+    let binary = format!("\0\u{1}{}\0", line(84));
+    let input = tmp("hit-then-cut").join("d.zip");
+    let files = [
+        ("Logs/AppWorkload.log", log.into_bytes()),
+        ("Logs/b.bin", [&[0u8; 600][..], binary.as_bytes()].concat()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let cut = |t: &str| t.contains("wwo") || t.contains("gang");
+    let hits = |q: &str, masked: bool| crate::search::search(&a, None, q, masked).hits;
+    let raw = hits("needle", false);
+    assert!(raw.len() > 45 && raw.iter().any(|h| h.how.starts_with("raw")));
+    assert!(raw.iter().filter(|h| cut(&h.context)).count() > 20);
+    let shown = hits("needle", true);
+    assert_eq!(shown.len(), raw.len());
+    for h in &shown {
+        let t = &h.context;
+        assert!(t.contains("needle") && !cut(t), "{t}");
+        assert!(t.chars().count() < 200, "{t}");
+        // a placeholder is whole or gone
+        let bare = t.replace("<user-1>", "");
+        assert!(!bare.contains("user") && !bare.contains("-1>"), "{t}");
+    }
+    // the hit is inside a name
+    for h in hits("wolfg", true) {
+        assert!(!cut(&h.context), "{}", h.context);
+        assert!(h.context.chars().count() < 200, "{}", h.context);
+    }
+}

@@ -600,7 +600,7 @@ fn events(
                 "event_id": r.event_id,
                 "file": if mask { a.masker.mask_path(&r.file) } else { r.file.clone() },
                 "record": r.record,
-                "message": m(r.text(mask)),
+                "message": norn_core::later::finish(&m(r.text(mask))),
             });
             println!("{v}");
         } else {
@@ -609,7 +609,7 @@ fn events(
                 eventlog::level_name(r.level),
                 r.event_id,
                 m(&r.provider),
-                m(r.text(mask))
+                norn_core::later::finish(&m(r.text(mask)))
             );
         }
     }

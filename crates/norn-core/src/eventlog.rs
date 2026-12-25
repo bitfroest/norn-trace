@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 
 /// Most records kept for the view (all files together).
 pub const MAX_RECORDS: usize = 1_000_000;
-/// Longest message kept per record.
+/// Longest message shown per record, in characters.
 pub const MAX_MESSAGE: usize = 4000;
 
 /// One evtx record.
@@ -50,6 +50,8 @@ pub struct Record {
 
 impl Record {
     /// Text to show: without secrets with Mask on, as in the package with Mask off.
+    /// A long one has to go through [`crate::later::finish`] behind the masking of
+    /// the names.
     pub fn text(&self, masked: bool) -> &str {
         match &self.original {
             Some(o) if !masked => o,
@@ -60,7 +62,8 @@ impl Record {
 
 /// One record in the layout of Event Viewer's "Copy details as text".
 /// The description is the full message (insertion strings one per line).
-/// `masked`: without secrets. Names are left to the caller, "reveal" shows them.
+/// `masked`: without secrets. Names are left to the caller, "reveal" shows them,
+/// and so is [`crate::later::finish`] behind that.
 pub fn details_text(r: &Record, masked: bool) -> String {
     let na = |s: &str| {
         if s.trim().is_empty() {
@@ -134,15 +137,13 @@ fn normalize_level(raw: u64) -> u8 {
     }
 }
 
+/// The names are masked when a record is shown; it is cut behind that. Only the
+/// edge is kept on top: there may be a million of them.
 fn cut(s: String) -> String {
-    if s.len() <= MAX_MESSAGE {
-        return s;
+    match s.len() <= MAX_MESSAGE {
+        true => s,
+        false => crate::later::cut_later_within(&s, MAX_MESSAGE, 1, "…"),
     }
-    let mut end = MAX_MESSAGE;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
 }
 
 /// Read every record of one evtx file.
@@ -368,7 +369,8 @@ pub fn query(records: &[Record], q: &Query) -> Result<Vec<usize>, String> {
         .filter(|(_, r)| to.is_none_or(|e| r.time.is_some_and(|t| t <= e)))
         .filter(|(_, r)| {
             text.is_empty()
-                || r.text(!q.unmasked).to_lowercase().contains(&text)
+                // only what is shown of a long one
+                || (crate::later::finish(r.text(!q.unmasked)).to_lowercase()).contains(&text)
                 || r.provider.to_lowercase().contains(&text)
                 || r.channel.to_lowercase().contains(&text)
                 || r.file.to_lowercase().contains(&text)
@@ -461,6 +463,35 @@ mod tests {
             ),
             rec(4, "MsiInstaller", 1033, 30, "Product: Contoso Tool"),
         ]
+    }
+
+    /// A long record is cut when it is shown, behind the masking of the names.
+    #[test]
+    fn a_long_message_is_masked_before_it_is_cut() {
+        use crate::later::finish;
+        let mask = |s: &str| s.replace("wwolfgang", "<user-1>");
+        let head = "x".repeat(MAX_MESSAGE - 6);
+        let message = |tail: usize| cut(format!("{head} wwolfgang{}", " tail".repeat(tail)));
+        for tail in [0, 1, 1000] {
+            let r = rec(4, "Contoso", 1, 0, &message(tail));
+            // not much more than is shown: there may be a million of them
+            assert!(r.message.len() <= MAX_MESSAGE + crate::later::EDGE + 16);
+            for text in [tsv_line(&r, true), details_text(&r, true)] {
+                let shown = finish(&mask(&text));
+                assert!(shown.contains("xxx …") && !shown.contains("ww"));
+                assert!(finish(&text).contains("xxx wwolf…"));
+            }
+            // the search finds what is shown
+            let of = |text: &str| Query {
+                text: text.into(),
+                ..Default::default()
+            };
+            assert_eq!(query(std::slice::from_ref(&r), &of("wwolf")).unwrap(), [0]);
+            assert!(query(std::slice::from_ref(&r), &of("wwolfg"))
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(cut("short".into()), "short");
     }
 
     #[test]

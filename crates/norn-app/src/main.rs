@@ -7,7 +7,7 @@
 
 use norn_core::analyze::{self, Analysis};
 use norn_core::model::Level;
-use norn_core::{codes, eventlog, explore, render, report, search, update};
+use norn_core::{codes, eventlog, explore, later, render, report, search, update};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -406,7 +406,7 @@ fn evlog_query(
                     r.file.clone()
                 },
                 record: r.record,
-                text: row_text(r.text(s.masked), ROW_TEXT, &mask),
+                text: row_text(r.text(s.masked), ROW_TEXT, &|t| later::finish(&mask(t))),
             }
         })
         .collect();
@@ -437,7 +437,8 @@ fn evlog_detail(state: State<'_, AppState>, pos: usize) -> Result<String, String
         r.record,
         r.text(s.masked).replace("; ", "\n")
     );
-    Ok(if s.masked { a.masker.mask(&text) } else { text })
+    let text = if s.masked { a.masker.mask(&text) } else { text };
+    Ok(later::finish(&text))
 }
 
 /// Most rows copied at once.
@@ -476,11 +477,12 @@ fn evlog_copy(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    Ok(if s.masked && !real {
+    let text = if s.masked && !real {
         a.masker.mask(&text)
     } else {
         text
-    })
+    };
+    Ok(later::finish(&text))
 }
 
 fn report_json(s: &Session) -> Result<serde_json::Value, String> {

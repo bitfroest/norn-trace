@@ -121,6 +121,12 @@ needs a reason in its pull request.
      `message` cannot show a secret.
    - Names (`mask.rs`) are replaced when a text is shown. `Masker::mask` runs
      the secret scan once more, so a text that came another way is covered.
+   - What reads a file does not know the names yet and must not cut a text that is
+     shown: `later::cut_later` marks where it ends, and `later::finish` cuts it there
+     behind the masking. Four times the length and 256 characters are kept (messages
+     of the event logs: the length and 256, there may be a million of them). Where
+     the text was longer, the last 256 characters are never shown: they may end in a
+     part of a name.
    - The account behind `/user:` or `/u:` is replaced before the addresses and
      the known names, which would take only a part of it. A plain word there
      counts as an account unless it is a path, a variable, a number or one of a

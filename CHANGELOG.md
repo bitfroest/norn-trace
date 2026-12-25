@@ -214,6 +214,11 @@
   example of an entry in *Unmatched errors*, the evidence, the timeline, the rows around
   a blocker, the examples of KB numbers, the errors of Patch My PC runs and the rows of
   the lists in the window (#143).
+- The same for texts that were shortened while the package was read (#146): outputs,
+  errors, registry values and script lines of remediations, the message of the
+  installer in an assessment, the text around a hit of the search at both ends, and
+  messages over 4000 characters in the view of the event logs. A name at such an end
+  lost its last letters and stayed.
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
