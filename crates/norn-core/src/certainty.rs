@@ -223,7 +223,8 @@ pub(crate) fn doubt_each(events: &[Event], h: &mut Hit, others: &[usize]) {
     }
 }
 
-fn apart(events: &[Event], (a, b): (usize, usize)) -> Option<Duration> {
+/// How far two entries are apart.
+pub(crate) fn apart(events: &[Event], (a, b): (usize, usize)) -> Option<Duration> {
     Some((events[a].utc? - events[b].utc?).abs())
 }
 

@@ -2591,6 +2591,42 @@ mod tests {
         }
     }
 
+    /// Failures that a later good run ends: with its result on another clock the order
+    /// is told as open, in both kinds of findings.
+    #[test]
+    fn a_good_run_on_another_clock() {
+        use crate::analyze::Hit;
+        type Add = fn(&[crate::rules::Rule], &[Event], &[Remediation], &mut Vec<Hit>);
+        let single: Add = crate::analyze::remediation_hits;
+        let series: Add = |r, e, l, h| crate::repeats::remediation_hits(r, e, l, false, h);
+        let rules = crate::rules::load(None).unwrap();
+        for (runs, rule, add) in [
+            ("fc", "remediation_failed_before", single),
+            ("rrrrc", "remediation_repeated_set_back", series),
+        ] {
+            let mut g = Log::new("healthscripts");
+            hourly(&mut g, runs);
+            let mut ev = g.events();
+            crate::timeline::resolve_utc(&mut ev, None, &[]);
+            let list = build(&ev, &[], &[], &BTreeMap::new());
+            let found = |ev: &[Event]| {
+                let mut hits = Vec::new();
+                add(&rules, ev, &list, &mut hits);
+                hits.retain(|h| rules[h.rule].def.detector.as_deref() == Some(rule));
+                assert_eq!(hits.len(), 1, "{rule}");
+                hits.remove(0)
+            };
+            let h = found(&ev);
+            let good = h.proof.unwrap();
+            assert_eq!(h.open_order, [], "{rule}: one file");
+            ev[good].file = "Other.log".into();
+            assert_eq!(found(&ev).open_order, [], "{rule}: one clock");
+            ev[good].tz = crate::model::TzBasis::Explicit;
+            let failed = *h.events.last().unwrap();
+            assert_eq!(found(&ev).open_order, [(failed, good)], "{rule}");
+        }
+    }
+
     #[test]
     fn runs_of_two_users_are_no_series() {
         let user = |n: u32| format!("99999999-aaaa-4bbb-8ccc-00000000000{n}");

@@ -493,6 +493,37 @@ fn an_order_two_clocks_do_not_give() {
             Active,
             0,
         ),
+        // a failure on the clock of the success, which is certainly behind it
+        (
+            "open-both-clocks",
+            vec![
+                failed(),
+                done("09:00:00"),
+                (TOOL, service("09:30:00", "job a failed")),
+            ],
+            None,
+            Active,
+            0,
+        ),
+        // that one is certainly before it, and one of another job says nothing
+        (
+            "open-one-of-two",
+            vec![
+                failed(),
+                done("09:00:00"),
+                (
+                    TOOL,
+                    [
+                        service("08:30:00", "job a failed"),
+                        service("09:30:00", "job b failed"),
+                    ]
+                    .concat(),
+                ),
+            ],
+            None,
+            Active,
+            1,
+        ),
         // of another job: says nothing about this one
         (
             "open-other",
@@ -712,4 +743,140 @@ fn the_sentence_names_both_places_in_every_output() {
     let r = report("sentence-mask", &files, None);
     let x = r.findings[0].uncertain_order.as_ref().unwrap();
     assert!(!x.text.contains("kim.example"), "{}", x.text);
+}
+
+/// An entry at an hour of 2026-12-20, on the clock of the device or in UTC.
+fn entry(source: &str, file: &str, hour: u32, tz: TzBasis, text: &str) -> Event {
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    let at = day.and_hms_opt(hour, 0, 0).unwrap();
+    let mut e = Event::new(source, file, hour as usize, text.into());
+    (e.local, e.utc, e.tz) = (Some(at), Some(at.and_utc()), tz);
+    e
+}
+
+/// A restart in the middle of an installation: its start and its end, or the start
+/// alone, on another clock than the start of Windows.
+#[test]
+fn a_restart_during_an_installation_on_two_clocks() {
+    use TzBasis::{Explicit, Unknown, User};
+    let app = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let boot = |hour: u32| {
+        let mut e = entry(
+            "evtx:system",
+            "System.evtx",
+            hour,
+            Explicit,
+            "[EventID 12] x",
+        );
+        (e.component, e.thread) = ("Microsoft-Windows-Kernel-General".into(), "12".into());
+        e
+    };
+    let agent = |hour: u32| {
+        let text = "Agent Started in OnStart";
+        entry(
+            "intunemanagementextension",
+            "IntuneManagementExtension.log",
+            hour,
+            Unknown,
+            text,
+        )
+    };
+    for (name, tz, ends, starts, want) in [
+        ("one", Unknown, false, vec![boot(11)], 1),
+        ("one of --tz", User, false, vec![boot(11)], 0),
+        // the agent started again on its own clock
+        (
+            "the agent as well",
+            Unknown,
+            false,
+            vec![agent(12), boot(11)],
+            0,
+        ),
+        ("both ends", Unknown, true, vec![boot(11)], 2),
+        ("both ends, --tz", User, true, vec![boot(11)], 0),
+        ("both ends, the agent", Unknown, true, vec![agent(11)], 0),
+    ] {
+        let log = |hour: u32, text: &str| {
+            let mut e = entry("appworkload", AGENT, hour, tz, text);
+            e.thread = "7".into();
+            e
+        };
+        let start = format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1.");
+        let mut events = vec![
+            log(9, &start),
+            log(10, "[Win32App] Launch Win32AppInstaller in machine session"),
+        ];
+        if ends {
+            events.push(log(13, "[Win32App] lpExitCode 1603"));
+        }
+        let times: Vec<_> = starts.iter().map(|e| (e.utc, e.file.clone())).collect();
+        events.extend(starts);
+        let (rules, events, hits) = analyze::judged(events, None);
+        let of = |h: &&Hit| rules[h.rule].def.detector.as_deref() == Some("reboot_during_install");
+        let found: Vec<&Hit> = hits.iter().filter(of).collect();
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].open_order.len(), want, "{name}");
+        // the line of the evidence is a start, not another entry of that time
+        let e = &events[found[0].events[1]];
+        assert!(times.contains(&(e.utc, e.file.clone())), "{name}: {e:?}");
+    }
+}
+
+/// An installation of Patch My PC that failed, and the check that finds the app.
+#[test]
+fn a_check_of_patch_my_pc_on_another_clock() {
+    use TzBasis::{Explicit, Unknown};
+    let mut events = vec![
+        entry("patchmypc-scriptrunner", "Runner.log", 9, Unknown, "start"),
+        entry("patchmypc-scriptrunner", "Runner.log", 10, Unknown, "end"),
+        entry("patchmypc-check", "Check.log", 12, Unknown, "found"),
+    ];
+    let run = crate::pmpc::Run {
+        failed: true,
+        resolved: true,
+        gone_after: true,
+        end_event: 1,
+        back_event: Some(2),
+        ..Default::default()
+    };
+    let list = crate::pmpc::Pmpc {
+        runs: vec![run],
+        ..Default::default()
+    };
+    let rules = crate::rules::load(None).unwrap();
+    let mut open = |tz: TzBasis| {
+        events[2].tz = tz;
+        let mut hits = Vec::new();
+        analyze::pmpc_failures(&rules, &events, &list, false, &mut hits);
+        assert_eq!(hits.len(), 1);
+        hits.remove(0).open_order
+    };
+    assert_eq!(open(Unknown), []);
+    assert_eq!(open(Explicit), [(1, 2)]);
+}
+
+/// Thousands of lines near each other: the closest pair is named, not each one held.
+#[test]
+fn needs_with_many_lines_on_two_clocks() {
+    let many = |f: &dyn Fn(&str) -> Vec<u8>| -> Vec<u8> {
+        (0..60).flat_map(|s| f(&format!("10:00:{s:02}"))).collect()
+    };
+    let files = [
+        (AGENT, many(&|t| agent(t, "counts if"))),
+        (SERVICE, many(&|t| service(t, "job a failed"))),
+    ];
+    let r = report("needs-many", &files, None);
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "JOB-NEEDED")
+        .unwrap();
+    let x = f.uncertain_order.as_ref().unwrap();
+    assert_eq!(x.pairs, 1);
+    let place = |file: &str| x.text.contains(file) && x.text.matches("10:00:00").count() == 2;
+    assert!(
+        place("AppWorkload.log:1 (") && place("service.log:1 ("),
+        "{}",
+        x.text
+    );
 }

@@ -25,7 +25,8 @@
   it, and what a rule finds near or before its lines (`correlate`, `follows`, `needs`).
   Only where the time zone of one of the two is known and that of the other is not, and
   they are no more than 14 hours apart, the most a zone can be off. Nothing is said for
-  two lines of one file, for two local times, or where another entry settles the order.
+  two lines of one file, for two local times, or where another entry settles the order:
+  a later success, a failure that is certainly behind every success, or a second start.
   The JSON report has the sentence, the number of pairs and the two entries as
   `uncertain_order` of the finding. Severity, state, confidence, numbers and exit code
   stay as they are.
@@ -295,6 +296,8 @@
   assessment names the action (#115).
 
 ### Fixed
+- A restart during an installation names the line of that restart (#51). Where another
+  entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each
   line of each finding the assessment looked at every attempt again, and it did so
   anew for each pair of findings. It asks an index now. The findings stay the same.

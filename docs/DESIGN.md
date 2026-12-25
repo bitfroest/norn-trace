@@ -291,6 +291,24 @@ needs a reason in its pull request.
   without a zone are both the local time of the device and count as comparable, as in
   `evidence::clock`: a package without any zone would otherwise doubt every finding. The
   sentence changes nothing else: the finding keeps severity, state and confidence.
+- **What settles an order.** The sentence is for a statement that could be wrong, not for
+  every pair that is open. One certain pair is enough for "resolved", "restarted" and
+  "near a failure". "Still open" is certain as soon as a failure of the same thing on
+  another clock is behind every success. A restart during an installation is certain if
+  any start in that time is, for example the one the agent logs on its own clock.
+- **Two decisions.** (1) Two local times in two files are compared without a word. A tool
+  that writes UTC without saying so would be put in a wrong order there; this is the
+  price, because nothing in such a line tells it from local time and a warning that
+  stands at every finding is read by nobody. The report says once that the zone is not
+  known (gap "Time zone of the logs" or "of the text logs"). (2) Lost blocks of an event log name their source, so
+  what rests on that log can lose one level of confidence. Whole blocks hold many
+  events, and a success or a restart may be among them; a single entry that was being
+  written is not in the same class. The header of a log in use is behind what is in the
+  file, so a copy of it is longer than its header says, not shorter.
+- **Remediations and Patch My PC.** Their runs come from one log or from logs with a
+  common clock, so the sentence is rare there; it is asked for all the same, because the
+  result can stand in another log. A Patch My PC failure that is resolved without a line
+  that proves it (`back_event`) has no pair and says nothing about its order.
 
 ## App attempts (IME Win32/WinGet apps)
 
