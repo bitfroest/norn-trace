@@ -1768,7 +1768,7 @@ pub fn html(r: &Report) -> String {
             continue;
         }
         let open = match group {
-            Group::ActionRequired | Group::Investigate | Group::CheckFirst => " open",
+            Group::ActionRequired | Group::CheckFirst => " open",
             _ => "",
         };
         let _ = write!(

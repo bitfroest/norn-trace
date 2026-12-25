@@ -60,14 +60,11 @@ impl Need {
 }
 
 /// Group of the overview, from the need and the state. In the order of the report.
+/// Errors no rule knows are no findings and have no part in it (investigate.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum Group {
     #[serde(rename = "action required")]
     ActionRequired,
-    /// Nothing is in it: errors no rule knows are no findings and have a group of
-    /// their own outside of the overview (investigate.rs, #70).
-    #[serde(rename = "investigation recommended")]
-    Investigate,
     /// Not known whether something has to be done: a group of its own, not a
     /// part of another one.
     #[serde(rename = "check first")]
@@ -85,9 +82,8 @@ pub enum Group {
 
 impl Group {
     /// The groups of the overview.
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 5] = [
         Group::ActionRequired,
-        Group::Investigate,
         Group::CheckFirst,
         Group::Historical,
         Group::Resolved,
@@ -96,7 +92,6 @@ impl Group {
     pub fn as_str(self) -> &'static str {
         match self {
             Group::ActionRequired => "action required",
-            Group::Investigate => "investigation recommended",
             Group::CheckFirst => "check first",
             Group::Historical => "historical",
             Group::Resolved => "resolved",
@@ -107,7 +102,6 @@ impl Group {
     pub fn title(self) -> &'static str {
         match self {
             Group::ActionRequired => "Action required",
-            Group::Investigate => "Investigation recommended",
             Group::CheckFirst => "Check first",
             Group::Historical => "Historical",
             Group::Resolved => "Resolved",
@@ -119,7 +113,6 @@ impl Group {
     pub fn note(self) -> &'static str {
         match self {
             Group::ActionRequired => "open, somebody has to do something",
-            Group::Investigate => "repeated errors without a rule, their effect is not known",
             Group::CheckFirst => "not known whether anything has to be done",
             Group::Historical => "last seen well before the end of the package",
             Group::Resolved => "a later success is recorded",
@@ -584,10 +577,7 @@ mod tests {
         let look = |f: &Finding| f.severity == Severity::Context && f.action == Need::CheckFirst;
         assert!(r.findings.iter().any(look));
         let seen: Vec<Group> = r.summary.overview.iter().map(|c| c.group).collect();
-        let want: Vec<Group> = (Group::ALL.into_iter())
-            .filter(|g| *g != Group::Investigate)
-            .collect();
-        assert_eq!(seen, want);
+        assert_eq!(seen, Group::ALL);
 
         let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
         let (md, page, handoff) = (markdown(&r), html(&r), llm(&r));

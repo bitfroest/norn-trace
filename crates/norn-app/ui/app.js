@@ -507,7 +507,6 @@ function codesHtml(codes) {
 // or a look stands open, the rest is folded.
 const GROUPS = [
   { id: "action required", key: "grp:action", title: "Action required", note: "open, somebody has to do something", open: true, badge: "b", sev: "blocker" },
-  { id: "investigation recommended", key: "grp:investigate", title: "Investigation recommended", note: "repeated errors without a rule, their effect is not known", open: true, badge: "w", sev: "warning" },
   { id: "check first", key: "grp:check", title: "Check first", note: "not known whether anything has to be done", open: true, badge: "w", sev: "warning" },
   { id: "historical", key: "grp:historical", title: "Historical", note: "last seen well before the end of the package", open: false, badge: "" },
   { id: "resolved", key: "grp:resolved", title: "Resolved", note: "a later success is recorded", open: false, badge: "" },
@@ -582,7 +581,7 @@ function renderFindings() {
       out.push(group(groupOf(id), list.length, list.map(([f, i]) => findingCard(f, i)).join("")));
     }
   };
-  findings("action required", "investigation recommended");
+  findings("action required");
   const failed = report.flows.map((f, i) => [f, i]).filter(([f]) => failedOutcome(f.outcome));
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
