@@ -99,12 +99,15 @@
   done (action required, check first, historical, resolved, informational); a
   finding of which it is not known has the group "check first". The text of
   `summary.verdict` is another one, its meaning is the same.
+  Apps and scripts that failed lately without an open finding are counted in the
+  head, too, before it says that there is nothing (`summary.failed_without_finding`).
 - The reports, the command line and the window are grouped by what has to be done
   and not by severity (#69). What needs action or has to be checked first stands
   open; historical, resolved and informational findings are folded, also blockers
   among them. The severity stands at each finding, the filters of the HTML report
   are the same. The command line lists the findings that need action next to the
   blockers. Rules of severity context that ask for a look are in the LLM export.
+  An LLM export that is cut at its size limit says so at its beginning as well.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

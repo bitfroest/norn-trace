@@ -523,6 +523,15 @@ fn a_file_that_changes_before_it_is_parsed_is_named() {
         } else {
             let cut = usize::from(kind == GapKind::Damaged);
             assert_eq!(r.summary.incomplete_files, cut);
+            // before the head says that there is nothing (#69)
+            let part =
+                "1 file in the package could not be read completely, see the gaps. No blockers";
+            assert_eq!(
+                r.summary.verdict.starts_with(part),
+                cut == 1,
+                "{}",
+                r.summary.verdict
+            );
         }
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -5800,6 +5809,69 @@ fn failed_flows_have_a_time_and_a_standing() {
     assert!(html.contains("3 of them historical"));
 }
 
+/// An app that failed without a line any rule knows: the head must not say that
+/// there is nothing (#69).
+#[test]
+fn a_failure_without_a_finding_is_not_nothing() {
+    let dir = tmp("silent-failure");
+    let id = "11111111-aaaa-4bbb-8ccc-000000000001";
+    let line = |day: u32, m: &str| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:00.0000000+000\" date=\"12-{day:02}-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n")
+    };
+    let start = format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {id} and version: 1.");
+    let end = "[Win32App][ExecutionActionHandler] Handler completed with action status: Failed.";
+    let log = dir.join("AppWorkload.log");
+    for (last, open) in [(3, 1), (20, 0)] {
+        let text = [line(2, &start), line(2, end), line(last, "x")].concat();
+        std::fs::write(&log, text).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![log.clone()],
+            ..Default::default()
+        });
+        let r = checked_report(&a.unwrap(), true);
+        assert_eq!(r.summary.flows_failed, 1);
+        assert!(r.findings.is_empty(), "{:?}", r.findings[0].rule_id);
+        assert_eq!(r.summary.failed_without_finding, open);
+        let words = "1 app or script failed without an open finding, see the failed flows. No blockers and no warnings in the available sources.";
+        assert_eq!(
+            r.summary.verdict == words,
+            open == 1,
+            "{}",
+            r.summary.verdict
+        );
+        let html = crate::render::html(&r);
+        let color = if open == 1 { "w" } else { "o" };
+        assert!(html.contains(&format!("<div class=\"verdict {color}\">")));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Background that asks for a look does not stand under a green head (#69).
+#[test]
+fn the_color_of_the_head_follows_what_has_to_be_done() {
+    let dir = tmp("head-color");
+    let log = dir.join("AppWorkload.log");
+    std::fs::write(&log, "<![LOG[[Win32App] lpExitCode 4712]LOG]!><time=\"10:00:00.0000000+000\" date=\"12-16-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n").unwrap();
+    let rules = dir.join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    for (action, color) in [("check first", "w"), ("yes", "w"), ("no", "o")] {
+        std::fs::write(rules.join("own.yaml"), format!("- id: OWN\n  title: t\n  severity: context\n  reason: r\n  action: {action}\n  match: {{ regex: 'lpExitCode 4712' }}\n")).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![log.clone()],
+            rules_dir: Some(rules.clone()),
+            ..Default::default()
+        });
+        let r = checked_report(&a.unwrap(), true);
+        let html = crate::render::html(&r);
+        assert!(
+            html.contains(&format!("<div class=\"verdict {color}\">")),
+            "{action}: {}",
+            r.summary.verdict
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// No section stands twice in a report (#72).
 #[test]
 fn every_section_of_a_report_stands_once() {
@@ -5822,9 +5894,16 @@ fn every_section_of_a_report_stands_once() {
         for c in h2.captures_iter(&text) {
             assert!(seen.insert(c[0].to_string()), "{name}: {} twice", &c[0]);
         }
-        // the sample fills the LLM export up to its size limit, what comes last is cut
+        // the sample fills the LLM export up to its size limit, what comes last is
+        // cut; it says so where it begins and where it ends
         let least = if name == "llm" { 2 } else { 3 };
         assert!(seen.len() >= least, "{name}: {seen:?}");
+        if name == "llm" {
+            assert!(!text.contains("## Gaps"));
+            let head = text.split("\n## ").next().unwrap();
+            assert!(head.contains("- Cut at the size limit: "), "{head}");
+            assert!(text.ends_with("[cut at the size limit of the LLM export]\n"));
+        }
     }
     drop(a);
     std::fs::remove_dir_all(&dir).ok();

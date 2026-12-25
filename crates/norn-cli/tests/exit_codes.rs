@@ -207,3 +207,29 @@ fn the_need_for_action_changes_no_exit_code() {
         );
     }
 }
+
+/// The list on the command line is short, and it says so (#69).
+#[test]
+fn what_the_list_leaves_out_is_counted() {
+    let d = Dir::new("more");
+    let log = d.file("AppWorkload.log", &line("[Win32App] lpExitCode 4711"));
+    let rules = d.0.join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    let out = d.0.join("out");
+    let args = [
+        "analyze",
+        "--out",
+        out.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+    ];
+    for (n, more) in [(10, false), (12, true)] {
+        let text: String = (0..n)
+            .map(|i| format!("- id: OWN-{i}\n  title: Own rule {i}\n  severity: warning\n  action: yes\n  match: {{ regex: 'lpExitCode 4711' }}\n"))
+            .collect();
+        std::fs::write(rules.join("own.yaml"), text).unwrap();
+        let stdout = run(&args, &[&log]).1;
+        assert_eq!(stdout.matches("\n  [WARNING, ").count(), 10, "{stdout}");
+        assert_eq!(stdout.contains("\n  2 more in the report\n"), more);
+    }
+}

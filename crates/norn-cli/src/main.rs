@@ -430,15 +430,12 @@ fn run_analyze(
         {
             println!("  [{}] {} ({}) – {}", x.state, x.label(), x.id, x.reason);
         }
-        for f in rep
-            .findings
-            .iter()
-            .filter(|f| {
-                let blocker = f.severity == norn_core::model::Severity::Blocker;
-                (blocker || f.action == action::Need::Yes) && f.belongs_to.is_none()
-            })
-            .take(10)
-        {
+        let named = |f: &&norn_core::model::Finding| {
+            let blocker = f.severity == norn_core::model::Severity::Blocker;
+            (blocker || f.action == action::Need::Yes) && f.belongs_to.is_none()
+        };
+        const MAX_LISTED: usize = 10;
+        for f in rep.findings.iter().filter(named).take(MAX_LISTED) {
             println!(
                 "  [{}, {}] {}{} ({}×)",
                 f.severity.as_str().to_uppercase(),
@@ -463,6 +460,10 @@ fn run_analyze(
                     println!("        {}", x.assessment);
                 }
             }
+        }
+        let more = rep.findings.iter().filter(named).count();
+        if more > MAX_LISTED {
+            println!("  {} more in the report", more - MAX_LISTED);
         }
         if !mask {
             println!("WARNING: the report is NOT masked.");

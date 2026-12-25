@@ -46,6 +46,8 @@ pub struct Summary {
     pub flows_failed: usize,
     /// Of these, the ones that failed last well before the end of the package.
     pub flows_failed_historical: usize,
+    /// Apps and scripts that failed lately and that no open finding is about.
+    pub failed_without_finding: usize,
     pub events: usize,
     pub files: usize,
     pub first: Option<String>,
@@ -83,6 +85,19 @@ fn some_not_analysed(list: &[NotAnalysed], of: usize) -> String {
     )
 }
 
+/// Apps and scripts that failed lately without an open finding about them. No rule
+/// knows why, so the head must not say that there is nothing.
+fn failed_without_finding(a: &Analysis) -> usize {
+    let open: std::collections::HashSet<&str> = (a.hits.iter())
+        .filter(|h| h.rating.as_ref().is_none_or(|r| r.need != Need::No))
+        .filter_map(|h| h.subject.as_deref())
+        .collect();
+    (a.flows.iter())
+        .filter(|f| crate::render::flow_failed(&f.outcome))
+        .filter(|f| f.standing != Some(Standing::Historical) && !open.contains(f.id.as_str()))
+        .count()
+}
+
 fn read_in_part(n: usize, place: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} file{s}{place} could not be read completely")
@@ -92,7 +107,7 @@ fn read_in_part(n: usize, place: &str) -> String {
 const MAX_NAMED: usize = 3;
 
 /// The head of a report: blockers, then what has to be done. `limits`: what could
-/// not be read. It stands in front of everything that says that nothing has to be
+/// not be read and what failed without a finding. It stands in front of everything that says that nothing has to be
 /// done. This is the only place that makes the sentence.
 fn head(findings: &[Finding], limits: &str) -> String {
     let main = || findings.iter().filter(|f| f.belongs_to.is_none());
@@ -121,6 +136,17 @@ fn head(findings: &[Finding], limits: &str) -> String {
         (n, 0) => format!("{n} active blocker(s)."),
         (n, old) => format!("{n} active blocker(s) ({old} older or undated)."),
     }];
+    // only a rule somebody wrote says so of a blocker; it is still one
+    let calm: Vec<&Finding> = (of(Need::No).filter(blocker))
+        .filter(|f| f.standing.is_active())
+        .collect();
+    let calm_count = calm.len();
+    if calm_count > 0 {
+        let names = named(calm, calm_count);
+        out.push(format!(
+            "{calm_count} with a rule that asks for nothing{names}."
+        ));
+    }
     if fix > 0 {
         let things = if fix == 1 { "thing" } else { "things" };
         let names = named(of(Need::Yes).collect(), fix);
@@ -132,7 +158,7 @@ fn head(findings: &[Finding], limits: &str) -> String {
         let names = named(list.collect(), check);
         out.push(format!("{check} to check first{names}."));
     }
-    if fix + check == 0 {
+    if fix + check + calm_count == 0 {
         let open = |f: &Finding| f.severity <= Severity::Warning;
         out = match main().any(open) {
             true => [&out[0], "Nothing open that needs action."]
@@ -822,6 +848,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .count()
     };
     let (active_blockers, active_warnings) = (active(Severity::Blocker), active(Severity::Warning));
+    let failed_without_finding = failed_without_finding(a);
     let not_analysed = not_analysed(a, masked);
     let analysed = not_analysed.len() < a.inputs.len();
     let verdict = if !analysed {
@@ -834,6 +861,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         if a.incomplete_files > 0 {
             let text = read_in_part(a.incomplete_files, " in the package");
             limits.push(format!("{text}, see the gaps."));
+        }
+        if failed_without_finding > 0 {
+            limits.push(format!(
+                "{failed_without_finding} {} failed without an open finding, see the failed flows.",
+                match failed_without_finding {
+                    1 => "app or script",
+                    _ => "apps or scripts",
+                }
+            ));
         }
         head(&findings, &limits.join(" "))
     };
@@ -913,6 +949,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         flows: flows.len(),
         flows_failed: failed,
         flows_failed_historical: failed_historical,
+        failed_without_finding,
         events: a.events.len(),
         files: a.sources.len(),
         first: times.first().and_then(|i| fmt_time(a, *i)),
@@ -1245,6 +1282,13 @@ mod tests {
             (vec![app, f("old", B, Need::No, H)], "", "1 active blocker(s) (1 older or undated). 1 thing to fix: fails – Contoso."),
             (vec![f("old", B, Need::No, H)], "", "No active blockers (1 older or undated). Nothing open that needs action."),
             (vec![old.clone()], "", "No blockers. Nothing open that needs action."),
+            // a rule somebody wrote asks for nothing: an active blocker is named all the same
+            (vec![f("own", B, Need::No, A)], "", "1 active blocker(s). 1 with a rule that asks for nothing: own."),
+            (
+                vec![fix("a"), f("own", B, Need::No, A)],
+                "",
+                "1 active blocker(s). 1 with a rule that asks for nothing: own. 1 thing to fix: a.",
+            ),
             (vec![f("over", C, Need::No, R)], "", "No blockers and no warnings in the available sources."),
             // what was not read stands before every "nothing"
             (vec![], part, "1 file in the package could not be read completely, see the gaps. No blockers and no warnings in the available sources."),

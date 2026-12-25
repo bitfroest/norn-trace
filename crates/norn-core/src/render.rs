@@ -1052,6 +1052,9 @@ pub fn llm(r: &Report) -> String {
             end -= 1;
         }
         o = crate::model::cut(&o, o[..end].chars().count());
+        // whoever reads the head must know that the end is missing
+        let note = "- Cut at the size limit: the end is missing, also the list of what could not be read. The Markdown report has all of it.\n- Result: ";
+        o = o.replacen("- Result: ", note, 1);
         o.push_str("\n\n[cut at the size limit of the LLM export]\n");
     }
     o
@@ -1524,7 +1527,12 @@ pub fn html(r: &Report) -> String {
         "n"
     } else if s.blockers > 0 {
         "b"
-    } else if s.warnings > 0 || s.incomplete_files > 0 || !s.not_analysed.is_empty() {
+    } else if s.warnings > 0
+        || s.incomplete_files > 0
+        || !s.not_analysed.is_empty()
+        || s.failed_without_finding > 0
+        || (s.overview.iter()).any(|c| matches!(c.group, Group::ActionRequired | Group::CheckFirst))
+    {
         "w"
     } else {
         "o"

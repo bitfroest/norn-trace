@@ -49,7 +49,7 @@ needs a reason in its pull request.
    finding is a result only where something was read. If a file in an input is
    damaged, too large or nested too deep, the head says how many next to "No
    blockers"; the exit code stays the same. Where nothing has to be done, the head
-   says first what could not be read.
+   says first what could not be read and what failed without an open finding.
    The finished report is read once more (`check.rs`): what contradicts the
    rest of it is a gap, too. The check knows only the report, not how it was
    made. Texts are shortened with `model::cut`, which leaves tokens whole.
