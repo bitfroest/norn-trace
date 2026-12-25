@@ -71,9 +71,9 @@
   their turn, those of a folder and of `--keep-extracted` from where they are; the
   budget covered the Explorer only. A file that cannot be read then is a gap with
   its reason. The command line still writes nothing of an archive to disk: what is
-  beyond the budget waits compressed in memory.
-  Lines of a log that are not kept no longer take room until the end; that was
-  the largest part of all.
+  beyond the budget waits compressed in memory. Lines of a log that are not kept
+  no longer take room until the end; that was the largest part of all. The members
+  of a CAB are taken over one by one, not all of a folder at once.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

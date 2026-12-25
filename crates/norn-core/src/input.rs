@@ -1047,27 +1047,27 @@ fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
     idx.extend(extra.iter().map(|e| e.0));
     let mut failed: Vec<(usize, String)> = Vec::new();
     for folder in 0..fast.members.iter().map(|m| m.folder + 1).max().unwrap_or(0) {
-        let mut got: Vec<(usize, Vec<u8>)> = Vec::new();
-        if let Err(e) = fast.extract_folder(folder, &idx, |i, d| got.push((i, d))) {
-            let done: Vec<usize> = got.iter().map(|g| g.0).collect();
-            for &i in &idx {
-                if fast.members[i].folder == folder && !done.contains(&i) {
-                    if let Some((_, member)) = extra.iter().find(|x| x.0 == i) {
-                        b.record(member, None, None, fast.members[i].size as u64);
-                    } else {
-                        failed.push((i, e.clone()));
-                    }
-                }
-            }
-        }
-        for (i, d) in got {
+        // each one goes on right away: together they can be hundreds of MB
+        let mut done: Vec<usize> = Vec::new();
+        let res = fast.extract_folder(folder, &idx, |i, d| {
+            done.push(i);
             if let Some((_, member)) = extra.iter().find(|e| e.0 == i) {
                 let n = d.len() as u64;
                 b.record(member, None, Some(Arc::new(d)), n);
-                continue;
+                return;
             }
             let (_, member, kind) = wanted.iter().find(|w| w.0 == i).expect("wanted");
             add_member(b, member, *kind, d, depth + 1);
+        });
+        let Err(e) = res else { continue };
+        for &i in &idx {
+            if fast.members[i].folder == folder && !done.contains(&i) {
+                if let Some((_, member)) = extra.iter().find(|x| x.0 == i) {
+                    b.record(member, None, None, fast.members[i].size as u64);
+                } else {
+                    failed.push((i, e.clone()));
+                }
+            }
         }
     }
     if failed.is_empty() {
