@@ -35,7 +35,7 @@ fn md_code(s: &str) -> String {
 /// Text outside of a code span, no raw HTML or link syntax: a viewer would drop
 /// a token such as `<domain-1>` as an unknown tag. A backslash before
 /// punctuation is doubled, else it would escape the character behind it.
-fn md_text(s: &str) -> String {
+pub(crate) fn md_text(s: &str) -> String {
     let s = s.replace("\r\n", " ");
     let mut o = String::with_capacity(s.len());
     let mut it = s.chars().peekable();

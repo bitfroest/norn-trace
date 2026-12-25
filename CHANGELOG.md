@@ -18,6 +18,8 @@
   contradicting entries and not as a cause; if several are confirmed, all are
   listed. Findings have `statements` for this in the JSON report, and the same rows
   in Markdown, HTML, the handoff for an assistant, the command line and the window.
+  Each names its lines with file and line number, also those that rule something
+  out: up to three, and how many more there are.
   Severity, state, numbers and exit code do not change.
 - **Whether the device waits for a restart** (#43), from the facts norn-collect
   notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a

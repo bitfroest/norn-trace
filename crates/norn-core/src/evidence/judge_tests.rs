@@ -288,3 +288,74 @@ fn a_run_of_the_windows_installer_is_an_operation() {
         (State::Confirmed, [2, 1, 0, 0])
     );
 }
+
+fn row<'a>(f: &'a Finding, label: &str) -> &'a str {
+    let rows = &f.statements.as_ref().unwrap().rows;
+    &rows.iter().find(|r| r.label == label).unwrap().text
+}
+
+#[test]
+fn every_statement_names_its_lines_also_the_excluding_ones() {
+    let f = &findings(run(APP, 20, 10, &["GRANTED", "FULL"]))[0];
+    let s = f.statements.as_ref().unwrap();
+    let at = |l: &[crate::model::Evidence]| -> Vec<(String, usize)> {
+        l.iter().map(|e| (e.file.clone(), e.line)).collect()
+    };
+    let line = |n| vec![("AppWorkload.log".to_string(), n)];
+    assert_eq!(at(&s.observation.lines), line(4));
+    assert_eq!(at(&s.hypotheses[0].ruled_out_by), line(2));
+    assert_eq!(at(&s.hypotheses[1].confirmed_by), line(3));
+    let time = "2026-12-20 10:01:00 UTC+00:00";
+    for (label, want) in [
+        ("Observation", "The installer returned 1603. AppWorkload.log:4".to_string()),
+        ("Ruled out", format!("The account may not install. Against it: AppWorkload.log:2, {time}: “[Win32App] GRANTED”")),
+        ("Confirmed cause", format!("The disk is full. Shown by AppWorkload.log:3, {time}: “[Win32App] FULL”")),
+    ] {
+        assert_eq!(row(f, label), want);
+    }
+    // a contradiction names both sides
+    let f = &findings(run(APP, 20, 10, &["DENIED", "GRANTED"]))[0];
+    let text = row(f, "Contradicting entries, not confirmed");
+    assert!(
+        text.contains("Shown by AppWorkload.log:2")
+            && text.contains("Against it: AppWorkload.log:3"),
+        "{text}"
+    );
+}
+
+#[test]
+fn many_lines_are_cut_and_counted() {
+    let log: String = (10..16).map(|h| run(APP, 20, h, &["DENIED"])).collect();
+    let f = &findings(log)[0];
+    let s = f.statements.as_ref().unwrap();
+    assert_eq!((s.observation.lines.len(), s.observation.more), (3, 3));
+    assert!(
+        row(f, "Observation").ends_with("and 3 more"),
+        "{}",
+        row(f, "Observation")
+    );
+    let text = row(f, "Confirmed cause in all 6 cases");
+    assert!(text.ends_with("and 3 more"), "{text}");
+}
+
+#[test]
+fn the_same_rows_in_every_report_and_free_text_is_masked() {
+    let secret = "DENIED for C:\\Users\\erika.muster\\setup.exe <b>";
+    let r = report(RULE, &[("AppWorkload.log", run(APP, 20, 10, &[secret]))]);
+    let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
+    let text = row(f, "Confirmed cause");
+    assert!(
+        text.contains("DENIED for") && !text.contains("erika"),
+        "{text}"
+    );
+    let json = crate::report::to_json(&r);
+    let html = crate::render::html(&r);
+    for x in &f.statements.as_ref().unwrap().rows {
+        let md = format!("- **{}:** {}", x.label, crate::render::md_text(&x.text));
+        assert!(crate::render::markdown(&r).contains(&md), "{md}");
+        assert!(crate::render::llm(&r).contains(&md), "{md}");
+        assert!(json.contains(&serde_json::to_string(&x.text).unwrap()));
+        assert!(html.contains(&format!("<b>{}:</b> ", x.label)));
+    }
+    assert!(!html.contains("erika") && !json.contains("erika") && !html.contains("exe <b>”"));
+}

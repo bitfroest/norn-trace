@@ -7,6 +7,8 @@ use serde::Serialize;
 
 /// Lines that are written out per statement; the number of the others is given.
 const LINES: usize = 3;
+/// Characters of a line in a row.
+const TEXT: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Statements {
@@ -103,7 +105,14 @@ fn rows(s: &Statements, judged: Option<&Judged>) -> Vec<Row> {
         text,
     };
     let mut out = vec![
-        row("Observation", s.observation.text.clone()),
+        row(
+            "Observation",
+            sentence(
+                &s.observation.text,
+                "",
+                &places(&s.observation.lines, s.observation.more, false),
+            ),
+        ),
         row("Interpretation", s.interpretation.clone()),
     ];
     let verdicts = judged.iter().flat_map(|j| &j.verdicts);
@@ -115,7 +124,7 @@ fn rows(s: &Statements, judged: Option<&Judged>) -> Vec<Row> {
         State::RuledOut => 3,
         State::Open => 4,
     });
-    for (h, _) in listed.iter().filter(|(h, _)| h.state != State::Open) {
+    for (h, v) in listed.iter().filter(|(h, _)| h.state != State::Open) {
         let of = |n: usize| match h.cases {
             1 => String::new(),
             all if n == all => format!(" in all {all} cases"),
@@ -130,7 +139,15 @@ fn rows(s: &Statements, judged: Option<&Judged>) -> Vec<Row> {
                 of(h.contradictory)
             ),
         };
-        out.push(row(&label, h.text.clone()));
+        let shown =
+            |list: &[Evidence], all: usize| places(list, all.saturating_sub(list.len()), true);
+        let text = sentence(
+            &h.text,
+            "Shown by ",
+            &shown(&h.confirmed_by, v.for_it.len()),
+        );
+        let against = shown(&h.ruled_out_by, v.against_it.len());
+        out.push(row(&label, sentence(&text, "Against it: ", &against)));
     }
     if let Some(n) = judged.map(|j| j.several).filter(|&n| n > 0) {
         let cases = match judged.map_or(0, |j| j.cases) {
@@ -157,6 +174,35 @@ fn rows(s: &Statements, judged: Option<&Judged>) -> Vec<Row> {
         out.push(row("Not confirmed", text));
     }
     out
+}
+
+/// File and line of these entries, with time and text on request.
+fn places(list: &[Evidence], more: usize, quoted: bool) -> String {
+    let mut out: Vec<String> = list.iter().map(|e| place(e, quoted)).collect();
+    if more > 0 {
+        out.push(format!("and {more} more"));
+    }
+    out.join("; ")
+}
+
+fn place(e: &Evidence, quoted: bool) -> String {
+    let at = crate::render::evidence_loc(&e.source);
+    if !quoted {
+        return at;
+    }
+    let words: Vec<&str> = e.text.split_whitespace().collect();
+    let whole = words.join(" ");
+    let text = crate::model::cut(&whole, TEXT);
+    let end = if text.len() < whole.len() { " …" } else { "" };
+    let time = e.time.as_ref().map(|t| format!(", {t}"));
+    format!("{at}{}: “{text}{end}”", time.unwrap_or_default())
+}
+
+fn sentence(text: &str, head: &str, places: &str) -> String {
+    match places {
+        "" => text.into(),
+        _ => format!("{}. {head}{places}", text.trim_end_matches('.')),
+    }
 }
 
 /// The heading of `cause`: next to hypotheses it is what the rule makes of the
