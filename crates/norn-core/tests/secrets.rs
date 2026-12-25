@@ -705,6 +705,44 @@ fn placeholders_are_not_counted_again() {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
+/// Every kind a name gives is known, however the name is written.
+#[test]
+fn the_placeholder_of_every_name_is_known() {
+    for name in [
+        "client_secret",
+        "password",
+        "passwd",
+        "passphrase",
+        "passwort",
+        "kennwort",
+        "pwd",
+        "secret_access_key",
+        "secret-key",
+        "secret",
+        "api_key",
+        "XApiKey",
+        "access_key",
+        "AccountKey",
+        "private_key",
+        "subscription-key",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "AuthToken",
+        "token",
+        "sig",
+        "code_verifier",
+        "KeyMaterial",
+    ] {
+        let once = mask_secrets(&format!("<{name}>{S}</{name}>")).0;
+        assert!(once.contains("<redacted:"), "{once}");
+        // where the placeholder is replaced once more it counts for nothing
+        let kind = once.split(['<', '>']).nth(3).unwrap();
+        let (_, hits) = mask_secrets(&format!("https://ann:<{kind}>@h.example/x"));
+        assert!(hits.is_empty(), "{hits:?} for {kind}");
+    }
+}
+
 /// A password that looks like a placeholder, or one with text glued to it.
 #[test]
 fn what_only_looks_like_a_placeholder_is_a_secret() {
@@ -3616,5 +3654,75 @@ fn an_open_value_leaves_the_property_behind_it() {
         assert!(!masked.contains(S), "from: {text}\n  to: {masked}");
         assert!(masked.contains("PASSWORD"), "from: {text}\n  to: {masked}");
         assert_eq!(hits.values().sum::<usize>(), 2, "{masked}");
+    }
+}
+
+/// A value that was cut off does not take the name of the value on a line below:
+/// the quote behind that name opens a value of its own.
+#[test]
+fn an_open_value_leaves_the_names_told_on_the_next_lines() {
+    let r = "<redacted:password>";
+    for open in [
+        format!("setup {P}='{S}"),
+        format!("setup --{P} '{S}"),
+        format!("net user bob '{S}"),
+        format!("{P}='it's {S}"),
+    ] {
+        for pre in ["", "MSI (s) (A8:3C): PROPERTY CHANGE: "] {
+            for eol in ["\n", "\r\n"] {
+                let told = format!("{pre}Adding DB{P} property. Its value is '");
+                for v in [
+                    S.to_string(),
+                    format!("\"{S}\""),
+                    format!("!{S}"),
+                    format!("\\{S}"),
+                ] {
+                    let text = format!("{open}{eol}{told}{v}'.{eol}next");
+                    let masked = gone(&text, S);
+                    assert!(
+                        masked.contains(&format!("{told}{r}'.{eol}next")),
+                        "{masked}"
+                    );
+                }
+                let text = format!("{open}{eol}<add key=\"Db{P}\" value='!{S}'/>{eol}next");
+                let masked = gone(&text, S);
+                assert!(masked.contains(&format!("value='{r}'/>")), "{masked}");
+            }
+        }
+    }
+}
+
+/// The same without a separator: a blank before a quote and none behind it, so
+/// the quote opens something and closes no value of a line above.
+#[test]
+fn a_quote_behind_a_blank_closes_nothing_of_the_line_above() {
+    let r = "<redacted:password>";
+    for (q, open) in [
+        ("'", format!("setup {P}='{S}")),
+        ("'", format!("{P}='{S}'x")),
+        ("\"", format!("tool -u bob -p \"{S}")),
+        ("\"", format!("setup /{P} \"{S}\"x")),
+    ] {
+        for told in [
+            format!("the {P} is "),
+            format!("setup /{P} "),
+            "tool -u eve -p ".into(),
+            "net user eve ".into(),
+            "ConvertTo-SecureString ".into(),
+        ] {
+            for mark in ["<", "!", ".", "&", "\\"] {
+                let text = format!("{open}\nexit code 5\nINFO: {told}{q}{mark}{S}{q} /x\nnext");
+                let masked = gone(&text, S);
+                let rest = format!("\nexit code 5\nINFO: {told}{q}{r}{q} /x\nnext");
+                assert!(masked.ends_with(&rest), "{text}\n{masked}");
+            }
+        }
+    }
+    // a value that goes on below and ends behind a word, a mark or its line
+    for end in ["pLm9\".", "pLm9!\";", "pLm9\n\".", "pLm9\n  \"."] {
+        becomes(
+            &format!("{P}=\"{S}\nZk7vQ{end} next"),
+            &format!("{P}=\"{r}{} next", &end[end.find('"').unwrap()..]),
+        );
     }
 }

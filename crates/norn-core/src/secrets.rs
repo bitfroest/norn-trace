@@ -321,11 +321,13 @@ fn placeholder(v: &str) -> Option<usize> {
     (len > 0 && words.split(|c: char| !c.is_alphanumeric()).all(known)).then_some(len + 2)
 }
 
-/// Kinds that have no name in the text (`kind_of` gives the others).
+/// Kinds that are no name of [`KEYS`] as it is written there (`kind_of` leaves
+/// out the underscore of `code_verifier`).
 const KINDS: &[&str] = &[
     "access-token",
     "auth-header",
     "cloud-key",
+    "codeverifier",
     "cookie",
     "jwt",
     "keymaterial",
@@ -1188,6 +1190,11 @@ fn closed_below(rest: &str, quote: &str) -> Option<usize> {
                 // all up to that name, its value is told by it
                 return Some(rest[..name].trim_end().len().max(first));
             }
+            // it opens the value of a property or a pair on that line
+            let before = &rest[..at - slashes];
+            if forms::property_before(before).is_some() || pair_value_before(before).is_some() {
+                return past;
+            }
             if masked_len(after).is_some() {
                 return past;
             }
@@ -1203,6 +1210,9 @@ fn closed_below(rest: &str, quote: &str) -> Option<usize> {
             // name with a value of its own
             let stops = |n: char| n.is_whitespace() || ",;)]}".contains(n);
             let mark = |n: char| ":.!?>&|/<\\".contains(n);
+            // `the password is '<x>'`: a blank before it and none behind it
+            let near = before.trim_end_matches([' ', '\t']);
+            let opens = opens || (near.len() < before.len() && !near.ends_with('\n'));
             let closes = next.is_none_or(|n| stops(n) || (mark(n) && !opens));
             if !closes {
                 return past;
