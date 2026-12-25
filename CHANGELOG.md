@@ -117,6 +117,16 @@
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as
   before (#137).
+- Removing secrets is done in one pass (#97). Values that only a second pass over
+  the masked text took go in the first one now: behind a quote that belongs to
+  another value, behind a name glued to a value, behind a switch next to a
+  placeholder, in a command inside another value. The run time stays linear.
+- Forms of secrets norn-collect removes already are removed here, too: values
+  with a quote inside a word (`"it's ..."`), long blocks in quotes, a token on the
+  line below `Bearer`, here-strings behind an open value, the password of a
+  command inside another value, properties of a merge module (`PASSWORD.<id>`)
+  next to other values. An ordinary field on the line below "Basic" stays
+  readable (#97).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).

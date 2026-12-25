@@ -40,6 +40,11 @@ const SHORT: &str = "pass|pw";
 /// says something about the name (`password.length`, `password.txt`).
 const ID: &str = r"\.[a-z0-9]{8}(?:_[a-z0-9]{4}){3}_[a-z0-9]{12}";
 
+/// A placeholder of an earlier step. The value it stands for may have taken the
+/// separator before a switch with it (`"a;--password "b"`): a switch begins
+/// behind it as behind a blank.
+const MASKED: &str = "<redacted:[a-z-]{1,40}>";
+
 struct Pats {
     key_begin: Regex,
     key_tail: Regex,
@@ -53,6 +58,8 @@ struct Pats {
     switch: Regex,
     pair: Regex,
     pair_id: Regex,
+    pair_start: Regex,
+    pair_value: Regex,
     field_name: Regex,
     name_start: Regex,
     name_end: Regex,
@@ -60,7 +67,9 @@ struct Pats {
     told_end: Regex,
     next_field: Regex,
     field_before: Regex,
+    glued_field: Regex,
     quoted_field: Regex,
+    quoted_secret: Regex,
     log_line: Regex,
     entry: Regex,
     aws: Regex,
@@ -99,27 +108,33 @@ fn pats() -> &'static Pats {
         .unwrap(),
         jwt: Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
             .unwrap(),
-        bearer: Regex::new(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{16,})").unwrap(),
+        bearer: Regex::new(r"(?i)\b(?:bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{16,})").unwrap(),
         kv: Regex::new(&kv_form("")).unwrap(),
         id: Regex::new(&format!("(?i){ID}")).unwrap(),
         kv_id: Regex::new(&kv_form(ID)).unwrap(),
-        kv_here: Regex::new(&format!(r"^(?:{})", kv_form(""))).unwrap(),
+        // also with the id of a merge module behind the name
+        kv_here: Regex::new(&format!(r"^(?:{})", kv_form(&format!("(?:{ID})?")))).unwrap(),
         name_here: Regex::new(&format!(r"(?i)^(?:{KEYS}|{SHORT})")).unwrap(),
         // "--password x", "/password x", "-AdminPassword x", ConvertTo-SecureString "x"
         switch: Regex::new(&format!(
-            r#"(?i)(?:(?:^|[\s"'`(,;])(?:--?|/)[\w-]*?({KEYS}|{SHORT})|\bConvertTo-(Secure)String(?:\s+-String)?)([ \t]+)(\\*["'])?"#
+            r#"(?i)(?:(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)[\w-]*?({KEYS}|{SHORT})|\bConvertTo-(Secure)String(?:\s+-String)?)([ \t]+)(\\*["'])?"#
         ))
         .unwrap(),
         pair: pair(""),
         pair_id: pair(ID),
+        pair_start: Regex::new(r"(?i)\b(?:key|name)\s*=\s*$").unwrap(),
+        pair_value: Regex::new(&format!(
+            r#"(?i)\b(?:key|name)\s*=\s*\\*["'][^"'<>]{{0,80}}?(?:{KEYS})\d{{0,2}}(?:{ID})?\\*["']\s+value\s*=\s*$"#
+        ))
+        .unwrap(),
         field_name: Regex::new(&format!(r"(?i)({KEYS})\d{{0,2}}(?:{ID})?$")).unwrap(),
         name_start: Regex::new(&format!(
-            r#"(?i)^(?:(?:--?|/)[\w-]*?|\\*["'][a-z_]{{0,30}}?)?(?:{KEYS}|{SHORT})"#
+            r#"(?i)^(?:(?:(?:--?|/)[\w-]*?|\\*["'][a-z_]{{0,30}}?)?(?:{KEYS}|{SHORT})|(?:key|name)\s*=\s*["'][^"'<>]{{0,80}}?(?:{KEYS})["']\s+value\s*=|ConvertTo-SecureString\b)"#
         ))
         .unwrap(),
         // `password is "`, `--password "`: a name without a separator
         told_end: Regex::new(&format!(
-            r#"(?i)(?:(?:^|[\s"'`(,;])((?:--?|/)[\w-]*?({KEYS}))|({KEYS}))\d{{0,2}}[ \t]+(?:(?:is|was|ist|lautet):?[ \t]+)?$"#
+            r#"(?i)(?:(?:^|[\s"'`(,;]|{MASKED})((?:--?|/)[\w-]*?({KEYS}))|({KEYS}))\d{{0,2}}[ \t]+(?:(?:is|was|ist|lautet):?[ \t]+)?$"#
         ))
         .unwrap(),
         property_end: Regex::new(&format!(r"(?i)({KEYS}|{SHORT})\d{{0,2}}(?:{ID})?$")).unwrap(),
@@ -127,7 +142,14 @@ fn pats() -> &'static Pats {
         next_field: Regex::new(r"^[\w.-]{1,40}(?: [\w.-]{1,40}){0,2}\s?[=:]").unwrap(),
         // `PublicKeyToken="`: the quote behind it opens the value of a field
         field_before: Regex::new(r#"(?:^|[\s,;&|({\["'])[\w.-]+(?:\\*["'])?\s*[=:]\s*$"#).unwrap(),
+        // the same with the name glued to what stands before it
+        glued_field: Regex::new(r#"([\w.-]+)(?:\\*["'])?\s*[=:]\s*$"#).unwrap(),
         quoted_field: Regex::new(r#"^([\w .$-]{1,40})\\*["']\s*[=:]"#).unwrap(),
+        // `'password:' is missing`: the name of a secret behind its opening quote
+        quoted_secret: Regex::new(&format!(
+            r#"(?i)^[a-z_]{{0,30}}?(?:{KEYS}|{SHORT})\d{{0,2}}(?:{ID})?(?:\s*(?:\\*["']|[=:])|\s+(?:REG_|(?:is|was|ist|lautet)\b)|(?:%(?:25)*22)?%(?:25)*3[ad])"#
+        ))
+        .unwrap(),
         log_line: Regex::new(r"^(?:\d{1,4}[-./]\d{1,2}[-./]|\d{1,2}:\d{2}|\[|<!?\[|[\w.-]{1,40}(?: [\w.-]{1,40}){0,2}\s?[=:]\s*[^\s=])").unwrap(),
         // a line that begins an entry or a section of its own: a date, a time,
         // `[Section]`, `[12-18-2026 10:00:00.000]`, a CMTrace record
@@ -448,11 +470,24 @@ const CMTRACE_END: &str = "]LOG]!>";
 fn value_len(s: &str, start: usize, quote: Option<&str>) -> usize {
     let rest = &s[start..];
     if let Some(q) = quote {
-        let found = quoted(rest, q);
+        // masked in an earlier pass and cut off by the next name: that is all
+        // of it, a second pass takes no more
+        let named =
+            |n: &usize| pats().name_end.is_match(&rest[..n - 1]) && !rest[..*n].contains('-');
+        if let Some(n) = masked_len(rest).filter(named) {
+            if ends_at_name(s, start + n) {
+                return n;
+            }
+        }
+        let found = quoted(rest, q, true);
         if let Some(n) = found.len {
             return n;
         }
-        if found.first.is_some() || !is_closing(s, start, q) {
+        let closing = is_closing(s, start, q);
+        if let Some(n) = found.passed.filter(|_| closing) {
+            return n; // `'password:' is missing, don't retry`: not all of it
+        }
+        if found.first.is_some() || !closing {
             let end = closed_below(rest, q).or(found.last);
             return end.unwrap_or_else(|| open_len(s, start));
         }
@@ -485,13 +520,15 @@ fn word_len(rest: &str) -> usize {
 fn before_glued(s: &str, start: usize, skip: usize, end: usize) -> usize {
     let from = start + skip;
     let glued = &s[from..end];
-    let mut names: Vec<usize> = pats()
-        .kv
-        .captures_iter(glued)
-        .chain(pats().name_end.captures(glued))
+    let p = pats();
+    let ids = p.id.is_match(glued).then(|| p.kv_id.captures_iter(glued));
+    let mut names: Vec<usize> = (p.kv.captures_iter(glued))
+        .chain(ids.into_iter().flatten())
+        .chain(pats().property_end.captures(glued))
         .filter_map(|c| c.get(1))
         .map(|n| from + n.start())
         .collect();
+    names.sort_unstable();
     names.dedup();
     let mut cut = end;
     // from the last one to the first: a value ends before the name behind it
@@ -729,13 +766,21 @@ struct Quoted {
     /// The last one, when it is more likely a closing one: the value ends there
     /// when no other quote follows.
     last: Option<usize>,
+    /// The first quote that closes nothing by what follows it, see
+    /// [`inside_word`] and [`opens_here_string`]: the text up to it is part of
+    /// the value whatever comes behind.
+    passed: Option<usize>,
 }
 
 /// So many quotes that may open or close are passed; the next one closes. A long
 /// row of them is not read to its end once per value.
 const DOUBTFUL: usize = 8;
 
-fn quoted(rest: &str, quote: &str) -> Quoted {
+/// `words`: a quote before a letter or a digit is part of the value (`it's`), as
+/// for values without quotes. When the value was never closed, that quote may
+/// stand inside another secret further on; ending there would leave the rest of
+/// it without its name.
+fn quoted(rest: &str, quote: &str, words: bool) -> Quoted {
     let mut found = Quoted::default();
     let Some(q) = quote.chars().last() else {
         return found;
@@ -748,19 +793,39 @@ fn quoted(rest: &str, quote: &str) -> Quoted {
             break;
         }
         if c == q && slashes <= depth {
+            let at = i - slashes;
+            if let Some(name) = forms::property_before(&rest[..at]).filter(|_| words) {
+                found.first = found.first.or(Some(at));
+                found.len = Some(before_name(rest, name));
+                break;
+            }
+            if let Some(pair) = pair_value_before(&rest[..at]).filter(|_| words) {
+                found.first = found.first.or(Some(at));
+                found.len = Some(before_name(rest, pair));
+                break;
+            }
             // doubled quote = a quote inside the value (PowerShell, CSV)
             if i > slashes && depth == 0 && it.peek().is_some_and(|(_, n)| *n == q) {
                 it.next();
                 slashes = 0;
                 continue;
             }
-            let at = i - slashes;
+            if words && opens_here_string(&rest[..at], &rest[i + c.len_utf8()..]).is_some() {
+                found.passed = found.passed.or(Some(at));
+                break; // see `open_len`: its name stays
+            }
             let opens = opens_value(&rest[i + c.len_utf8()..]);
             let name = secret_name_before(&rest[..at]);
             let closing = ends_text(rest, i + c.len_utf8());
             let told = || told_name_before(&rest[..at]).filter(|_| !closing);
             let Some(name) = name.or_else(told) else {
-                found.len = Some(at);
+                if words && inside_word(&rest[..at], &rest[i + c.len_utf8()..]) {
+                    found.passed = found.passed.or(Some(at));
+                    slashes = 0;
+                    continue;
+                }
+                let pair = words.then(|| pair_before(rest, at)).flatten();
+                found.len = Some(pair.map_or(at, |n| before_name(rest, n)));
                 break;
             };
             found.first = found.first.or(Some(at));
@@ -780,18 +845,74 @@ fn quoted(rest: &str, quote: &str) -> Quoted {
     found
 }
 
+/// Start of the name when a quote between `before` and `after` opens a
+/// here-string with a secret (`$password = @"`), or one that was masked before.
+fn opens_here_string(before: &str, after: &str) -> Option<usize> {
+    let name = before.strip_suffix('@')?;
+    let begins = after.starts_with(['\r', '\n']) || masked_len(after).is_some();
+    begins.then(|| secret_name_before(name)).flatten()
+}
+
+/// Start of the pair `key="DbPassword" value=` at the end of `text`: the quote
+/// behind it opens the value of that pair and closes nothing.
+fn pair_value_before(text: &str) -> Option<usize> {
+    let from = near_end(text);
+    Some(from + pats().pair_value.find(&text[from..])?.start())
+}
+
+/// Start of `key="DbPassword" value=` when the quote at `at` is the first one of
+/// it: a value that is not closed ends before it, else the value behind that
+/// name stays.
+fn pair_before(rest: &str, at: usize) -> Option<usize> {
+    let from = near_end(&rest[..at]);
+    let start = from + pats().pair_start.find(&rest[from..at])?.start();
+    ends_at_name(rest, start).then_some(start)
+}
+
+/// Does the value begin with a replaced one and end with the separator of a field
+/// (`<redacted:password>status=`)? The quote behind it opens the value of that
+/// field then, see [`before_field`].
+fn field_behind_masked(before: &str) -> bool {
+    masked_len(before).is_some() && before.trim_end().ends_with(['=', ':'])
+}
+
+/// Does a quote between `before` and `after` belong to the text around it? A
+/// letter or a digit follows, and the quote neither stands right behind a
+/// replaced value nor opens a field: its value (`PublicKeyToken="x`) or its
+/// name (`{"id": `; glued to a word only the name of a secret), nor the name
+/// of a secret with its separator inside the quotes (`'password:' is missing`).
+fn inside_word(before: &str, after: &str) -> bool {
+    let p = pats();
+    let names_field = || {
+        let name = p.quoted_field.captures(after).and_then(|c| c.get(1));
+        let glued = before.ends_with(char::is_alphanumeric);
+        name.is_some_and(|n| !glued || p.name_end.is_match(n.as_str()))
+    };
+    after.starts_with(char::is_alphanumeric)
+        && !p.field_before.is_match(&before[near_end(before)..])
+        && !names_field()
+        && !p.quoted_secret.is_match(after)
+        && !replaced_before(before)
+        && !field_behind_masked(before)
+}
+
 /// Up to where a value in quotes goes that was never closed and ends at a quote
 /// of the field behind it (`"x status="5"`, `"x {"id": 5}`): the name of that
-/// field. `end`: where the quote stands. None when the quote is no such one, and
+/// field, or the quote when the name is glued to the value (`"x#status="5"`).
+/// `end`: where the quote stands. None when the quote is no such one, and
 /// when the value begins at a quote that closes something: what follows is the
 /// text behind that one then, with names whose values must be found.
 fn before_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize> {
     let (v, after) = (&s[start..end], s[end..].strip_prefix(quote)?);
-    if v.contains('\n') || !opens_value(after) || is_closing(s, start, quote) {
+    let opens = opens_value(after);
+    if v.contains('\n') || is_closing(s, start, quote) {
         return None;
     }
     let p = pats();
     let from = near_end(v);
+    if !opens && !(names_field(v) && opens_blank_value(after, quote)) {
+        return None;
+    }
     let Some(field) = p.field_before.find(&v[from..]) else {
         // glued to the value (`"x#y="5"`): no telling where the name begins,
         // unless the password was replaced before and what is left reads like a
@@ -805,7 +926,7 @@ fn before_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize>
                     (name.chars()).all(|c| is_name_char(c) && !c.is_numeric())
                 })
         });
-        return (glued || p.quoted_field.is_match(after)).then_some(end);
+        return (glued || p.quoted_field.is_match(after) || names_field(v)).then_some(end);
     };
     let name = field
         .as_str()
@@ -813,6 +934,42 @@ fn before_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize>
     let to = before_name(v, from + field.end() - name.len());
     // nothing before it: the text may as well be a value that ends with `=`
     Some(if to == 0 { end } else { start + to })
+}
+
+/// Does the name of a field with its separator end `text`, whatever it is glued
+/// to? Not when that is a replaced value: the name was told apart from it.
+fn names_field(text: &str) -> bool {
+    let from = near_end(text);
+    let name = pats().glued_field.captures(&text[from..]);
+    name.and_then(|c| c.get(1))
+        .is_some_and(|n| !replaced_before(&text[..from + n.start()]))
+}
+
+/// The first quote in the value from `start` to `end` that opens the value of a
+/// field glued to it (`"x#status="5" more`): [`quoted`] passed it as part of a
+/// word.
+fn glued_field(s: &str, start: usize, end: usize, quote: &str) -> Option<usize> {
+    let line = &s[start..start + line_len(&s[start..end])];
+    let mut quotes = line.match_indices(quote).filter(|(i, _)| {
+        line[i + quote.len()..].starts_with(char::is_alphanumeric) && names_field(&line[..*i])
+    });
+    let (at, _) = quotes.next()?;
+    (!is_closing(s, start, quote)).then_some(start + at)
+}
+
+/// Does the quote before `after` open a value that begins with a blank (`status="
+/// 5"`), although it looks like a closing one? The next quote on the line tells:
+/// when that one closes (behind a word, before a blank or a mark), this one has
+/// opened it. Else the text may stand behind a closing quote.
+fn opens_blank_value(after: &str, quote: &str) -> bool {
+    let Some(next) = quote.chars().last().and_then(|q| after.find(q)) else {
+        return false;
+    };
+    let value = &after[..next];
+    line_len(value) == next
+        && value.starts_with(char::is_whitespace)
+        && !value.ends_with(char::is_whitespace)
+        && ends_text(after, next + 1)
 }
 
 fn is_name_char(c: char) -> bool {
@@ -832,7 +989,7 @@ fn secret_name_before(text: &str) -> Option<usize> {
         None => text,
     };
     let from = near_end(text);
-    let name = pats().name_end.captures(&text[from..])?.get(1)?;
+    let name = pats().property_end.captures(&text[from..])?.get(1)?;
     let at = from + name.start();
     is_secret_name(text, at, name.as_str()).then_some(at)
 }
@@ -843,7 +1000,8 @@ fn told_name_before(text: &str) -> Option<usize> {
     if !text.ends_with([' ', '\t']) {
         return None;
     }
-    let from = near_end(text);
+    // columns: any number of blanks between the name and the quote
+    let from = near_end(text.trim_end_matches([' ', '\t']));
     let name = pats().told_end.captures(&text[from..])?;
     let word = name.get(2).or(name.get(3))?;
     let whole = name.get(1).unwrap_or(word); // `--DbPassword`
@@ -896,12 +1054,19 @@ fn open_len(s: &str, start: usize) -> usize {
     let line = line_len(rest);
     let below = rest[line..].trim_start_matches(|c: char| c.is_whitespace() || "=:>".contains(c));
     let to = rest.len() - below.len();
-    let names = pats().kv.captures_iter(&rest[..to]).filter_map(|c| {
+    let (p, text) = (pats(), &rest[..to]);
+    // names with the id of a merge module, when there is one
+    let ids = p.id.is_match(text).then(|| p.kv_id.captures_iter(text));
+    let names = p.kv.captures_iter(text).chain(ids.into_iter().flatten());
+    let names = names.filter_map(|c| {
         let (all, name) = (c.get(0)?, c.get(1)?);
         let secret = name.start() < line && is_secret_name(rest, name.start(), name.as_str());
         secret.then(|| (name.start(), all.end(), c.get(3).map(|q| q.as_str())))
     });
-    let Some((name, from, quote)) = names.last() else {
+    let last = names
+        .max_by_key(|n| n.0)
+        .max(forms::last_told(&rest[..line]));
+    let Some((name, from, quote)) = last else {
         return line;
     };
     // masked before: the text up to the name and what follows it. A second pass
@@ -916,7 +1081,7 @@ fn open_len(s: &str, start: usize) -> usize {
     let goes_on = match quote {
         Some(q) => {
             let v = &rest[from..];
-            quoted(v, q).len.is_none()
+            quoted(v, q, true).len.is_none()
                 && !is_closing(s, start + from, q)
                 && closed_below(v, q).is_some()
         }
@@ -983,6 +1148,10 @@ fn ends_text(s: &str, start: usize) -> bool {
 const BELOW_LINES: usize = 8;
 const BELOW_BYTES: usize = 4096;
 
+/// A block of base64 is longer than that: full lines that hold nothing but a
+/// token do not count as one of these lines, up to this size.
+const BELOW_BLOCK: usize = 32 * 1024;
+
 /// Up to the closing quote on one of the next lines. None when there is none
 /// near, when a new entry begins before it, and when the first quote found
 /// opens something else or is an apostrophe: the value ends with its line then.
@@ -994,21 +1163,32 @@ fn closed_below(rest: &str, quote: &str) -> Option<usize> {
     let (mut lines, mut slashes, mut last) = (0, 0, ' ');
     // the last quote behind the name of a secret
     let mut past = None;
+    let mut block = 0;
     let mut it = rest[first..].char_indices().peekable();
     while let Some((i, c)) = it.next() {
         let at = first + i;
         if c == '\n' {
-            lines += 1;
+            let full = forms::block_line_len(&rest[at + 1..]);
+            if full > 0 && block + full <= BELOW_BLOCK {
+                block += full;
+            } else {
+                lines += 1;
+            }
             if lines > BELOW_LINES || pats().entry.is_match(&rest[at + 1..]) {
                 return past;
             }
-        } else if i > BELOW_BYTES || (c != '\r' && at_record_end(rest, at, c)) {
+        } else if i > BELOW_BYTES + block || (c != '\r' && at_record_end(rest, at, c)) {
             return past;
         }
         if c == q && slashes <= depth {
             // a placeholder behind it: this quote opened a value that an
             // earlier step replaced, the search ends here
-            if masked_len(&rest[at + c.len_utf8()..]).is_some() {
+            let after = &rest[at + c.len_utf8()..];
+            if let Some(name) = opens_here_string(&rest[..at], after) {
+                // all up to that name, its value is told by it
+                return Some(rest[..name].trim_end().len().max(first));
+            }
+            if masked_len(after).is_some() {
                 return past;
             }
             let next = it.peek().map(|(_, n)| *n);
@@ -1192,6 +1372,9 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
             Some((i, _)) => (&v[..i], false),
             None => (v, true),
         };
+        // cut off by the next name it is no value as it was written
+        let cut =
+            quote.is_some() && here.is_none() && !v.is_empty() && ends_at_name(s, start + len);
         let short = too_short(s, start, len, quote.is_some() && here.is_none());
         if short || (whole && harmless(v)) || next_switch || next_line {
             continue;
@@ -1210,6 +1393,11 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
             pos = forms::wrapped_end(s, start, pos);
         }
         out.redact(start, pos, &kind);
+        // the separator before the next switch went with the value: the search
+        // begins at it
+        if cut && quote_group == 4 && s[start..pos].ends_with([';', ',', '(', '`', '"', '\'']) {
+            pos -= 1;
+        }
     }
     out.done()
 }
@@ -1535,7 +1723,7 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
     step!(mask_keys(&out, put));
     step!(forms::mask_group(&out, &p.jwt, 0, "jwt", put));
     step!(forms::mask_prefixed(&out, put));
-    step!(forms::mask_group(&out, &p.bearer, 1, "auth-header", put));
+    step!(forms::mask_bearer(&out, &p.bearer, put));
     step!(replaced(p.url_cred.replace_all(&out, |c: &Captures| {
         format!("{}{}{}", &c[1], put("url-password", &c[2]), &c[3])
     })));
@@ -1550,22 +1738,19 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
     step!(mask_values(&out, &p.switch, put));
     step!(mask_values(&out, &p.kv, put));
     step!(forms::mask_prose(&out, put));
-    // A value behind an open quote that has no name with a separator (by
-    // position, told in words) is judged by what follows on its line: again
-    // when a value further on was replaced.
-    for _ in 0..JUDGED_AGAIN {
-        let mut changed = false;
-        for step in [forms::mask_positional, forms::mask_prose] {
-            if let Some(text) = step(&out, put).filter(|text| *text != *out) {
-                out = Cow::Owned(text);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
+    if let Some(text) = judge_again(&out, false, put) {
+        out = Cow::Owned(text);
     }
-    step!(forms::mask_property_changes(&out, put));
+    let mut late = false; // did a step below replace something?
+    macro_rules! late {
+        ($new:expr) => {
+            if let Some(text) = $new.filter(|text| *text != *out) {
+                out = Cow::Owned(text);
+                late = true;
+            }
+        };
+    }
+    late!(forms::mask_property_changes(&out, put));
     for (re, kind) in [(&p.aws, "cloud-key"), (&p.bitlocker, "recovery-password")] {
         step!(replaced(
             re.replace_all(&out, |c: &Captures| put(kind, &c[0]))
@@ -1574,11 +1759,46 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
     // Names with the id of a merge module come last. What is replaced here is
     // text the steps above left readable, and none of them loses a name to it.
     if p.id.is_match(&out) {
-        step!(mask_values(&out, &p.pair_id, put));
-        step!(mask_values(&out, &p.kv_id, put));
-        step!(forms::mask_with_id(&out, put));
+        late!(mask_values(&out, &p.pair_id, put));
+        late!(mask_values(&out, &p.kv_id, put));
+        late!(forms::mask_with_id(&out, put));
     }
-    step!(forms::mask_open_positional(&out, put));
+    late!(forms::mask_open_positional(&out, put));
+    if late {
+        if let Some(text) = judge_again(&out, true, put) {
+            out = Cow::Owned(text);
+        }
+    }
+    out
+}
+
+type Step = fn(&str, Put) -> Option<String>;
+
+/// A value behind an open quote that has no name with a separator (by position,
+/// told in words) is judged by what follows on its line: again when a value
+/// further on was replaced. `all`: with the forms whose steps come last.
+fn judge_again(s: &str, all: bool, put: Put) -> Option<String> {
+    let id = all && pats().id.is_match(s);
+    let mut out: Option<String> = None;
+    for _ in 0..JUDGED_AGAIN {
+        let mut changed = false;
+        let steps: [(bool, Step); 4] = [
+            (true, forms::mask_positional),
+            (true, forms::mask_prose),
+            (id, forms::mask_with_id),
+            (all, forms::mask_open_positional),
+        ];
+        for (_, step) in steps.into_iter().filter(|(on, _)| *on) {
+            let text = out.as_deref().unwrap_or(s);
+            if let Some(new) = step(text, &mut *put).filter(|new| new != text) {
+                out = Some(new);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     out
 }
 

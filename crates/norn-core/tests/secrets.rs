@@ -469,7 +469,8 @@ fn without_filling(s: &str) -> String {
         let behind = &rest[n..];
         let quote = out.trim_end_matches(|c| c != '<');
         let quote = quote[..quote.len() - 1].chars().last();
-        let closes = quote.is_some_and(|q| matches!(q, '"' | '\'') && behind.starts_with(q));
+        let closing = behind.trim_start_matches('\\');
+        let closes = quote.is_some_and(|q| matches!(q, '"' | '\'') && closing.starts_with(q));
         let ends = behind.starts_with("\r\n") || behind.starts_with("]LOG]!>");
         let own = usize::from(!ends && !closes);
         rest = &rest[n.saturating_sub(own)..];
@@ -1281,6 +1282,22 @@ fn the_new_forms_take_linear_time() {
         "Authorization: Digest nonce=\")a, password=\")b, ".into(),
         "password=\"a token=\n".into(),
         "password=\"a token='b\n".into(),
+        // a scheme at the end of a line
+        "Bearer\n".into(),
+        "Basic\nX-Content-Type-Options: ".into(),
+        "Bearer\n  Bearer-Bearer-Bearer\n".into(),
+        // a block below an open quote
+        format!("password=\"\n{LONG}\n"),
+        format!("{LONG}\npassword=\"a\n{LONG}\n{LONG}\n"),
+        // quotes inside words close nothing
+        "password='a'b ".into(),
+        "password 'a'b ".into(),
+        format!("password{}'a'b ", " ".repeat(70)),
+        "--pass 'a'b ".into(),
+        "-p 'a'b ".into(),
+        "-u b -p 'a'b ".into(),
+        "net user b 'a'b ".into(),
+        "ConvertTo-SecureString 'a'b ".into(),
         "password=\"\ntoken=\")a\n".into(),
         // names glued to a value without quotes
         "token=abcd|password=\"b".into(),
@@ -2281,13 +2298,17 @@ fn a_glued_name_whose_value_would_stay() {
         "|password=true",
         "|password=ab1",
         "/token:none",
-        "|password=\"ab12\"tail9",
     ] {
         becomes(
             &format!("token={jwt}{glued} next"),
             "token=<redacted:token> next",
         );
     }
+    // a quote inside a word closes nothing: the value takes its line
+    becomes(
+        &format!("token={jwt}|{P}=\"ab12\"tail9 next"),
+        &format!("token=<redacted:jwt>|{P}=\"<redacted:{P}>"),
+    );
     // a switch behind it keeps its name
     becomes(
         &format!("--token {jwt},--{P} {S}"),
@@ -2813,4 +2834,787 @@ fn open_values_by_position_before_a_field_take_linear_time() {
     takes_linear_time("", &format!("net user b \"{S} c=\"5\" "), "");
     takes_linear_time("", "net user b \"<redacted:password>c=\"5\" ", "");
     takes_linear_time("net user b \"<redacted:password>", "c", "=\"5\"");
+}
+
+// ---- forms taken over from norn-collect (state 12d4432), #97
+
+/// A value told in words behind a quote that stays open begins with a replaced
+/// token, and a name is glued to that token: it is judged with all that is
+/// glued to the token, and all of the line goes.
+#[test]
+fn an_open_value_told_in_words_begins_with_a_replaced_token() {
+    let part = &LONG[..12];
+    let jwt = format!("eyJ{part}.eyJ{part}.{part}");
+    let r = "<redacted:password>";
+    for told in ["passphrase '", "the password is \""] {
+        for tail in ["", ", see https://example.invalid/a"] {
+            becomes(
+                &format!("{told}{jwt}|pw=ab1 two {S}{tail}\nnext"),
+                &format!("{told}{r}\nnext"),
+            );
+        }
+    }
+}
+
+/// The open value takes the separator before a switch with it; the switch is
+/// still one right behind the placeholder, and its value is masked.
+#[test]
+fn a_switch_glued_to_a_separator_behind_an_open_value() {
+    let r = "<redacted:password>";
+    let other = "Qr8#xT2pLm";
+    for q in ["\"", "'", "\\\""] {
+        for sep in [";", ",", "(", " ;", ";;"] {
+            for switch in ["-", "--", "/", "--Db"] {
+                for open in [
+                    format!("{P}={q}"),
+                    format!("net user bob {q}"),
+                    format!("tool --{P} {q}"),
+                    format!("ConvertTo-SecureString {q}"),
+                ] {
+                    becomes(
+                        &format!("{open}{S}{sep}{switch}{P} {q}{other} and more{q} next"),
+                        &format!("{open}{r}{switch}{P} {q}{r}{q} next"),
+                    );
+                    // the second one open as well
+                    becomes(
+                        &format!("{open}{S}{sep}{switch}{P} {q}{other} and more\nnext"),
+                        &format!("{open}{r}{switch}{P} {q}{r}\nnext"),
+                    );
+                }
+            }
+        }
+    }
+    // a value without quotes behind a placeholder of an earlier step
+    let token = format!("gh{}_{}", "p", &LONG[..36]);
+    becomes(
+        &format!("run {token}--{P} {S} next"),
+        &format!("run <redacted:access-token>--{P} {r} next"),
+    );
+}
+
+/// A quote in the middle of a word closes no value: with the value never closed
+/// it may be a character of another secret, whose rest would stay.
+#[test]
+fn a_quote_inside_a_later_secret_closes_nothing() {
+    let r = "<redacted:password>";
+    for (q, other) in [
+        ("'", "Qr8#x'T2pLm\"9k"),
+        ("\"", "Qr8#x\"T2pLm'9k"),
+        ("'", "Qr8='T2pLm"),
+    ] {
+        for open in [
+            format!("{P}={q}"),
+            format!("--{P} {q}"),
+            format!("net user bob {q}"),
+            format!("tool -u bob -p {q}"),
+            format!("the {P} is {q}"),
+        ] {
+            for eol in ["\n", "\r\n"] {
+                becomes(
+                    &format!("{open}{S} | x=1&Db{P}={other}&z=2{eol}next"),
+                    &format!("{open}{r}{eol}next"),
+                );
+            }
+            // the word in a value that is closed
+            becomes(
+                &format!("{open}it{q}s {S}{q} /quiet"),
+                &format!("{open}{r}{q} /quiet"),
+            );
+        }
+    }
+    // the parameters of a header follow each other at once
+    let nonce = &LONG[..20];
+    becomes(
+        &format!("{A}: Digest nonce=\"{nonce}\"response=\"{nonce}\" next"),
+        &format!(
+            "{A}: Digest nonce=\"<redacted:auth-header>\"response=\"<redacted:auth-header>\" next"
+        ),
+    );
+}
+
+/// What an open value must not take with it when its line has a quote inside a
+/// word: the name of a value in quotes that goes on below, with or without a
+/// separator, and the name of a here-string.
+#[test]
+fn an_open_value_leaves_the_names_of_values_that_go_on_below() {
+    let r = "<redacted:password>";
+    let t = "<redacted:token>";
+    let other = "Qr8#x'T2pLm\"9k";
+    for eol in ["\n", "\r\n"] {
+        for (q, o) in [("'", "\""), ("\"", "'"), ("'", "\\\"")] {
+            for name in [
+                "--token ",
+                "-Token ",
+                "token is ",
+                "ConvertTo-SecureString ",
+            ] {
+                // the step that finds the name runs with or behind this one
+                let kind = if name.starts_with('C') { r } else { t };
+                becomes(
+                    &format!("tool --{P} {q}{S}; x{q}s {name}{o}{S}{eol}  {S}{o}{eol}next"),
+                    &format!("tool --{P} {q}{r} {name}{o}{kind}{o}{eol}next"),
+                );
+            }
+        }
+        for q in ["'", "\""] {
+            let here = format!("token=@{q}{eol}{S}{eol}{q}@{eol}next");
+            let masked = format!("token=@{q}{t}{q}@{eol}next");
+            // on the same line, on the next one
+            becomes(
+                &format!("{P}={q}{S}; {here}"),
+                &format!("{P}={q}{r} {masked}"),
+            );
+            becomes(
+                &format!("{P}={q}{S} {other}{eol}{here}"),
+                &format!("{P}={q}{r}{eol}{masked}"),
+            );
+        }
+        // a value may end like that
+        becomes(
+            &format!("{P}=\"{S}@\"{eol}next"),
+            &format!("{P}=\"{r}\"{eol}next"),
+        );
+    }
+    // told in words: the text up to the quote inside the word tells
+    becomes(
+        &format!("x&--{P} 'Zk7q aa1 bb, don't retry\nnext"),
+        &format!("x&--{P} '{r}\nnext"),
+    );
+}
+
+/// Two more names an open value leaves: the attribute with the name of a secret
+/// further on, and a here-string some lines below. The lines up to it go.
+#[test]
+fn an_open_value_ends_before_an_attribute_and_a_here_string() {
+    let r = "<redacted:password>";
+    let t = "<redacted:token>";
+    for open in [
+        format!("<add key=\"Db{P}\" value=\""),
+        format!("--{P} \""),
+        "net user bob \"".to_string(),
+    ] {
+        for v in [S.to_string(), format!("{S}'Lr\"7Wm")] {
+            becomes(
+                &format!("{open}{v} /> <add key=\"MyToken\" value=\"{S}\" />\nnext"),
+                &format!("{open}{r} key=\"MyToken\" value=\"{t}\" />\nnext"),
+            );
+        }
+    }
+    for eol in ["\n", "\r\n"] {
+        for between in ["", "  Zk9q", "Zk9q;", "a\nb\n\n"] {
+            let here = format!("token = @\"{eol}{S}{eol}\"@{eol}next");
+            let m = gone(&format!("{P}=\"{S}{eol}{between}{here}"), "Zk");
+            assert!(m.starts_with(&format!("{P}=\"{r}")), "{m}");
+            assert!(m.ends_with(&format!("token = @\"{t}\"@{eol}next")), "{m}");
+            assert_eq!(mask_secrets(&m).0, m);
+        }
+    }
+}
+
+/// The name of a secret in quotes right behind a value: its first quote closes
+/// the value, the name stays.
+#[test]
+fn a_quoted_name_glued_to_a_value_stays() {
+    let r = "<redacted:password>";
+    let t = "<redacted:token>";
+    for open in [
+        format!("{P}=\""),
+        format!("--{P} \""),
+        "net user bob \"".into(),
+    ] {
+        becomes(
+            &format!("{open}{S}\"MyToken\": \"{S}\"\nnext"),
+            &format!("{open}{r}\"MyToken\": \"{t}\"\nnext"),
+        );
+        becomes(
+            &format!("{open}{S}\"Token\"=hex:5a,00,6b\nnext"),
+            &format!("{open}{r}\"Token\"={t}\nnext"),
+        );
+    }
+    // told in words, but no secret by its look: it goes with the open value
+    becomes(
+        &format!("{P}='{S} the token is \"2026-12-20 {S}\n{S}\" next"),
+        &format!("{P}='{r}\n{S}\" next"),
+    );
+}
+
+/// Told in words behind an open quote, or behind one that may as well close:
+/// the text up to the first quote in a word is judged and masked as before.
+#[test]
+fn text_before_a_quote_that_closes_nothing_is_judged() {
+    let r = "<redacted:password>";
+    becomes(
+        &format!("x&--{P} \"Zk7q aa1 bb token = @\"\nno end"),
+        &format!("x&--{P} \"{r}\nno end"),
+    );
+    becomes(
+        &format!("Parameter '{P}:' {S} is missing, don't retry\nnext"),
+        &format!("Parameter '{P}:'{r}'t retry\nnext"),
+    );
+}
+
+/// A value that was cut off by the next name stays so in a second pass, also
+/// with a quote inside a word further on; a token at the start of a passphrase
+/// is no such value.
+#[test]
+fn a_second_pass_takes_no_more_than_the_first() {
+    let r = "<redacted:password>";
+    let t = "<redacted:token>";
+    for (text, want) in [
+        (
+            format!("{P}='{S} the token is \"{S}\", 5 o'clock\nnext"),
+            format!("{P}='{r} token is \"{t}\", 5 o'clock\nnext"),
+        ),
+        (
+            format!("--{P} \"{S} token=@'\n{S}\n'@ and it\"s more\nnext"),
+            format!("--{P} \"{r} token=@'{t}'@ and it\"s more\nnext"),
+        ),
+    ] {
+        let m = gone(&text, S);
+        let twice = mask_secrets(&m).0;
+        assert_eq!(twice, m);
+        if text.starts_with('-') {
+            assert_eq!(m, want);
+        }
+    }
+    let part = &LONG[..12];
+    let jwt = format!("eyJ{part}.eyJ{part}.{part}");
+    becomes(
+        &format!("{P}=\"{jwt} token=abcd {S}\" next"),
+        &format!("{P}=\"{r}\" next"),
+    );
+}
+
+/// A block of base64 in quotes is masked up to its closing quote, however many
+/// full lines it has, indented or not, and however the value is introduced.
+#[test]
+fn a_block_in_quotes_over_many_lines() {
+    let r = "<redacted:password>";
+    for eol in ["\n", "\r\n"] {
+        for indent in ["", "    "] {
+            for (n, last) in [(9, "Zk7qLm=="), (40, "Zk7q"), (200, LONG)] {
+                let block = format!("{indent}{LONG}{eol}").repeat(n);
+                for open in [
+                    format!("{P} = "),
+                    format!("--{P} "),
+                    format!("the {P} is "),
+                    "net user bob ".into(),
+                ] {
+                    becomes(
+                        &format!("{open}\"{LONG}{eol}{block}{indent}{last}\"{eol}next"),
+                        &format!("{open}\"{r}\"{eol}next"),
+                    );
+                }
+            }
+        }
+        // eight other lines may stand between, as before
+        let block = format!("{LONG}{eol}").repeat(20);
+        let few = format!("two words{eol}").repeat(7);
+        becomes(
+            &format!("{P}=\"{S}{eol}{block}{few}end\"{eol}next"),
+            &format!("{P}=\"{r}\"{eol}next"),
+        );
+    }
+}
+
+/// A quote that never closes does not take the lines below, whatever they are.
+#[test]
+fn lines_below_an_open_quote_that_are_no_block_stay() {
+    let r = "<redacted:password>";
+    let far = |line: &str| format!("{line}\n").repeat(12);
+    let end = "end\"";
+    for below in [
+        // no closing quote behind the block
+        far(LONG),
+        // full lines, but words, paths and fields: they count
+        far("Averylongordinarywordwithoutanydigitorsign") + end,
+        far("/opt/example/share/doc/tool-1.2/readme.txt") + end,
+        far("Setting1=averylongvaluewithoutanyblankinit") + end,
+        far("--------------------------------------------") + end,
+        // too short for a full line
+        far(&LONG[..31]) + end,
+        // a new entry of the log behind the block
+        far(LONG) + "10:00:00 done\"",
+        // larger than any key
+        format!("{LONG}\n").repeat(900) + end,
+    ] {
+        let text = format!("{P}=\"ab {S}\n{below}\nnext");
+        assert_eq!(mask_secrets(&text).0, format!("{P}=\"{r}\n{below}\nnext"));
+    }
+}
+
+/// The header below a scheme without a token keeps its name, and so does
+/// ordinary text; what it holds itself is masked by its own name.
+#[test]
+fn the_line_below_a_scheme_stays() {
+    for eol in ["\n", "\r\n", "\r\n\r\n"] {
+        for indent in ["", "  "] {
+            for (scheme, next) in [
+                (
+                    "WWW-Authenticate: Bearer",
+                    "Strict-Transport-Security: max-age=300",
+                ),
+                (
+                    "Proxy-Authenticate: Basic",
+                    "X-Content-Type-Options: nosniff",
+                ),
+                ("Proxy-Authenticate: Basic", "X-Correlation-Number-12 : 7"),
+                (
+                    "WWW-Authenticate: Bearer",
+                    "authorization_uri=\"https://example.invalid/\"",
+                ),
+                ("scheme is basic", "RequestIdentifier=4711"),
+                ("scheme is basic", "2026-12-18_10-00-00_done"),
+            ] {
+                stays(&format!("{scheme}{eol}{indent}{next}{eol}end"));
+            }
+        }
+        stays(&format!(
+            "scheme is basic{eol}Synchronisationsdienst started"
+        ));
+        becomes(
+            &format!("WWW-Authenticate: Bearer{eol}SubscriptionApiKey={S}{eol}end"),
+            &format!("WWW-Authenticate: Bearer{eol}SubscriptionApiKey=<redacted:apikey>{eol}end"),
+        );
+    }
+}
+
+/// The token of a wrapped header is masked, on the same line and on the next.
+#[test]
+fn a_token_below_its_scheme_is_masked() {
+    let r = "<redacted:auth-header>";
+    let letters = "qZrLmXvTnKcWbYpHdSgJfQeAuRtMiUoN";
+    for scheme in ["Bearer", "Basic", "bearer"] {
+        for token in [LONG, "Zk7qvQ2pLmxT0wAb==", "Zk7q-vQ2p_LmxT.0wAb~1"] {
+            for gap in [" ", "\t", "\n  ", "\r\n\t", "\n", "\r\n"] {
+                becomes(
+                    &format!("{A}: {scheme}{gap}{token}\nnext: 1"),
+                    &format!("{A}: {scheme}{gap}{r}\nnext: 1"),
+                );
+            }
+        }
+        // in quotes, with padding
+        for q in ["\"", "'", "\\\""] {
+            becomes(
+                &format!("{q}{scheme}\n  Zk7qvQ2pLmxT0wAb=={q}, next"),
+                &format!("{q}{scheme}\n  {r}{q}, next"),
+            );
+        }
+        for gap in [" ", "\r\n  "] {
+            becomes(
+                &format!("{A}: {scheme}{gap}{letters}\nnext: 1"),
+                &format!("{A}: {scheme}{gap}{r}\nnext: 1"),
+            );
+        }
+    }
+}
+
+/// A switch behind a separator or a placeholder is found as a switch: its value
+/// is masked although it does not look like a secret.
+#[test]
+fn a_glued_switch_with_ordinary_words() {
+    let r = "<redacted:password>";
+    for open in [format!("tool --{P} "), "ConvertTo-SecureString ".into()] {
+        for sep in [";", ",", "("] {
+            becomes(
+                &format!("{open}\"{S}{sep}--Db{P} \"two words\" next"),
+                &format!("{open}\"{r}--Db{P} \"{r}\" next"),
+            );
+        }
+    }
+    let token = format!("gh{}_{}", "p", &LONG[..36]);
+    becomes(
+        &format!("{P}=\"ab {token}--Db{P} \"two words\" next"),
+        &format!("{P}=\"{r}--Db{P} \"{r}\" next"),
+    );
+    // a token at the start of a passphrase is not all of it
+    becomes(
+        &format!("{P}=\"{token} token=abcd {S}\" next"),
+        &format!("{P}=\"{r}\" next"),
+    );
+}
+
+/// Longer than the name of any field: a token, also with a colon behind it.
+#[test]
+fn a_long_word_below_a_scheme_is_a_token() {
+    for (tail, behind) in [("", ": x"), ("=ab", ""), ("=", "\"x")] {
+        let m = gone(&format!("{A}: Bearer\n{LONG}{tail}{behind}\nnext"), LONG);
+        assert!(
+            m.starts_with(&format!("{A}: Bearer\n<redacted:auth-header>")),
+            "{m}"
+        );
+    }
+}
+
+/// A command whose value is left alone may hold another command: the value of
+/// that one still goes.
+#[test]
+fn a_command_inside_a_value_that_is_left_alone() {
+    let text = format!("net user alice \"failed: net user bob '{S}' /add\" was logged");
+    let m = gone(&text, S);
+    assert_eq!(
+        m,
+        "net user alice \"failed: net user bob '<redacted:password>' /add\" was logged"
+    );
+}
+
+/// The name of the field is glued to the password: where it begins cannot be
+/// told, so all goes up to the quote of the field.
+#[test]
+fn an_open_value_by_position_ends_at_the_quote_of_a_glued_field() {
+    let r = "<redacted:password>";
+    for command in ["net use \\\\host\\share ", "net user bob "] {
+        for (field, rest) in [
+            ("status=", "5\" more"),
+            ("status = ", "5\" more"),
+            ("exit-code: ", "-5\" more"),
+            ("status=", "5 and 6\" more"),
+            ("status=", "it's done\", id=\"7\" x"),
+            ("status=", " 5\" more"),
+        ] {
+            for v in [S.to_string(), format!("{S} it's {S}")] {
+                becomes(
+                    &format!("{command}\"{v}{field}\"{rest}"),
+                    &format!("{command}\"{r}\"{rest}"),
+                );
+            }
+        }
+        becomes(
+            &format!("{command}'{S}status='5' x"),
+            &format!("{command}'{r}'5' x"),
+        );
+        // an apostrophe before it is not the quote of the field
+        becomes(
+            &format!("{command}'it's {S}status='5' x"),
+            &format!("{command}'{r}'5' x"),
+        );
+        becomes(
+            &format!("{command}\\\"{S}status=\\\"5\\\" x"),
+            &format!("{command}\\\"{r}\\\"5\\\" x"),
+        );
+        // a secret of its own behind that field
+        becomes(
+            &format!("{command}\"{S}status=\"5\" pwd=\"{S}\" x"),
+            &format!("{command}\"{r}\"5\" pwd=\"{r}\" x"),
+        );
+    }
+    // glued to a replaced value: the name is known, and a second pass keeps it
+    for rest in ["status=\"5\" more", "status=\" 5\" more"] {
+        same(&format!("net user bob \"{r}{rest}"));
+        becomes(
+            &format!("net user bob \"{S}\"{rest}"),
+            &format!("net user bob \"{r}{rest}"),
+        );
+    }
+    // the quote closes a command, no password begins there
+    same("he ran \"net user bob \" with a#status=\"5\" twice");
+    // a word between closed quotes is left alone, as before
+    same("net user bob \"first\" and a#status=\"5\" more");
+}
+
+/// The value of the field begins with a blank, so its quote looks like a closing
+/// one. The next quote tells: it closes, so this one has opened it.
+#[test]
+fn an_open_value_by_position_ends_before_a_field_with_a_blank() {
+    let r = "<redacted:password>";
+    for command in ["net use \\\\host\\share ", "net user bob "] {
+        // the quotes further on do not count: they may be gone in a second pass
+        for rest in [
+            "\" 5\" more",
+            "\" 5\", id=\"7\" x",
+            "\"  a b\"",
+            "\" 5\" and 6\" x",
+        ] {
+            becomes(
+                &format!("{command}\"{S} status={rest}"),
+                &format!("{command}\"{r} status={rest}"),
+            );
+        }
+        // the quote may close the value: the text stays as it is
+        for text in [
+            "\"look at the status=\" and more",
+            "\"look at the status=\" was \"ok\" today",
+            "\"look at the status=\" and \" more",
+            "\"look at the status=\" \" more",
+            "\"look at the status=\" and more\nit is 5\" wide",
+            "\"look at the status=\", it is 5\" wide",
+            "\"look at the status=\" and id=\"7\" more",
+        ] {
+            same(&format!("{command}{text}"));
+        }
+    }
+    same("he ran \"net user bob \" with status=\" 5\" twice");
+}
+
+/// The value holds another command, whose password goes on behind the quote the
+/// value ends at. Once its command is replaced nothing tells that password.
+#[test]
+fn an_open_value_by_position_takes_the_password_of_a_command_in_it() {
+    let r = "<redacted:password>";
+    for inner in ["net user eve", "net use \\\\host\\share"] {
+        for name in ["Ab#id='", "Ab id='", "Ab#id = '", "id=' ", "Ab#'id': '"] {
+            for field in [" status=", "#status=", " and status = "] {
+                let text = format!("net user bob ' {inner} \"{name}#{S}{field}\"5\" x");
+                let (masked, _) = mask_secrets(&text);
+                assert!(!masked.contains(S), "from: {text}\n  to: {masked}");
+            }
+        }
+        // the field behind it goes as well: the quote behind the first command is
+        // closed nowhere once the inner one is replaced
+        for name in ["Ab#id=", "Ab id=", "id="] {
+            let text = format!("net user bob ' {inner} \"{name}'#{S} status=\"5\" x");
+            let (masked, _) = mask_secrets(&text);
+            assert_eq!(masked, format!("net user bob '{r}"), "from: {text}");
+            assert_eq!(mask_secrets(&masked).0, masked, "from: {text}");
+        }
+    }
+    for (text, want) in [
+        // the second command in it has the password
+        (
+            format!("net user bob ' net user amy pw net user eve \"Ab#id='#{S} status=\"5\" x"),
+            format!("net user bob '{r}"),
+        ),
+        // the command in it ends first
+        (
+            format!("net user bob \"Ab net user eve 'Cd#id=' 5' #{S}#status=\"5\" x"),
+            format!("net user bob \"{r}\"5\" x"),
+        ),
+    ] {
+        assert_eq!(mask_secrets(&text).0, want, "from: {text}");
+    }
+}
+
+/// Which quote counts when there are several, and a name with nothing before it.
+#[test]
+fn an_open_value_by_position_with_more_than_one_field() {
+    let r = "<redacted:password>";
+    // the text up to the field with a name of its own is part of the value
+    becomes(
+        &format!("net user bob \"{S}a=\"{S} b=\"6\" x"),
+        &format!("net user bob \"{r} b=\"6\" x"),
+    );
+    // a doubled quote is part of the value and opens nothing
+    becomes(
+        &format!("net user bob \"{S}a=\"\"{S} b=\"6\" x"),
+        &format!("net user bob \"{r} b=\"6\" x"),
+    );
+    // the first one of two glued names
+    becomes(
+        &format!("net user bob \"{S}a=\"5 and#b=\"6\" x"),
+        &format!("net user bob \"{r}\"5 and#b=\"6\" x"),
+    );
+    // it may be a value that ends with `=`
+    becomes(
+        "net user bob \"status=\"5\" x",
+        &format!("net user bob \"{r}\"5\" x"),
+    );
+}
+
+/// A line of such commands is not read once for each of them.
+#[test]
+fn commands_that_are_left_alone_take_linear_time() {
+    takes_linear_time("", "net user b 'a ", "' x");
+    takes_linear_time("", "net user b \"a ", "");
+    takes_linear_time("", "net user b \"a c=\"5\" ", "");
+    takes_linear_time("net user b \"", "a c=", "\"5\"");
+    takes_linear_time("", "net user b \"a#c=\" 5\" x ", "");
+    takes_linear_time("", "net user b \"a#c=\"5 ", "");
+    takes_linear_time("net user b \"", "a\"b ", "#c=\"5\" x");
+    takes_linear_time("net user b '", " net user c \"a#d", "e='5\" f=\"5\" x");
+}
+
+/// An open value by position that took its line, with the name of a wrapped
+/// value on it: the wrapped lines go as well, as below an open value with a
+/// name. Told in words it comes after the values with a name.
+#[test]
+fn an_open_value_without_a_name_takes_the_wrapped_lines() {
+    let r = "<redacted:password>";
+    let below = format!(
+        "AccessToken='{LONG}{}\n    {LONG}{}\n    {}\nnext",
+        &LONG[..12],
+        &LONG[..12],
+        &LONG[..20]
+    );
+    for open in [
+        "net user bob \"ab\"cd1 /add, ",
+        "the password is \"ab1#cd22 for ",
+    ] {
+        let m = gone(&format!("{open}{below}"), &LONG[..20]);
+        let head = &open[..open.find('"').unwrap() + 1];
+        assert_eq!(m, format!("{head}{r}\nnext"));
+    }
+}
+
+/// An open value ends before a command whose password in quotes goes on in
+/// the next lines: that command stays, and both passwords go.
+#[test]
+fn an_open_value_ends_before_a_command_whose_value_goes_on_below() {
+    let r = "<redacted:password>";
+    let text = format!(
+        "net use z: \\\\host\\share \"{S} /user:bob;net user bob '{LONG}{}\n{LONG}{}\n{}'\nnext",
+        &LONG[..16],
+        &LONG[..16],
+        &LONG[..20]
+    );
+    let m = gone(&text, &LONG[..20]);
+    assert_eq!(
+        m,
+        format!("net use z: \\\\host\\share \"{r}net user bob '{r}'\nnext")
+    );
+}
+
+/// The name of a secret in quotes of its own behind a value by position that
+/// stays open ends that value, as before #12.
+#[test]
+fn a_quoted_name_behind_an_open_value_by_position() {
+    for name in ["'password:'", "'token='", "'passphrase'"] {
+        let m = gone(
+            &format!("net user bob '{S} /add, {name} is missing, don't retry"),
+            S,
+        );
+        assert!(m.starts_with("net user bob '<redacted:password>"), "{m}");
+    }
+}
+
+/// A placeholder of an earlier pass at the start of a value in quotes is all
+/// of it only when the name of the next secret follows.
+#[test]
+fn a_placeholder_at_the_start_of_a_value_in_quotes() {
+    let r = "<redacted:password>";
+    let m = gone(&format!("{P}=\"{r} two {S}\" next"), S);
+    assert_eq!(m, format!("{P}=\"{r}\" next"));
+}
+
+/// Text behind a closing quote is taken up to the first quote inside a word,
+/// not to the last one.
+#[test]
+fn text_behind_a_closing_quote_ends_at_the_first_quote_in_a_word() {
+    let (m, _) = mask_secrets("'password:' wasn't found, don't retry");
+    assert_eq!(m, "'password:'<redacted:password>'t found, don't retry");
+}
+
+/// A switch behind an open value keeps its name when the quote of its value
+/// stands in a column far behind it.
+#[test]
+fn a_switch_in_columns_behind_an_open_value() {
+    let blanks = " ".repeat(90);
+    let m = gone(
+        &format!("token=\"abc1#def and tool --{P}{blanks}\"{S} two\" next"),
+        S,
+    );
+    assert_eq!(
+        m,
+        format!("token=\"<redacted:token> --{P}{blanks}\"<redacted:password>\" next")
+    );
+}
+
+/// A field with blanks before its separator below a scheme stays.
+#[test]
+fn a_field_with_blanks_before_its_separator_below_a_scheme() {
+    same("WWW-Authenticate: Basic\n  MaxConnectionsPerServer = 10\nnext");
+}
+
+/// A here-string behind an open value: a second pass changes nothing.
+#[test]
+fn a_here_string_behind_an_open_value_in_a_second_pass() {
+    let m = gone(
+        &format!("token=\"abc1#def ${P} = @\"\nline {S}\n\"@\nnext"),
+        S,
+    );
+    assert_eq!(mask_secrets(&m).0, m);
+}
+
+/// A word below a scheme that stays may end with the next scheme.
+#[test]
+fn a_word_below_a_scheme_ends_with_the_next_scheme() {
+    let token = &LONG[..24];
+    let m = gone(
+        &format!("WWW-Authenticate: Bearer\nX-Proxy-Authorization-Basic {token}\nnext"),
+        token,
+    );
+    assert_eq!(
+        m,
+        "WWW-Authenticate: Bearer\nX-Proxy-Authorization-Basic <redacted:auth-header>\nnext"
+    );
+}
+
+/// The property of a merge module glued to a value, its own value below it: the
+/// name went with the first value and left the second one without it.
+#[test]
+fn a_property_of_a_merge_module_glued_to_a_value() {
+    let id = "PASSWORD.1A2B3C4D_0001_4AAA_8BBB_0123456789AB";
+    for before in ["net use \\\\srv\\sh /user:bob Xk7aB3,", "secret=Xk7aB3,"] {
+        let (masked, hits) = mask_secrets(&format!("{before}{id}=\n\"{S} {S}\"|"));
+        assert!(
+            !masked.contains(S) && !masked.contains("Xk7aB3"),
+            "{masked}"
+        );
+        assert!(
+            masked.ends_with(&format!("{id}=\n\"<redacted:password>\"|")),
+            "{masked}"
+        );
+        assert_eq!(hits.values().sum::<usize>(), 2, "{masked}");
+    }
+}
+
+/// Two pairs on one line, the first value with an apostrophe in it: the quote of
+/// the second value opened that value and was taken as the end of the first.
+#[test]
+fn a_pair_behind_a_value_with_an_apostrophe() {
+    let text = format!(
+        "<add key=\"DbPassword\" value='it's {S}'/><add key=\"DbPassword\" value='{S} {S}'/>"
+    );
+    let (masked, _) = mask_secrets(&text);
+    assert!(!masked.contains(S), "{masked}");
+    let text =
+        format!("<add key=\"DbPassword\" value='{S}'x <add key=\"DbPassword\" value='{S}'/>");
+    let (masked, _) = mask_secrets(&text);
+    assert!(!masked.contains(S), "{masked}");
+}
+
+/// A name glued to the closing quote of a password by position, whose value
+/// comes without a sign: that quote closes the password.
+#[test]
+fn a_password_by_position_with_a_name_glued_to_its_quote() {
+    let two = format!("\"{S} {S}\"");
+    for (name, value) in [
+        ("passphrase%3D", S),
+        ("DbPassword REG_SZ ", &two),
+        ("password ", &two),
+        ("password is ", &two),
+    ] {
+        let (masked, _) = mask_secrets(&format!("net user bob \"{S}\"{name}{value},"));
+        assert!(!masked.contains(S), "{masked}");
+        assert!(masked.contains(name.trim_end()), "{masked}");
+    }
+}
+
+/// The name of a secret alone on the line below a token is no wrapped part of
+/// the token: it stays, and its own value on the next line goes.
+#[test]
+fn a_name_below_a_token_is_no_part_of_it() {
+    let token = "Zq9k7aB3dE6gH9".repeat(4);
+    for name in ["sig=", "DbPassword="] {
+        let text = format!("Authorization: Bearer {token}\n  {name}\n\"{S} {S}\"");
+        let (masked, _) = mask_secrets(&text);
+        assert!(!masked.contains(S) && !masked.contains(&token), "{masked}");
+        assert!(masked.contains(&format!("\n  {name}\n")), "{masked}");
+    }
+}
+
+/// An open value ends before the sentence an installer log tells a property
+/// with, and before a property of a merge module whose value stands below.
+#[test]
+fn an_open_value_leaves_the_property_behind_it() {
+    let id = "PASSWORD.1A2B3C4D_0001_4AAA_8BBB_0123456789AB";
+    for text in [
+        format!("password='{S}, Adding PASSWORD property. Its value is '\"{S} {S}\"'"),
+        format!("secret=\"{S} {id}=\n\"{S} {S}\""),
+        format!("secret=\"{S}, {id}=\n{S}"),
+    ] {
+        let (masked, hits) = mask_secrets(&text);
+        assert!(!masked.contains(S), "from: {text}\n  to: {masked}");
+        assert!(masked.contains("PASSWORD"), "from: {text}\n  to: {masked}");
+        assert_eq!(hits.values().sum::<usize>(), 2, "{masked}");
+    }
 }

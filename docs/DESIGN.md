@@ -107,7 +107,10 @@ needs a reason in its pull request.
    - A value counts as masked already only when it holds nothing but
      placeholders: a token at the start of a longer value is replaced first,
      and the value still goes as a whole. A second pass leaves a masked text
-     as it is.
+     as it is. The one exception are texts with quotes that are never closed: a
+     placeholder can turn a quote behind it into the end of an open value, and
+     the second pass then takes more, never less. Repeating the scan until
+     nothing changes would cost run time without a limit.
    - The text of a file is scanned once: when nothing was found while the
      package was read, search and Explorer take the same bytes in memory as
      they are. A text is copied only when something in it is replaced.
