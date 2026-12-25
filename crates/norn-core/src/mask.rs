@@ -798,24 +798,23 @@ const TASK_ACCOUNTS: &[&str] = &[
 ];
 
 /// The accounts behind `schtasks /ru`, in order. `-ru` is a switch of other
-/// tools, too: something else on the line has to tell the command. A word of
+/// tools, too: something else of the command has to tell it, on
+/// the same line or on one it goes on with. A word of
 /// every log is none, not even where it stands.
 fn task_users(s: &str) -> Vec<SwitchUser<'_>> {
     let mut found = Vec::new();
-    // the line that was looked at last, and whether it holds the command
-    let (mut line, mut is_task) = (0..0, false);
+    // the end of the line that was looked at last, and whether it holds the command
+    let (mut line_end, mut is_task) = (0, false);
     for v in crate::secrets::task_accounts(s) {
         let start = v.start;
-        if start >= line.end {
-            let from = s[line.end..start].rfind('\n');
-            let to = s[start..].find('\n').map_or(s.len(), |n| start + n);
-            line = from.map_or(line.end, |n| line.end + n)..to;
-            is_task = crate::secrets::is_task_line(&s[line.clone()]);
+        if start >= line_end {
+            line_end = s[start..].find('\n').map_or(s.len(), |n| start + n);
+            is_task = crate::secrets::is_task_line(&s[crate::secrets::command_lines(s, start)]);
         }
         if !is_task {
             continue;
         }
-        let mut to = line.end.min(start + ACCOUNT_LEN);
+        let mut to = line_end.min(start + ACCOUNT_LEN);
         while !s.is_char_boundary(to) {
             to -= 1;
         }
@@ -2718,6 +2717,17 @@ mod tests {
         ] {
             assert_eq!(m.mask(text), want, "{text}");
             assert_eq!(m.mask(want), want, "second pass");
+        }
+        // written over several lines, with the mark of either shell
+        for mark in ["^\r\n", "`\n"] {
+            let text = |who: &str| {
+                format!("schtasks /create {mark}  /tn Demo {mark}  /ru {who} {mark}  /f")
+            };
+            let known = text(r"FABRIKAM\ann");
+            let m = Masker::build([known.as_str()], &[]);
+            assert_eq!(m.mask(&text(r"FABRIKAM\ann")), text("<account-1>"));
+            let apart = text(r"FABRIKAM\ann").replace(mark, "\n");
+            assert_eq!(Masker::build([apart.as_str()], &[]).mask(&apart), apart);
         }
         let out = Masker::build([], &[]).mask("schtasks /ru \"FABRIKAM\\ann lee\" /f");
         assert!(out.starts_with("schtasks /ru \"<account-x"), "{out}");

@@ -311,7 +311,15 @@ Ergebniscode, USO-Fehler, Autopilot- und MDM-Fehler, fehlgeschlagene
 CSP-Befehle und beim Tracing verlorene Ereignisse. Siehe [docs/RULES.md](docs/RULES.md).
 Regeln können das betroffene Objekt benennen (`subject`), zeitnahe Ereignisse
 aus allen Quellen an den Befund hängen (`correlate`) und sich als
-wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`); die
+wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`). Eine Regel der
+Art `together` nennt Gruppen von Belegen, die nur zählen, wenn mehrere davon beim
+selben Benutzer in einem Zeitfenster zusammenstehen; eine Ursache behauptet sie nie. Die
+eingebaute (`SIGN-IN-USER`) weist auf ein mögliches Anmeldeproblem hin, wenn beim
+selben Benutzer innert einer Stunde mindestens zwei von Token-Broker, Benutzer-Token
+des MDM-Syncs und Primary Refresh Token scheitern. Wer angemeldet war, sagt ihr das
+System-Protokoll. Störungen von Netz, Proxy, DNS oder Zertifikaten kommen dazu, wo
+ein gemeinsamer Fehlercode, der Name eines Anmeldeservers oder eine wiederholte
+Abfolge sie mit der Anmeldung verbindet. Die
 Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt

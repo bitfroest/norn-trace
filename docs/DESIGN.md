@@ -23,6 +23,28 @@ needs a reason in its pull request.
      rules when one of them hit up to `within` minutes before it.
    - `rank`: order within a severity, so a root cause is listed before its
      consequences.
+   - `together` (`together.rs`): instead of a line match, groups of evidence that
+     mean something only when enough different ones stand within a time window, for
+     the same user. One finding with a line per group. Closeness in time is no
+     cause, so the finding is at most a warning, never more than "possible", and
+     says that the root cause is not established. Only entries with a certain time
+     and a known user count: the user the record itself names (`UserID`), else the
+     only one signed in at that time by the event log. The finding tells how many
+     entries it left out and why. Entries while nobody was signed in, or while
+     something of `only_while` was missing, do not count. The findings of the single
+     entries stay and are not counted once more (`belongs_to`). Both fields are
+     taken while the file is read; only blocks that can hold them are decoded a
+     second time, the events are not kept twice.
+     `passing`: codes that go away by themselves; if there is nothing else within
+     one window, the finding is context.
+     Groups with `supporting` are about the device (network, proxy, DNS,
+     certificates). Standing close is not enough for them: `linked_by` and `names`
+     say what ties an entry to the others (the same error code, a name in the text, a
+     sequence that comes again and again), and the line of the group names it. They
+     never make a finding, or a warning, on their own.
+     What counts as a failed sign-in is in the rule `SIGN-IN-USER`. The result of
+     dsregcmd states no time and the name of its user, not the SID, so it never
+     counts; the finding only names it.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with
@@ -102,7 +124,9 @@ needs a reason in its pull request.
    - `schtasks` takes `/rp x`, `-rp x` and `/rp:x`, but no `--rp` and no `/rp=x`, and a
      password that begins with `/` or `-`. The value is masked with `/ru` on the same
      line, or `schtasks /create` or `/change`, however far apart they are. Only a
-     switch of the command, `*` and a variable are no password.
+     switch of the command, `*` and a variable are no password. Lines that a shell
+     reads as one command count as one line, up to 8 above and 8 below; the same
+     holds for the account behind `/ru`.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - A value that is text only after decoding is scanned then: ETW values

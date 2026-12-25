@@ -1543,6 +1543,103 @@
   refs:
     - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
 
+- id: SIGN-IN-USER
+  severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "Several components had trouble with the sign-in of the same user; whether the user is affected, the entries do not show."
+  confidence: possible
+  title: "Possible sign-in problem of the user"
+  cause: "Not established: several components of Windows failed to get a token for the same user within an hour. Each entry alone is often harmless, and that they stand together does not show that one led to the other."
+  fix: "Ask the user whether apps ask for the sign-in again and again or cannot sign in. Run dsregcmd /status as this user and read the section SSO State; look up the user and the times in the sign-in logs of Entra ID. If the user is not affected, there is nothing to do."
+  together:
+    at_least: 2
+    within: 60
+    user: { name: "a signed-in user", source: '^evtx:system', provider: Microsoft-Windows-Winlogon, begin: [7001], end: [7002], field: UserSid }
+    only_while:
+      - { name: "a network connection", source: '^evtx:microsoft-windows-networkprofile', provider: Microsoft-Windows-NetworkProfile, begin: [10000], end: [10001], field: Guid }
+    groups:
+      # WAM is the token broker of Windows: two names, one component. Only codes
+      # that Microsoft describes as a failure; one that merely asks for the user
+      # (0xCAA10001) is not among them.
+      - name: "Web Account Manager (token broker)"
+        match: { source: '^(evtx|etl):', regex: '^\[EventID 109[78]\] Microsoft-Windows-AAD\b' }
+        codes: [0xCAA20003, 0xCAA20004, 0xCAA82EE2, 0xCAA82EE7, 0xCAA82EFD, 0xCAA82EFE, 0xCAA82F8F, 0xCAA90006, 0xCAA90014]
+        tests:
+          source: 'evtx:microsoft-windows-aad-operational'
+          match: ['[EventID 1098] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=0xCAA20003; ErrorMessage=Authorization grant failed for this assertion.; AdditionalInformation=x']
+          no_match:
+            - '[EventID 1098] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=0xCAA10001; ErrorMessage=Need user interaction to continue.'
+            - '[EventID 1099] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=0xCAA20003'
+      # 212 names the results for the user and the device, 224 says with its second
+      # field that it was the token of the device
+      - name: "MDM sync: token of the user"
+        match:
+          source: '^(evtx|etl):'
+          regex: '(?i)^(\[EventID 212\] \S+-Enterprise-Diagnostics-Provider\b[^\n]*\bHRESULT1=0x[8C][0-9A-F]{7}\b|\[EventID 224\] \S+-Enterprise-Diagnostics-Provider\b[^\n]*\bHexInt2=0x0+;[^\n]*\bHRESULT=0x[8C][0-9A-F]{7}\b)'
+        tests:
+          source: 'evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider-sync'
+          match:
+            - '[EventID 212] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT1=0xcaa20003; HRESULT2=0x0'
+            - '[EventID 224] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HexInt1=0x0; HexInt2=0x0; HexInt3=0x5; HexInt4=0xcaa20003; HRESULT=0xcaa20003'
+          no_match:
+            - '[EventID 212] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HRESULT1=0x0; HRESULT2=0xcaa20003'
+            - '[EventID 224] Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider (Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync): HexInt1=0x0; HexInt2=0x1; HexInt3=0x5; HexInt4=0xcaa20003; HRESULT=0xcaa20003'
+      # the errors of the CloudAP plugin while it gets the token; at a sign-in they
+      # stand right before Windows notes the user
+      - name: "Primary Refresh Token"
+        rules: [DSREG-NO-PRT]
+        match: { source: '^(evtx|etl):', regex: '^\[EventID (1081|1084|1086|1088|1160)\] Microsoft-Windows-AAD\b' }
+        before_sign_in: 2
+        tests:
+          source: 'evtx:microsoft-windows-aad-operational'
+          match: ['[EventID 1081] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): Error=invalid_grant; ErrorDescription=AADSTS50155']
+          no_match: ['[EventID 1144] Microsoft-Windows-AAD (Microsoft-Windows-AAD/Operational): x']
+      # what follows is about the device and counts only with a link to the sign-in
+      - name: "Proxy"
+        supporting: true
+        names: '(?i)\b(device\.login\.microsoftonline\.com|login\.microsoftonline\.com|login\.windows\.net|enterpriseregistration\.windows\.net)(;|$|[^.\w-])'
+        # 12166 and 12167: the script of the proxy is faulty or not to be had
+        match: { regex: '(?i)(0x80072F8[67]\b|\b407\b[^\n]{0,40}\bproxy authentication required\b)' }
+        tests:
+          source: 'evtx:application'
+          match: ['[EventID 7] Contoso-Agent (Application): 0x80072F87', 'status 407 (Proxy Authentication Required)']
+          no_match: ['[EventID 7] Contoso-Agent (Application): 0x80072F89', 'the proxy authentication required 407 ms']
+      - name: "DNS"
+        supporting: true
+        names: '(?i)\b(device\.login\.microsoftonline\.com|login\.microsoftonline\.com|login\.windows\.net|enterpriseregistration\.windows\.net)(;|$|[^.\w-])'
+        match: { regex: '(?i)(^\[EventID 1014\] Microsoft-Windows-DNS-Client\b|0x80072EE7\b)' }
+        tests:
+          source: 'evtx:system'
+          match: ['[EventID 1014] Microsoft-Windows-DNS-Client (System): QueryName=www.contoso.example', '[EventID 7] Contoso-Agent (Application): 0x80072ee7']
+          no_match: ['[EventID 1014] Contoso-Agent (Application): x']
+      - name: "Certificates"
+        supporting: true
+        names: '(?i)\b(device\.login\.microsoftonline\.com|login\.microsoftonline\.com|login\.windows\.net|enterpriseregistration\.windows\.net)(;|$|[^.\w-])'
+        match: { regex: '(?i)(^\[EventID (36876|3688[1-4])\] Schannel\b|0x80072F(05|06|0D|8F)\b)' }
+        tests:
+          source: 'evtx:system'
+          match: ['[EventID 36884] Schannel (System): Name=login.contoso.example', '[EventID 7] Contoso-Agent (Application): 0x80072F8F']
+          no_match: ['[EventID 36887] Schannel (System): AlertDesc=40']
+      - name: "Network"
+        supporting: true
+        rules: [MDM-SYNC-NETWORK, NETWORK-TIMEOUT]
+    linked_by:
+      # as WinINet and WinHTTP return them, and as the token broker writes them
+      same_codes: [[0x80072EE2, 0xCAA82EE2], [0x80072EE7, 0xCAA82EE7], [0x80072EFD, 0xCAA82EFD], [0x80072EFE, 0xCAA82EFE], [0x80072F8F, 0xCAA82F8F]]
+      times: 3
+      minutes: 5
+    passing:
+      codes: [0xCAA82EE2, 0xCAA82EE7, 0xCAA82EFD, 0xCAA82EFE, 0x80072EE2, 0x80072EE7, 0x80072EFD, 0x80072EFE, 0xC000023C, 0xC00000BE, 0xC00000C4]
+      text: "All of it are errors of the connection within one hour: that fits a device that was offline for a while and passes by itself."
+  refs:
+    - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-primary-refresh-token
+    - https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token
+    - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-hybrid-join-windows-current
+    - https://learn.microsoft.com/en-us/troubleshoot/microsoftteams/teams-sign-in/resolve-sign-in-errors
+    - https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages
+    - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/dn786445(v=ws.11)
+
 - id: PMPC-INSTALL-FAILED
   severity: warning
   effect: limited

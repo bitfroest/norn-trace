@@ -59,6 +59,8 @@ pub struct Parsed {
     pub os: Vec<crate::state::OsFact>,
     /// Secrets replaced in the text of this file, per kind.
     pub secrets: crate::secrets::Hits,
+    /// What rules of the kind `together` need of an event log.
+    pub signs: crate::together::Signs,
 }
 
 impl Parsed {
@@ -233,6 +235,8 @@ pub struct Ctx<'a> {
     pub full: bool,
     /// Schemas embedded in the ETL files of the bundle.
     pub pool: &'a crate::etw::SchemaPool,
+    /// Rules that ask for more than the entries hold, see [`crate::together`].
+    pub rules: &'a [crate::rules::Rule],
 }
 
 /// The result of a file that was on disk and could not be read when it was its
@@ -273,6 +277,7 @@ fn parse_inner(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx, source: String, p:
                         p.note.push_str(&format!(", {} corrupt", r.errors));
                         p.corrupt = r.errors;
                     }
+                    p.signs = crate::together::read(&data, &source, &r.events, ctx.rules);
                     p.events = r.events;
                     p.secrets = r.secrets;
                     p.facts.extend(r.computer.and_then(|c| {
@@ -517,6 +522,7 @@ mod tests {
             etl: false,
             full: true,
             pool: &pool,
+            rules: &[],
         };
         let p = parse_file(&f, Arc::new(text.into_bytes()), &ctx);
         let at = |line: usize| p.events.iter().find(|e| e.line == line).unwrap();
@@ -545,6 +551,7 @@ mod tests {
             etl: false,
             full: true,
             pool: &pool,
+            rules: &[],
         };
         for data in [
             [vec![0xFF, 0xFE], wide(part(0)), part(4).into_bytes()].concat(),

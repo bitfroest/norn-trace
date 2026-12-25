@@ -49,6 +49,25 @@
   not give is named. No finding: numbers, head and exit codes are the same. In all
   reports, the LLM export, on the command line and in the window; an empty group
   is not shown. JSON: `needs_investigation`.
+- **Rules for entries that count only together** (#42): with `together:` a rule
+  lists groups of evidence of several components. Enough different groups within a
+  time window, for the same user, are one finding with a line per group and its
+  place. It is at most a warning, never more than "possible", and says that the
+  root cause is not established. Entries without a certain time or user do not
+  count, the finding says how many. The single findings stay and are not counted
+  twice. A faulty rule is refused with the reason. JSON: `components` per finding,
+  only where there are any; `belongs_to` also names such a finding.
+- **Possible sign-in problem of the user** (#42), rule SIGN-IN-USER: the Web Account
+  Manager, the user token of the MDM sync and the Primary Refresh Token; at least two
+  of them fail for the same user within an hour. A warning at most, the root cause is
+  not established. No finding from one of them alone, from the token of the device,
+  while nobody was signed in, without a network, or where the user or the time is not
+  known. Nothing but errors of the connection within one hour is context.
+- **Network, proxy, DNS and certificates** stand in the same finding (#42) when
+  something ties them to the sign-in: the same error code, the name of a sign-in
+  server, or the same order three times within five minutes. The line of the group
+  says which. With only one component of the sign-in the finding is context, without
+  any there is none.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state
@@ -219,7 +238,8 @@
   or a colon, and as a list of arguments. A star, a variable and a missing value
   stay as they are. The account behind `/ru` is masked like the one behind `/user:`
   when the line shows the command by another of its switches; built-in accounts and
-  ordinary words stay readable (#141).
+  ordinary words stay readable. A command written over several lines is read as one
+  (#141).
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).
 - UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed

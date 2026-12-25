@@ -40,6 +40,7 @@ pub mod secrets;
 pub mod state;
 pub mod text;
 pub mod timeline;
+pub mod together;
 pub mod update;
 pub mod users;
 pub mod zone;

@@ -313,7 +313,15 @@ install/scan/download failures with their result code, USO errors, Autopilot
 and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).
 Rules can name the affected thing (`subject`), pull related events of any
 source from a time window around each hit into the finding (`correlate`) and
-mark themselves as a probable consequence of an earlier rule (`follows`); the
+mark themselves as a probable consequence of an earlier rule (`follows`). A rule
+of the kind `together` lists groups of evidence that count only when several of
+them stand within a time window for the same user; it never claims a cause. The
+built-in one (`SIGN-IN-USER`) points out a possible sign-in problem when at least
+two of the token broker, the user token of the MDM sync and the Primary Refresh
+Token fail for one user within an hour. It needs the System log to know who was
+signed in. Trouble of the network, a proxy, DNS or certificates is added where a
+shared error code, the name of a sign-in server or a repeated sequence ties it to
+the sign-in. The
 design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step
