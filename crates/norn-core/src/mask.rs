@@ -751,7 +751,9 @@ fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
             None => bare_account(line),
         };
         let lead = value.len() - value.trim_start().len();
-        if let Some(mut u) = switch_account(value.trim()) {
+        // a mark of the shell with a blank behind it is no account
+        let account = Some(value.trim()).filter(|v| !matches!(*v, "^" | "`"));
+        if let Some(mut u) = account.and_then(switch_account) {
             u.start += start + lead;
             u.end += start + lead;
             found.push(u);
