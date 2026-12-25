@@ -90,6 +90,15 @@
   no longer take room until the end; that was the largest part of all. The members
   of a CAB are taken over one by one, not all of a folder at once. The last check
   of the report looks at it part by part, not at a second copy of the whole.
+  of a CAB are taken over one by one, not all of a folder at once.
+- **The head says what has to be done** (#69): "No blockers. 3 things to fix: ..."
+  instead of "No blockers, 4 active warning(s)", then how many findings have to be
+  checked first. What could not be read stands before every sentence that says that
+  there is nothing. The findings that need action come first, then those to check,
+  each by severity. JSON: `summary.overview` counts the findings by what has to be
+  done (action required, check first, historical, resolved, informational); a
+  finding of which it is not known has the group "check first". The text of
+  `summary.verdict` is another one, its meaning is the same.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

@@ -134,6 +134,15 @@ fn numbers(r: &Report) -> Vec<String> {
     .filter(|(_, head, listed)| head != listed)
     .map(|(what, head, listed)| format!("{what}: {head} in the head, {listed} listed"))
     .collect();
+    let groups = crate::action::overview(&r.findings);
+    if s.overview != groups {
+        let text = crate::action::overview_text;
+        out.push(format!(
+            "overview: {} in the head, {} listed",
+            text(&s.overview),
+            text(&groups)
+        ));
+    }
     for x in &r.remediations {
         let states: usize = x.history.iter().map(|h| h.count).sum();
         if states != x.run_list.len() {
@@ -458,7 +467,10 @@ mod tests {
     #[test]
     fn every_contradiction_is_found() {
         type Break = fn(&mut Report);
-        let cases: [(&str, Break); 13] = [
+        let cases: [(&str, Break); 14] = [
+            ("Numbers that do not match the lists", |r| {
+                r.summary.overview.pop();
+            }),
             ("Numbers that do not match the lists", |r| {
                 r.summary.warnings += 1
             }),
@@ -484,6 +496,7 @@ mod tests {
                 r.summary.active_warnings += active * usize::from(f.severity == Severity::Warning);
                 r.summary.active_blockers += active * usize::from(f.severity == Severity::Blocker);
                 r.findings.push(f);
+                r.summary.overview = crate::action::overview(&r.findings);
             }),
             ("The same entry listed twice", |r| {
                 r.device = vec![("a".into(), "1".into()), ("a".into(), "2".into())]

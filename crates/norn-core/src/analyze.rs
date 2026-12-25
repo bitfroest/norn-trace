@@ -841,6 +841,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     });
     crate::installs::join(&rules, &attempts, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
+    crate::action::sort(&mut hits);
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
@@ -1696,6 +1697,7 @@ pub(crate) fn judged(
     crate::msi::name_actions(&rules, &events, &mut hits);
     crate::installs::join(&rules, &attempts, &mut hits);
     crate::action::apply(&rules, &attempts, &mut hits);
+    crate::action::sort(&mut hits);
     (rules, events, hits)
 }
 

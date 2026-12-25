@@ -29,7 +29,8 @@ needs a reason in its pull request.
    code-table entry. No `if provider == …` in code.
 4. **Order by evidence, not by name.** Lists the user reads first (findings,
    unmatched errors, the LLM export) are sorted by severity, time distance to
-   the nearest blocker and frequency. Unmatched errors also by age (historical
+   the nearest blocker and frequency; findings that need action come before those
+   to check first and before the rest. Unmatched errors also by age (historical
    ones last), by whether they name an app or update that failed in the package,
    and by whether their component gave the evidence of an open finding. Never by
    a hard-coded provider or event ID.
@@ -47,7 +48,8 @@ needs a reason in its pull request.
    sentence for every output), and the command line has an exit code for it: no
    finding is a result only where something was read. If a file in an input is
    damaged, too large or nested too deep, the head says how many next to "No
-   blockers"; the exit code stays the same.
+   blockers"; the exit code stays the same. Where nothing has to be done, the head
+   says first what could not be read.
    The finished report is read once more (`check.rs`): what contradicts the
    rest of it is a gap, too. The check knows only the report, not how it was
    made. Texts are shortened with `model::cut`, which leaves tokens whole.

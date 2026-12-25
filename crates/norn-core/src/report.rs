@@ -1,5 +1,6 @@
 //! Report model (masked or not) built from an `Analysis`, plus JSON output.
 
+use crate::action::{Counted, Need};
 use crate::analyze::Analysis;
 use crate::assess::Standing;
 use crate::codes;
@@ -35,6 +36,9 @@ pub struct Summary {
     pub active_warnings: usize,
     pub context: usize,
     pub noise: usize,
+    /// The same findings by what has to be done; empty groups and noise are
+    /// left out.
+    pub overview: Vec<Counted>,
     /// Findings that belong to a main finding (the same failed installation) and
     /// are in none of the numbers above.
     pub belonging: usize,
@@ -82,6 +86,67 @@ fn some_not_analysed(list: &[NotAnalysed], of: usize) -> String {
 fn read_in_part(n: usize, place: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} file{s}{place} could not be read completely")
+}
+
+/// Findings named in the head; the others are counted.
+const MAX_NAMED: usize = 3;
+
+/// The head of a report: blockers, then what has to be done. `limits`: what could
+/// not be read. It stands in front of everything that says that nothing has to be
+/// done. This is the only place that makes the sentence.
+fn head(findings: &[Finding], limits: &str) -> String {
+    let main = || findings.iter().filter(|f| f.belongs_to.is_none());
+    let blocker = |f: &&Finding| f.severity == Severity::Blocker;
+    let of = |need: Need| main().filter(move |f| f.action == need);
+    let named = |list: Vec<&Finding>, of: usize| {
+        let name = |f: &&Finding| match &f.subject {
+            Some(s) => format!("{} – {s}", f.title),
+            None => f.title.clone(),
+        };
+        let mut l: Vec<String> = list.iter().take(MAX_NAMED).map(name).collect();
+        if of > l.len() && !l.is_empty() {
+            l.push(format!("{} more", of - l.len()));
+        }
+        match l.is_empty() {
+            true => String::new(),
+            false => format!(": {}", l.join("; ")),
+        }
+    };
+    let blockers = main().filter(blocker).count();
+    let active = (main().filter(blocker).filter(|f| f.standing.is_active())).count();
+    let (fix, check) = (of(Need::Yes).count(), of(Need::CheckFirst).count());
+    let mut out = vec![match (active, blockers - active) {
+        (0, 0) => "No blockers.".to_string(),
+        (0, old) => format!("No active blockers ({old} older or undated)."),
+        (n, 0) => format!("{n} active blocker(s)."),
+        (n, old) => format!("{n} active blocker(s) ({old} older or undated)."),
+    }];
+    if fix > 0 {
+        let things = if fix == 1 { "thing" } else { "things" };
+        let names = named(of(Need::Yes).collect(), fix);
+        out.push(format!("{fix} {things} to fix{names}."));
+    }
+    if check > 0 {
+        // next to something to fix only a blocker is worth its name here
+        let list = of(Need::CheckFirst).filter(|f| fix == 0 || blocker(f));
+        let names = named(list.collect(), check);
+        out.push(format!("{check} to check first{names}."));
+    }
+    if fix + check == 0 {
+        let open = |f: &Finding| f.severity <= Severity::Warning;
+        out = match main().any(open) {
+            true => [&out[0], "Nothing open that needs action."]
+                .map(String::from)
+                .into(),
+            false => vec!["No blockers and no warnings in the available sources.".into()],
+        };
+    }
+    match (limits, fix) {
+        ("", _) => {}
+        (l, 0) => out.insert(0, l.into()),
+        (l, _) => out.push(l.into()),
+    }
+    out.join(" ")
 }
 
 /// What an answer from the package does not cover, for the commands without a
@@ -757,51 +822,20 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .count()
     };
     let (active_blockers, active_warnings) = (active(Severity::Blocker), active(Severity::Warning));
-    let older = |all: usize, active: usize| match all - active {
-        0 => String::new(),
-        n => format!(" ({n} older or undated)"),
-    };
     let not_analysed = not_analysed(a, masked);
     let analysed = not_analysed.len() < a.inputs.len();
     let verdict = if !analysed {
         nothing_analysed(&not_analysed)
-    } else if blockers > 0 {
-        let top: Vec<String> = main()
-            .filter(|f| f.severity == Severity::Blocker)
-            .take(3)
-            .map(|f| match &f.subject {
-                Some(s) => format!("{} – {}", f.title, s),
-                None => f.title.clone(),
-            })
-            .collect();
-        format!(
-            "{active_blockers} active blocker(s){}: {}",
-            older(blockers, active_blockers),
-            top.join("; ")
-        )
-    } else if warnings > 0 {
-        format!(
-            "No blockers, {active_warnings} active warning(s){}.",
-            older(warnings, active_warnings)
-        )
     } else {
-        "No blockers and no warnings in the available sources.".into()
-    };
-    let verdict = match a.incomplete_files {
-        n if n > 0 && analysed && blockers == 0 => {
-            format!("{verdict} {}, see the gaps.", read_in_part(n, " in it"))
+        let mut limits = Vec::new();
+        if !not_analysed.is_empty() {
+            limits.push(some_not_analysed(&not_analysed, a.inputs.len()));
         }
-        _ => verdict,
-    };
-    // what is not in the numbers must not look as if it were fine
-    let verdict = if analysed && !not_analysed.is_empty() {
-        format!(
-            "{}. {}",
-            verdict.trim_end_matches('.'),
-            some_not_analysed(&not_analysed, a.inputs.len())
-        )
-    } else {
-        verdict
+        if a.incomplete_files > 0 {
+            let text = read_in_part(a.incomplete_files, " in it");
+            limits.push(format!("{text}, see the gaps."));
+        }
+        head(&findings, &limits.join(" "))
     };
     let times: Vec<usize> = a
         .events
@@ -874,6 +908,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         active_warnings,
         context: number(Severity::Context),
         noise: number(Severity::Noise),
+        overview: crate::action::overview(&findings),
         belonging: findings.len() - main().count(),
         flows: flows.len(),
         flows_failed: failed,
@@ -1149,6 +1184,78 @@ mod tests {
     }
 
     /// Files of one kind are one source, however many there are.
+    /// The findings of the synthetic sample as a mould for others.
+    fn mould() -> Finding {
+        let dir = std::env::temp_dir().join(format!("norn-head-{:?}", std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("sample.zip");
+        crate::sample::generate(&p, 2).unwrap();
+        let a = crate::analyze::run(&crate::analyze::Options {
+            inputs: vec![p],
+            ..Default::default()
+        });
+        let r = build(&a.unwrap(), true);
+        std::fs::remove_dir_all(&dir).ok();
+        r.findings.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn the_head_says_what_has_to_be_done() {
+        let mould = mould();
+        let f = |title: &str, severity, action, standing| Finding {
+            title: title.into(),
+            subject: None,
+            severity,
+            action,
+            standing,
+            belongs_to: None,
+            parts: Vec::new(),
+            ..mould.clone()
+        };
+        use Severity::{Blocker as B, Context as C, Warning as W};
+        use Standing::{Active as A, Historical as H, Resolved as R};
+        let fix = |t| f(t, W, Need::Yes, A);
+        let old = f("old", W, Need::No, H);
+        let part = "1 file in it could not be read completely, see the gaps.";
+        let mut app = f("fails", B, Need::Yes, A);
+        app.subject = Some("Contoso".into());
+        let mut below = fix("below");
+        below.belongs_to = Some(BelongsTo {
+            finding: 0,
+            rule_id: "X".into(),
+        });
+        for (list, limits, want) in [
+            (vec![], "", "No blockers and no warnings in the available sources."),
+            (vec![f("info", C, Need::No, A)], "", "No blockers and no warnings in the available sources."),
+            // a script with an error is no blocker, and the head names it
+            (vec![fix("a script")], "", "No blockers. 1 thing to fix: a script."),
+            (vec![app.clone(), below], "", "1 active blocker(s). 1 thing to fix: fails – Contoso."),
+            (
+                vec![fix("a"), fix("b"), fix("c"), fix("d"), fix("e"), f("x", W, Need::CheckFirst, A)],
+                "",
+                "No blockers. 5 things to fix: a; b; c; 2 more. 1 to check first.",
+            ),
+            (vec![f("x", W, Need::CheckFirst, A)], "", "No blockers. 1 to check first: x."),
+            // a blocker is named, whatever has to be done
+            (
+                vec![fix("a"), f("newer", B, Need::CheckFirst, A), f("x", W, Need::CheckFirst, A)],
+                "",
+                "1 active blocker(s). 1 thing to fix: a. 2 to check first: newer; 1 more.",
+            ),
+            (vec![app, f("old", B, Need::No, H)], "", "1 active blocker(s) (1 older or undated). 1 thing to fix: fails – Contoso."),
+            (vec![f("old", B, Need::No, H)], "", "No active blockers (1 older or undated). Nothing open that needs action."),
+            (vec![old.clone()], "", "No blockers. Nothing open that needs action."),
+            (vec![f("over", C, Need::No, R)], "", "No blockers and no warnings in the available sources."),
+            // what was not read stands before every "nothing"
+            (vec![], part, "1 file in it could not be read completely, see the gaps. No blockers and no warnings in the available sources."),
+            (vec![old], part, "1 file in it could not be read completely, see the gaps. No blockers. Nothing open that needs action."),
+            (vec![f("x", W, Need::CheckFirst, A)], part, "1 file in it could not be read completely, see the gaps. No blockers. 1 to check first: x."),
+            (vec![fix("a")], part, "No blockers. 1 thing to fix: a. 1 file in it could not be read completely, see the gaps."),
+        ] {
+            assert_eq!(head(&list, limits), want);
+        }
+    }
+
     #[test]
     fn files_of_one_kind_are_one_group() {
         let wu = Some("WUTraceLogging");

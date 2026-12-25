@@ -7,7 +7,7 @@
 use crate::analyze::Hit;
 use crate::assess::Standing;
 use crate::installs::Attempts;
-use crate::model::Severity;
+use crate::model::{Finding, Severity};
 use crate::rules::Rule;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -83,6 +83,15 @@ pub enum Group {
 }
 
 impl Group {
+    /// The groups of the overview.
+    pub const ALL: [Group; 6] = [
+        Group::ActionRequired,
+        Group::Investigate,
+        Group::CheckFirst,
+        Group::Historical,
+        Group::Resolved,
+        Group::Informational,
+    ];
     pub fn as_str(self) -> &'static str {
         match self {
             Group::ActionRequired => "action required",
@@ -94,6 +103,56 @@ impl Group {
             Group::Noise => "noise",
         }
     }
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::ActionRequired => "Action required",
+            Group::Investigate => "Investigation recommended",
+            Group::CheckFirst => "Check first",
+            Group::Historical => "Historical",
+            Group::Resolved => "Resolved",
+            Group::Informational => "Informational",
+            Group::Noise => "Noise",
+        }
+    }
+    /// What the group stands for.
+    pub fn note(self) -> &'static str {
+        match self {
+            Group::ActionRequired => "open, somebody has to do something",
+            Group::Investigate => "repeated errors without a rule, their effect is not known",
+            Group::CheckFirst => "not known whether anything has to be done",
+            Group::Historical => "last seen well before the end of the package",
+            Group::Resolved => "a later success is recorded",
+            Group::Informational => "background, nothing to do",
+            Group::Noise => "known harmless messages",
+        }
+    }
+}
+
+/// How many findings are in a group. Only main findings count, as in the numbers
+/// per severity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Counted {
+    pub group: Group,
+    pub count: usize,
+}
+
+/// The groups that are not empty.
+pub fn overview(findings: &[Finding]) -> Vec<Counted> {
+    let main = || findings.iter().filter(|f| f.belongs_to.is_none());
+    Group::ALL
+        .into_iter()
+        .map(|group| Counted {
+            group,
+            count: main().filter(|f| f.group == group).count(),
+        })
+        .filter(|c| c.count > 0)
+        .collect()
+}
+
+/// The overview in one line; "" without findings.
+pub fn overview_text(list: &[Counted]) -> String {
+    let one = |c: &Counted| format!("{} {}", c.count, c.group.as_str());
+    list.iter().map(one).collect::<Vec<_>>().join(" · ")
 }
 
 /// Both values of a finding and the reason for them in one sentence.
@@ -212,6 +271,23 @@ pub fn apply(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
             .filter(|&m| rated[k].need < rated[m].need);
         hits[k].rating = Some(rated[main.unwrap_or(k)].clone());
     }
+}
+
+/// Put the hits that need action first. Within the same need the order stays, so
+/// that the most severe one leads.
+pub fn sort(hits: &mut Vec<Hit>) {
+    let need = |h: &Hit| h.rating.as_ref().map(|r| r.need);
+    let mut order: Vec<usize> = (0..hits.len()).collect();
+    order.sort_by_key(|&i| need(&hits[i]));
+    let mut place = vec![0; hits.len()];
+    for (new, &old) in order.iter().enumerate() {
+        place[old] = new;
+    }
+    let mut sorted: Vec<Hit> = order.iter().map(|&i| hits[i].clone()).collect();
+    for h in sorted.iter_mut() {
+        h.belongs_to = h.belongs_to.map(|i| place[i]);
+    }
+    *hits = sorted;
 }
 
 #[cfg(test)]
@@ -340,5 +416,29 @@ mod tests {
         let wrong =
             "- id: X\n  title: t\n  severity: blocker\n  action: maybe\n  match: { regex: x }\n";
         assert!(parse_rules(wrong).is_err());
+    }
+
+    #[test]
+    fn what_needs_action_comes_first() {
+        let rating = |need| Rating {
+            effect: Effect::Limited,
+            need,
+            why: "x".into(),
+            group: Group::Informational,
+        };
+        // in the order of the severity; the third belongs to the first
+        let needs = [Need::No, Need::Yes, Need::CheckFirst, Need::Yes, Need::No];
+        let mut hits: Vec<Hit> = (needs.iter().enumerate())
+            .map(|(i, &n)| Hit {
+                rating: Some(rating(n)),
+                belongs_to: (i == 2).then_some(0),
+                ..Hit::new(i, None, vec![0], 1)
+            })
+            .collect();
+        sort(&mut hits);
+        let rules: Vec<usize> = hits.iter().map(|h| h.rule).collect();
+        assert_eq!(rules, [1, 3, 2, 0, 4]);
+        let main = hits.iter().find_map(|h| h.belongs_to).unwrap();
+        assert_eq!(hits[main].rule, 0);
     }
 }

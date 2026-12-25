@@ -107,9 +107,13 @@ fn a_script_can_tell_not_analysed_from_nothing_found() {
     let (code, stdout, _) = run(&out, &[&good, &text]);
     assert_eq!(code, Some(3), "{stdout}");
     let head = stdout.lines().next().unwrap_or_default();
-    assert!(head.starts_with("No blockers and no warnings"), "{head}");
+    // before it says that there is nothing
     assert!(
-        head.contains("1 of 2 inputs could not be analysed: text.zip"),
+        head.starts_with("1 of 2 inputs could not be analysed: text.zip"),
+        "{head}"
+    );
+    assert!(
+        head.ends_with("No blockers and no warnings in the available sources."),
         "{head}"
     );
     // the other commands say that something is missing from their answer, too

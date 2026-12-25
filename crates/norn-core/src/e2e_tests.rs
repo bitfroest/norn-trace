@@ -1921,7 +1921,7 @@ fn a_package_that_cannot_be_read_is_not_a_healthy_device() {
             json["summary"]["not_analysed"].as_array().map(Vec::len),
             Some(2)
         );
-        assert_eq!(r.summary.verdict, "No blockers and no warnings in the available sources. 2 of 3 inputs could not be analysed: text.zip (it is not a ZIP file); zero.zip (the file is empty (0 bytes)).");
+        assert_eq!(r.summary.verdict, "2 of 3 inputs could not be analysed: text.zip (it is not a ZIP file); zero.zip (the file is empty (0 bytes)). No blockers and no warnings in the available sources.");
         let html = crate::render::html(&r);
         assert!(
             html.contains("<div class=\"verdict w\">"),
@@ -1979,7 +1979,7 @@ fn a_package_read_in_part_says_so() {
         let head = &r.summary.verdict;
         assert_eq!(r.summary.incomplete_files, n, "{name}: {head}");
         assert!(
-            head.starts_with("No blockers and no warnings"),
+            head.ends_with("No blockers and no warnings in the available sources."),
             "{name}: {head}"
         );
         let words = match n {
