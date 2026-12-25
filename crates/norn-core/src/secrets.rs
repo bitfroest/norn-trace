@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 mod forms;
-pub(crate) use forms::{is_task_line, task_accounts};
+pub(crate) use forms::{command_lines, is_task_line, task_accounts};
 
 /// Hits per kind, for the count in the report. Never holds a value.
 pub type Hits = BTreeMap<String, usize>;

@@ -3821,6 +3821,49 @@ fn the_password_of_a_scheduled_task() {
     );
 }
 
+/// A command written over several lines, with the marks of the two shells.
+#[test]
+fn a_scheduled_task_over_several_lines() {
+    let r = "<redacted:password>";
+    for mark in [" ^\r\n", " `\r\n", " ^\n  ", " `\n\t", "^\n"] {
+        for parts in [
+            vec!["schtasks /create", "/tn Demo", "/ru bob", "/rp ", " /f"],
+            vec!["schtasks /change /tn Demo", "/rp ", ""],
+            vec!["/rp ", " /sc daily", "/ru bob"],
+            vec!["/ru bob", "/rp ", ""],
+        ] {
+            let text = |value: &str| {
+                let mut out = String::from("before\r\n");
+                for (i, part) in parts.iter().enumerate() {
+                    let behind = i > 0 && parts[i - 1].ends_with("/rp ");
+                    out += if i > 0 && !behind { mark } else { "" };
+                    out += part;
+                    out += if part.ends_with("/rp ") { value } else { "" };
+                }
+                out + "\r\nafter"
+            };
+            becomes(&text(S), &text(r));
+        }
+    }
+}
+
+/// The mark has to stand at the end of the line, and only so many lines are one.
+#[test]
+fn lines_that_do_not_go_on_stay_apart() {
+    for text in [
+        "schtasks /create /ru bob\n/rp Folder1234",
+        "schtasks /create ^x\n/rp Folder1234",
+        "schtasks /create ^ \n/rp Folder1234",
+        "schtasks /create ^\n\n/rp Folder1234",
+        "x ^\n/rp Folder1234 ^\ny",
+    ] {
+        stays(text);
+    }
+    let far = |n: usize| format!("schtasks /create{} ^\n/rp ", " ^\n/f".repeat(n));
+    becomes(&(far(7) + S), &(far(7) + "<redacted:password>"));
+    stays(&(far(8) + "Folder1234"));
+}
+
 /// No password, or not this switch.
 #[test]
 fn a_switch_like_the_one_of_a_scheduled_task_stays() {
@@ -3873,6 +3916,9 @@ fn passwords_of_scheduled_tasks_take_linear_time() {
         "/rp /sc ",
         "/ru b\n/rp ab1cd\n",
         "schtasks /create /rp ab1cd ",
+        "/rp ab1cd ^\n",
+        "schtasks /rp ab1cd `\r\n",
+        "^\n",
         "\"/rp\",\"ab1cd\",",
     ] {
         takes_linear_time("", form, "");

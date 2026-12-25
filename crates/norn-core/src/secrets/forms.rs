@@ -1082,21 +1082,52 @@ pub(crate) fn task_accounts(s: &str) -> impl Iterator<Item = TaskValue<'_>> {
     })
 }
 
-/// Does a line hold schtasks or another of its switches? `-ru` alone is one of
+/// Does a command hold schtasks or another of its switches? `-ru` alone is one of
 /// many other tools.
 pub(crate) fn is_task_line(line: &str) -> bool {
     forms().task_line.is_match(line)
 }
 
+/// The line around `at` and those a shell reads as one command with it: a caret or
+/// a backtick at the very end of a line goes on with the next. At most so many up
+/// and down, a log full of such marks is no command.
+pub(crate) fn command_lines(s: &str, at: usize) -> std::ops::Range<usize> {
+    let end_of = |from: usize| s[from..].find('\n').map_or(s.len(), |n| from + n);
+    let goes_on = |line: &str| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        line.ends_with(['^', '`'])
+    };
+    let mut start = s[..at].rfind('\n').map_or(0, |n| n + 1);
+    let (mut last, mut end) = (start, end_of(at));
+    for _ in 0..super::BELOW_LINES {
+        let Some(above) = start.checked_sub(1) else {
+            break;
+        };
+        let from = s[..above].rfind('\n').map_or(0, |n| n + 1);
+        if !goes_on(&s[from..above]) {
+            break;
+        }
+        start = from;
+    }
+    for _ in 0..super::BELOW_LINES {
+        if end == s.len() || !goes_on(&s[last..end]) {
+            break;
+        }
+        last = end + 1;
+        end = end_of(last);
+    }
+    start..end
+}
+
 /// The password a scheduled task runs with (`schtasks /ru bob /rp x`): with `/ru`
-/// or the command itself on the same line. Behind the steps for names: the value may
+/// or the command itself on the same line, or on one of the same command. Behind the steps for names: the value may
 /// hold the name of another secret, or end at the quote of its value.
 pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
     let f = forms();
     let mut out = Out::new(s, put);
     // where the lines with such a command have a sign of it, from left to right
     let mut signs: Option<Vec<usize>> = None;
-    let mut line = 0..0;
+    let (mut line, mut line_end) = (0..0, 0);
     let mut pos = 0;
     while let Some(v) = next_task_value(s, &f.task_password, pos) {
         let (start, quote) = (v.start, v.quote);
@@ -1108,11 +1139,9 @@ pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
             all
         });
         // the line is looked up once for all switches on it
-        if start >= line.end {
-            let end = s[start..].find('\n').map_or(s.len(), |n| start + n);
-            line = s[line.end..start]
-                .rfind('\n')
-                .map_or(line.end, |n| line.end + n)..end;
+        if start >= line_end {
+            line_end = s[start..].find('\n').map_or(s.len(), |n| start + n);
+            line = command_lines(s, start);
         }
         let i = signs.partition_point(|p| *p < line.start);
         if !signs.get(i).is_some_and(|p| *p <= line.end) {

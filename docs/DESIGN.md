@@ -95,7 +95,9 @@ needs a reason in its pull request.
    - `schtasks` takes `/rp x`, `-rp x` and `/rp:x`, but no `--rp` and no `/rp=x`, and a
      password that begins with `/` or `-`. The value is masked with `/ru` on the same
      line, or `schtasks /create` or `/change`, however far apart they are. Only a
-     switch of the command, `*` and a variable are no password.
+     switch of the command, `*` and a variable are no password. Lines that a shell
+     reads as one command count as one line, up to 8 above and 8 below; the same
+     holds for the account behind `/ru`.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - A value that is text only after decoding is scanned then: ETW values
