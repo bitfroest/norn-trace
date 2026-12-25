@@ -1435,7 +1435,7 @@ main{padding:20px 28px;max-width:1400px}
 .coords{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 12px;font-size:12.5px}.coords i{color:var(--mut);font-style:normal}.coords code{background:var(--code);padding:0 4px;border-radius:3px}
 h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding-bottom:4px}
 .verdict{font-size:16px;font-weight:600;padding:14px 16px;border-radius:8px;background:var(--card);border:1px solid var(--line)}
-.verdict.b{border-left:6px solid var(--blk)}.verdict.w{border-left:6px solid var(--wrn)}.verdict.o{border-left:6px solid var(--ok)}
+.verdict.b{border-left:6px solid var(--blk)}.verdict.w{border-left:6px solid var(--wrn)}.verdict.o{border-left:6px solid var(--ok)}.verdict.n{border:2px solid var(--blk)}
 .kpis{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:110px}
 .kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
@@ -1480,9 +1480,11 @@ const JS: &str = r#"
 pub fn html(r: &Report) -> String {
     let s = &r.summary;
     let mut o = String::with_capacity(256 * 1024);
-    let cls = if s.blockers > 0 {
+    let cls = if !s.analysed {
+        "n"
+    } else if s.blockers > 0 {
         "b"
-    } else if s.warnings > 0 {
+    } else if s.warnings > 0 || !s.not_analysed.is_empty() {
         "w"
     } else {
         "o"
@@ -1563,7 +1565,9 @@ pub fn html(r: &Report) -> String {
     );
 
     let _ = write!(o, "<h2>Findings</h2>");
-    if r.findings.is_empty() {
+    if !s.analysed {
+        let _ = write!(o, "<p>None, because nothing could be analysed.</p>");
+    } else if r.findings.is_empty() {
         let _ = write!(o, "<p>No rule matched.</p>");
     }
     // what needs a look stands open; background and noise are folded

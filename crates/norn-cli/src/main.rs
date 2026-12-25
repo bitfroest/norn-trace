@@ -10,7 +10,7 @@ use std::process::ExitCode;
     name = "norn-trace",
     version,
     about = "Offline analysis of Intune / Windows endpoint diagnostics (IME, CMTrace, PSADT, MSI logs, evtx, ETL, registry, dsregcmd)",
-    after_help = "Without a subcommand and with exactly one path (e.g. a ZIP dropped onto the exe): same as `analyze <path>`, report next to the input."
+    after_help = "Exit codes of `analyze`: 0 everything was read and no blocker found, 1 blockers found, 2 the call is wrong or a file is missing or cannot be written, 3 no blocker found, but an input could not be analysed (damaged, empty, no archive).\n\nWithout a subcommand and with exactly one path (e.g. a ZIP dropped onto the exe): same as `analyze <path>`, report next to the input."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -317,6 +317,8 @@ fn is_subcommand(s: &str) -> bool {
         s,
         "analyze"
             | "events"
+            | "search"
+            | "etw-dump"
             | "gen-sample"
             | "codes"
             | "rules"
@@ -458,9 +460,26 @@ fn run_analyze(
     }
     if rep.summary.blockers > 0 {
         ExitCode::from(1)
+    } else if !rep.summary.not_analysed.is_empty() {
+        ExitCode::from(NOT_ANALYSED)
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Exit code when an input could not be analysed. Apart from 0 (everything was
+/// read, no blocker), 1 (blockers) and 2 (a mistake of the call, a file that is
+/// not there or cannot be written).
+const NOT_ANALYSED: u8 = 3;
+
+/// Says it and returns the exit code if nothing at all could be read.
+fn nothing_read(a: &analyze::Analysis, mask: bool) -> Option<ExitCode> {
+    let list = report::not_analysed(a, mask);
+    if list.len() < a.inputs.len() {
+        return None;
+    }
+    eprintln!("{}", report::nothing_analysed(&list));
+    Some(ExitCode::from(NOT_ANALYSED))
 }
 
 fn parse_levels(s: &str) -> Result<Vec<u8>, String> {
@@ -500,6 +519,9 @@ fn events(
             return ExitCode::from(2);
         }
     };
+    if let Some(code) = nothing_read(&a, mask) {
+        return code;
+    }
     let logs = eventlog::collect(&a);
     let hits = match eventlog::query(&logs.records, q) {
         Ok(h) => h,
@@ -779,6 +801,12 @@ fn search(input: PathBuf, term: &str, masked: bool, json: bool, etw: Vec<PathBuf
             return ExitCode::from(2);
         }
     };
+    // the search also reads files the analysis does not
+    if a.tree.is_empty() {
+        if let Some(code) = nothing_read(&a, masked) {
+            return code;
+        }
+    }
     let r = norn_core::search::search(&a, None, term, masked);
     if json {
         println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());

@@ -1,0 +1,128 @@
+//! What a script can tell from the exit code (#129). All content is invented.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const EXE: &str = env!("CARGO_BIN_EXE_norn-trace");
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let p = std::env::temp_dir().join(format!("norn-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Dir(p)
+    }
+    fn file(&self, name: &str, data: &[u8]) -> PathBuf {
+        let p = self.0.join(name);
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(args: &[&str], paths: &[&Path]) -> (Option<i32>, String, String) {
+    let o = Command::new(EXE).args(args).args(paths).output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (o.status.code(), text(&o.stdout), text(&o.stderr))
+}
+
+fn line(text: &str) -> Vec<u8> {
+    format!("<![LOG[{text}]LOG]!><time=\"10:00:00.0000000+000\" date=\"12-16-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n").into_bytes()
+}
+
+/// End of an archive without entries.
+fn empty_zip() -> Vec<u8> {
+    [b"PK\x05\x06".as_slice(), &[0; 18]].concat()
+}
+
+#[test]
+fn a_script_can_tell_not_analysed_from_nothing_found() {
+    let d = Dir::new("codes");
+    let whole = d.0.join("whole.zip");
+    let made = Command::new(EXE)
+        .args(["gen-sample", "--size-mb", "1", "--out"])
+        .arg(&whole)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let whole = std::fs::read(whole).unwrap();
+    let folder = d.0.join("empty-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let out = d.0.join("out");
+    let out = ["analyze", "--out", out.to_str().unwrap()];
+    for (path, reason) in [
+        (d.file("cut.zip", &whole[..whole.len() / 2]), "cut off"),
+        (d.file("zero.zip", b""), "empty (0 bytes)"),
+        (
+            d.file("text.zip", b"this is no archive\n"),
+            "not a ZIP file",
+        ),
+        (d.file("no-entries.zip", &empty_zip()), "holds no files"),
+        (folder, "holds no files"),
+        (d.file("zero.log", b""), "empty (0 bytes)"),
+    ] {
+        let (code, stdout, _) = run(&out, &[&path]);
+        assert_eq!(code, Some(3), "{path:?}: {stdout}");
+        let head = stdout.lines().next().unwrap_or_default();
+        assert!(head.starts_with("Nothing could be analysed"), "{head}");
+        assert!(head.contains(reason), "{head}");
+        assert!(!stdout.contains("No blockers"), "{stdout}");
+    }
+    // the drop mode, too
+    let text = d.0.join("text.zip");
+    let (code, _, _) = run(&[], &[&text]);
+    assert_eq!(code, Some(3));
+    // the records of the event logs and the search: the same
+    let (code, _, stderr) = run(&["events"], &[&text]);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("Nothing could be analysed"), "{stderr}");
+    let (code, stdout, stderr) = run(&["search"], &[&text, Path::new("1603")]);
+    assert_eq!(code, Some(3), "{stdout}{stderr}");
+
+    let good = d.file("AppWorkload.log", &line("[Win32App] lpExitCode 0"));
+    let bad = d.file(
+        "IntuneManagementExtension.log",
+        &line("[Win32App] lpExitCode 1603"),
+    );
+    let (code, stdout, _) = run(&out, &[&good]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(
+        stdout.starts_with("No blockers and no warnings"),
+        "{stdout}"
+    );
+    let (code, _, _) = run(&["events"], &[&good]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a package without event logs has none, that is no error"
+    );
+    // one input of two is not readable: the head says so
+    let (code, stdout, _) = run(&out, &[&good, &text]);
+    assert_eq!(code, Some(3), "{stdout}");
+    let head = stdout.lines().next().unwrap_or_default();
+    assert!(head.starts_with("No blockers and no warnings"), "{head}");
+    assert!(
+        head.contains("1 of 2 inputs could not be analysed: text.zip"),
+        "{head}"
+    );
+    // a blocker is one, whatever else was not readable
+    let (code, stdout, _) = run(&out, &[&bad, &text]);
+    assert_eq!(code, Some(1), "{stdout}");
+    let head = stdout.lines().next().unwrap_or_default();
+    assert!(head.contains("1603") && head.contains("text.zip"), "{head}");
+    // mistakes of the call
+    for (args, path) in [
+        (vec!["analyze"], d.0.join("missing.zip")),
+        (vec!["analyze", "--no-such-option"], good.clone()),
+        (vec!["analyze", "--format", "pdf"], good.clone()),
+    ] {
+        assert_eq!(run(&args, &[&path]).0, Some(2), "{args:?}");
+    }
+}

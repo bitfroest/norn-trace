@@ -174,7 +174,17 @@ norn-trace version
 - Drag & drop mode writes `<name>.norn-trace.html/.md/.json` next to the input
   and keeps the console open when started by double-click / drop. Without any
   argument it prints a short how-to.
-- Exit code `1` if blockers were found, `2` on usage errors.
+- Exit codes of `analyze` and of the drag & drop mode:
+
+  | Code | Meaning |
+  |---|---|
+  | `0` | every input was read, no blocker found (warnings are possible) |
+  | `1` | blockers found; the head also names an input that could not be read |
+  | `2` | the call is wrong, or a file is missing or cannot be written |
+  | `3` | no blocker found, but at least one input could not be analysed: cut off, empty, no archive, nothing readable in it. The report is written all the same and says why. JSON: `summary.analysed` is `false` when nothing at all could be read, `summary.not_analysed` lists the inputs with the reason |
+
+  `events` and `search` end with `3` when nothing could be read; `search` with `1`
+  when it finds nothing.
 - `--last-run`: only events since the last IME agent start (else last 24 h).
 - `--full`: keep every line of every text log (default: all IME/PSADT lines,
   MSI key lines plus the lines before each `Return value 3`, warnings/errors of

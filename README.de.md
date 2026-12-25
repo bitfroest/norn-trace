@@ -175,7 +175,17 @@ norn-trace version
 - Der Drag-&-Drop-Modus schreibt `<name>.norn-trace.html/.md/.json` neben die
   Eingabe und lässt die Konsole offen, wenn per Doppelklick oder Drop gestartet.
   Ohne Argument gibt er eine kurze Anleitung aus.
-- Exit-Code `1`, wenn Blocker gefunden wurden, `2` bei Bedienfehlern.
+- Exit-Codes von `analyze` und vom Drag-&-Drop-Modus:
+
+  | Code | Bedeutung |
+  |---|---|
+  | `0` | jede Eingabe gelesen, kein Blocker gefunden (Warnungen sind möglich) |
+  | `1` | Blocker gefunden; die Kopfzeile nennt auch eine Eingabe, die nicht lesbar war |
+  | `2` | Aufruf falsch, Datei fehlt oder lässt sich nicht schreiben |
+  | `3` | kein Blocker gefunden, aber mindestens eine Eingabe war nicht auswertbar: abgeschnitten, leer, kein Archiv, nichts Lesbares darin. Der Bericht wird trotzdem geschrieben und nennt den Grund. JSON: `summary.analysed` ist `false`, wenn gar nichts lesbar war, `summary.not_analysed` listet die Eingaben mit Grund |
+
+  `events` und `search` enden mit `3`, wenn nichts lesbar war; `search` mit `1`,
+  wenn es nichts findet.
 - `--last-run`: nur Ereignisse seit dem letzten Start des IME-Agents (sonst die
   letzten 24 h).
 - `--full`: jede Zeile jedes Textlogs behalten (Standard: alle IME/PSADT-Zeilen,

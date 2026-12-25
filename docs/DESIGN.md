@@ -34,7 +34,10 @@ needs a reason in its pull request.
    and by whether their component gave the evidence of an open finding. Never by
    a hard-coded provider or event ID.
 5. **Nothing disappears silently.** Every limit (groups, rows, bytes) reports
-   what it left out; unreadable input becomes a gap with its reason.
+   what it left out; unreadable input becomes a gap with its reason. An input
+   of which nothing could be read stands in the head as well (`report.rs`, one
+   sentence for every output), and the command line has an exit code for it: no
+   finding is a result only where something was read.
    The finished report is read once more (`check.rs`): what contradicts the
    rest of it is a gap, too. The check knows only the report, not how it was
    made. Texts are shortened with `model::cut`, which leaves tokens whole.

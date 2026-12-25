@@ -19,6 +19,11 @@ pub const MAX_SOURCE_LINES: usize = 5;
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
     pub verdict: String,
+    /// Something of the package could be read. If not, no finding says nothing
+    /// about the device.
+    pub analysed: bool,
+    /// The inputs nothing could be read from.
+    pub not_analysed: Vec<NotAnalysed>,
     /// The numbers of findings count main findings, see `belonging`.
     pub blockers: usize,
     pub warnings: usize,
@@ -44,6 +49,51 @@ pub struct Summary {
     /// The areas the package does not cover completely, in one line.
     pub coverage: String,
     pub duration_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NotAnalysed {
+    pub input: String,
+    pub reason: String,
+}
+
+/// Inputs that were not analysed named in the head; the others are counted.
+const MAX_NOT_ANALYSED: usize = 3;
+
+/// The head of a report without a single input that could be read.
+pub fn nothing_analysed(list: &[NotAnalysed]) -> String {
+    format!(
+        "Nothing could be analysed, this says nothing about the device: {}.",
+        with_reasons(list)
+    )
+}
+
+fn with_reasons(list: &[NotAnalysed]) -> String {
+    let mut l: Vec<String> = (list.iter().take(MAX_NOT_ANALYSED))
+        .map(|x| format!("{} ({})", x.input, x.reason))
+        .collect();
+    if list.len() > l.len() {
+        l.push(format!("{} more", list.len() - l.len()));
+    }
+    l.join("; ")
+}
+
+/// The inputs nothing could be read from, as the report names them.
+pub fn not_analysed(a: &Analysis, masked: bool) -> Vec<NotAnalysed> {
+    let out = |x: &crate::analyze::NotAnalysed| {
+        let name = file_name(x.input.trim_end_matches(['/', '\\']));
+        NotAnalysed {
+            input: match masked {
+                true => a.masker.mask_path(name),
+                false => name.to_string(),
+            },
+            reason: match masked {
+                true => a.masker.mask(&x.reason),
+                false => x.reason.clone(),
+            },
+        }
+    };
+    a.not_analysed.iter().map(out).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -670,7 +720,11 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         0 => String::new(),
         n => format!(" ({n} older or undated)"),
     };
-    let verdict = if blockers > 0 {
+    let not_analysed = not_analysed(a, masked);
+    let analysed = not_analysed.len() < a.inputs.len();
+    let verdict = if !analysed {
+        nothing_analysed(&not_analysed)
+    } else if blockers > 0 {
         let top: Vec<String> = main()
             .filter(|f| f.severity == Severity::Blocker)
             .take(3)
@@ -691,6 +745,18 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         )
     } else {
         "No blockers and no warnings in the available sources.".into()
+    };
+    // what is not in the numbers must not look as if it were fine
+    let verdict = if analysed && !not_analysed.is_empty() {
+        format!(
+            "{}. {} of {} inputs could not be analysed: {}.",
+            verdict.trim_end_matches('.'),
+            not_analysed.len(),
+            a.inputs.len(),
+            with_reasons(&not_analysed)
+        )
+    } else {
+        verdict
     };
     let times: Vec<usize> = a
         .events
@@ -754,6 +820,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
 
     let summary = Summary {
         verdict: m(&verdict),
+        analysed,
+        not_analysed,
         blockers,
         warnings,
         active_blockers,

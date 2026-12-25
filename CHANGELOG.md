@@ -60,6 +60,13 @@
   "Contradiction in this report".
 
 ### Changed
+- **A package that cannot be read no longer looks like a healthy device** (#129).
+  A ZIP that is cut off, an empty file, a file that is no archive, an archive or
+  folder without files and files without a single entry get a head of their own,
+  "Nothing could be analysed", with the reason in plain words, in the window, the
+  command line and all reports. New exit code `3`: no blocker found, but an input
+  could not be analysed. Of several inputs the readable ones are analysed, and the
+  head names the others. JSON: `summary.analysed`, `summary.not_analysed`.
 - MSI-RETURN-VALUE-3 counts failed installations, not lines: the first action
   that fails counts, `ExecuteAction` and `INSTALL` behind it are evidence. The
   assessment names the action (#115).

@@ -145,8 +145,17 @@ pub struct Cluster {
     pub codes: Vec<u32>,
 }
 
+/// An input nothing could be analysed of.
+#[derive(Debug, Clone)]
+pub struct NotAnalysed {
+    pub input: String,
+    pub reason: String,
+}
+
 pub struct Analysis {
     pub inputs: Vec<String>,
+    /// Those of them that say nothing, with the reason.
+    pub not_analysed: Vec<NotAnalysed>,
     pub events: Vec<Event>,
     pub flows: Vec<Flow>,
     pub subject: Vec<Option<String>>,
@@ -385,6 +394,18 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     };
     crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
     let parsed = parse_all(&bundle.files, &ctx, &opts.progress);
+    let read: Vec<bool> = parsed.iter().map(parse::Parsed::says_something).collect();
+    let failed: Vec<(String, String)> = (bundle.files.iter().zip(&parsed))
+        .filter_map(|(f, p)| Some((f.path.clone(), p.why_nothing()?)))
+        .collect();
+    let not_analysed = (bundle.inputs.iter())
+        .filter_map(|i| {
+            Some(NotAnalysed {
+                input: i.path.clone(),
+                reason: i.not_analysed(&bundle, &read, &failed)?,
+            })
+        })
+        .collect();
     for (f, mut p) in bundle.files.iter().zip(parsed) {
         if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
             clean.insert(std::sync::Arc::as_ptr(&f.data));
@@ -809,6 +830,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             .iter()
             .map(|p| p.display().to_string())
             .collect(),
+        not_analysed,
         events,
         flows: fr.flows,
         subject: fr.subject,

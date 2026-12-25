@@ -58,6 +58,30 @@ pub struct Parsed {
     pub secrets: crate::secrets::Hits,
 }
 
+impl Parsed {
+    /// The file held an entry, also one that is not kept, or a state the rules
+    /// read. The list of what was collected and a report file are none.
+    pub fn says_something(&self) -> bool {
+        !self.events.is_empty()
+            || self.filtered > 0
+            || self.span.is_some()
+            || self.dsreg.is_some()
+            || !(self.reg.is_empty() && self.apps.is_empty() && self.os.is_empty())
+    }
+
+    /// Why a file that was opened says nothing, where that is known.
+    pub fn why_nothing(&self) -> Option<String> {
+        if self.says_something() {
+            return None;
+        }
+        let undecoded = self.etl.as_ref().filter(|s| s.events() > 0);
+        (self.error.clone())
+            .or_else(|| undecoded.map(|s| format!("its {} events cannot be decoded", s.events())))
+            .or_else(|| (self.corrupt > 0).then(|| "the event log is damaged".into()))
+            .or_else(|| (self.undecoded > 0).then(|| "it is no text".into()))
+    }
+}
+
 fn etl_note(r: &etl::EtlResult) -> String {
     use crate::etw::Kind;
     if r.method == "tracerpt" {
@@ -416,6 +440,33 @@ pub fn parse_results_xml(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An event log whose records are all unremarkable was read: its time span
+    /// is all that is left of it. The same goes for the state of dsregcmd (#129).
+    #[test]
+    fn a_file_without_a_kept_entry_was_read() {
+        let t = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+        let quiet = Parsed {
+            span: Some((t, t)),
+            ..Default::default()
+        };
+        assert!(quiet.says_something());
+        assert_eq!(quiet.why_nothing(), None);
+        let state = Parsed {
+            dsreg: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(state.says_something());
+        assert!(!Parsed::default().says_something());
+        let damaged = Parsed {
+            corrupt: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            damaged.why_nothing().as_deref(),
+            Some("the event log is damaged")
+        );
+    }
 
     /// Mask off shows the line of the package for each entry, also when the
     /// clean text has fewer entries: a key takes the lines between its head

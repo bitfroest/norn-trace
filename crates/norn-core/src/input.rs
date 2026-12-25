@@ -8,7 +8,7 @@
 use crate::model::{Gap, GapKind};
 use crate::text::decode_name;
 use regex::Regex;
-use std::io::{Cursor, Read, Seek};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -350,10 +350,24 @@ fn safe_component(c: &str) -> String {
     s
 }
 
+/// What one input of the call brought into the bundle.
+#[derive(Debug, Clone)]
+pub struct InputPart {
+    /// Path as given.
+    pub path: String,
+    pub folder: bool,
+    /// Ranges of `Bundle::files` and `Bundle::gaps`.
+    pub files: std::ops::Range<usize>,
+    pub gaps: std::ops::Range<usize>,
+    /// Files in it that are of no known kind.
+    pub skipped: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Bundle {
     pub files: Vec<BundleFile>,
     pub gaps: Vec<Gap>,
+    pub inputs: Vec<InputPart>,
     /// Archives that were opened (path, kind, number of members).
     pub archives: Vec<(String, String, usize)>,
     /// Members that were skipped as irrelevant (count).
@@ -606,6 +620,7 @@ pub fn collect_into(
         if !p.exists() {
             return Err(format!("input not found: {}", p.display()));
         }
+        let (files, gaps, skipped) = (b.files.len(), b.gaps.len(), b.skipped);
         if p.is_dir() {
             walk_dir(p, p, &mut b);
         } else {
@@ -615,9 +630,70 @@ pub fn collect_into(
                 .unwrap_or_default();
             read_path_file(p, &name, &mut b, 0);
         }
+        b.inputs.push(InputPart {
+            path: p.display().to_string(),
+            folder: p.is_dir(),
+            files: files..b.files.len(),
+            gaps: gaps..b.gaps.len(),
+            skipped: b.skipped - skipped,
+        });
     }
     b.collector_texts();
     Ok(b)
+}
+
+impl InputPart {
+    /// Why nothing of this input could be analysed; none if something was.
+    /// `read`: per file of the bundle whether it held an entry or a state.
+    /// `failed`: path of a file that was opened and why it says nothing.
+    pub fn not_analysed(
+        &self,
+        b: &Bundle,
+        read: &[bool],
+        failed: &[(String, String)],
+    ) -> Option<String> {
+        if read[self.files.clone()].contains(&true) {
+            return None;
+        }
+        let files = &b.files[self.files.clone()];
+        // the input itself, a file in it or a file that was opened
+        let gaps = b.gaps[self.gaps.clone()].iter().map(|g| (&g.what, &g.why));
+        let failed = failed.iter().map(|(what, why)| (what, why));
+        let mut found = gaps
+            .chain(failed.filter(|x| files.iter().any(|f| f.path == *x.0)))
+            .map(|(what, why)| (what, why.strip_prefix(UNREADABLE).unwrap_or(why)));
+        let name = crate::report::file_name(&self.path);
+        if let Some((what, why)) = found.next() {
+            return Some(match (what == name, found.count()) {
+                (true, _) => why.to_string(),
+                (false, 0) => format!("{what}: {why}"),
+                (false, n) => format!("{what}: {why}; {n} more"),
+            });
+        }
+        Some(match files {
+            [] if self.skipped > 0 => "none of its files is of a kind that is read".into(),
+            [] if self.folder => "the folder holds no files".into(),
+            [] => "the archive holds no files".into(),
+            [f] if f.size == 0 && f.path == name => EMPTY.into(),
+            [_] => "1 file read, it holds no entry".into(),
+            l => format!("{} files read, none of them holds an entry", l.len()),
+        })
+    }
+}
+
+const EMPTY: &str = "the file is empty (0 bytes)";
+const UNREADABLE: &str = "unreadable: ";
+
+/// Why an archive cannot be opened, in plain words. `magic`: how a whole one of
+/// its kind begins.
+fn archive_error(kind: &str, magic: &[u8], head: &[u8], size: u64, err: &str) -> String {
+    if size == 0 {
+        EMPTY.into()
+    } else if !head.starts_with(magic) {
+        format!("it is not a {kind} file")
+    } else {
+        format!("the {kind} file is cut off or damaged ({err})")
+    }
 }
 
 fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
@@ -737,7 +813,7 @@ fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
         kind: GapKind::Damaged,
         sources: source_of(what),
         what: what.to_string(),
-        why: format!("unreadable: {err}"),
+        why: format!("{UNREADABLE}{err}"),
         impact: "content is missing from the analysis".into(),
     });
 }
@@ -756,7 +832,7 @@ fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
     });
 }
 
-fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usize) {
+fn read_zip<R: Read + Seek>(mut reader: R, logical: &str, b: &mut Bundle, depth: usize) {
     if depth >= MAX_DEPTH {
         b.gaps.push(Gap {
             kind: GapKind::NotRead,
@@ -767,10 +843,16 @@ fn read_zip<R: Read + Seek>(reader: R, logical: &str, b: &mut Bundle, depth: usi
         });
         return;
     }
+    let mut head = Vec::new();
+    let size = reader.seek(SeekFrom::End(0)).unwrap_or(0);
+    let _ = reader.rewind();
+    let _ = reader.by_ref().take(2).read_to_end(&mut head);
+    let _ = reader.rewind();
     let mut zip = match zip::ZipArchive::new(reader) {
         Ok(z) => z,
         Err(e) => {
-            gap_unreadable(b, logical, &format!("ZIP: {e}"));
+            let why = archive_error("ZIP", b"PK", &head, size, &e.to_string());
+            gap_unreadable(b, logical, &why);
             return;
         }
     };
@@ -965,7 +1047,10 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
                 kind: GapKind::Damaged,
                 sources: Vec::new(),
                 what: logical.into(),
-                why: format!("CAB unreadable: {e}"),
+                why: format!(
+                    "{UNREADABLE}{}",
+                    archive_error("CAB", b"MSCF", data, data.len() as u64, &e.to_string())
+                ),
                 impact: "archive content is missing from the analysis".into(),
             });
             return;

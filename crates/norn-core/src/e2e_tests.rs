@@ -1396,6 +1396,157 @@ fn findings_of_one_failed_installation_stand_together() {
     }
 }
 
+/// A package nothing could be read from is no healthy device, and every output
+/// says so in the same words (#129).
+#[test]
+fn a_package_that_cannot_be_read_is_not_a_healthy_device() {
+    let dir = tmp("not-analysed");
+    let file = |name: &str, data: &[u8]| {
+        let p = dir.join(name);
+        std::fs::write(&p, data).unwrap();
+        p
+    };
+    let log = "<![LOG[[Win32App] lpExitCode 0]LOG]!><time=\"10:00:01.0000000+000\" date=\"12-16-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n";
+    let whole = zip_with(&[("Logs/AppWorkload.log", log.repeat(50).into_bytes())]);
+    let folder = dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let good = file("good.zip", &whole);
+    let report = |inputs: Vec<PathBuf>, etl: bool| {
+        let a = analyze::run(&Options {
+            inputs,
+            etl,
+            ..Default::default()
+        })
+        .unwrap();
+        [true, false].map(|masked| checked_report(&a, masked))
+    };
+    let value = |r: &crate::report::Report| -> serde_json::Value {
+        serde_json::from_str(&crate::report::to_json(r)).unwrap()
+    };
+    let etl = zip_with(&[("trace.etl", synthetic_etl())]);
+    for (path, why) in [
+        (
+            file("cut.zip", &whole[..whole.len() / 2]),
+            "cut off or damaged",
+        ),
+        (file("zero.zip", b""), "the file is empty (0 bytes)"),
+        (
+            file("text.zip", &b"no archive\n".repeat(50)),
+            "not a ZIP file",
+        ),
+        (
+            file("text.cab", &b"no archive\n".repeat(50)),
+            "not a CAB file",
+        ),
+        (file("none.zip", &zip_with(&[])), "holds no files"),
+        (folder, "holds no files"),
+        (
+            file("other.zip", &zip_with(&[("a.png", vec![1, 2])])),
+            "none of its files is of a kind that is read",
+        ),
+        (
+            file(
+                "empty.zip",
+                &zip_with(&[("a.log", vec![]), ("b.log", vec![])]),
+            ),
+            "2 files read, none of them holds an entry",
+        ),
+        (file("zero.log", b""), "the file is empty (0 bytes)"),
+        (file("etl.zip", &etl), "not decoded"),
+    ] {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        for r in report(vec![path.clone()], name != "etl.zip") {
+            let head = &r.summary.verdict;
+            assert!(
+                head.starts_with("Nothing could be analysed"),
+                "{name}: {head}"
+            );
+            assert!(head.contains(&name) && head.contains(why), "{name}: {head}");
+            let json = value(&r);
+            let s = &json["summary"];
+            assert_eq!(s["analysed"], false, "{name}");
+            assert_eq!(s["not_analysed"][0]["input"], name.as_str());
+            assert_eq!(
+                s["not_analysed"][0]["reason"]
+                    .as_str()
+                    .map(|t| t.contains(why)),
+                Some(true)
+            );
+            let html = crate::render::html(&r);
+            assert!(
+                html.contains("<div class=\"verdict n\">Nothing could be analysed"),
+                "{name}"
+            );
+            assert!(!html.contains("No rule matched"), "{name}");
+            for text in [html, crate::render::markdown(&r), crate::render::llm(&r)] {
+                assert!(text.contains("Nothing could be analysed"), "{name}: {text}");
+                assert!(!text.contains("No blockers"), "{name}: {text}");
+            }
+        }
+    }
+    // everything was read: as before
+    for r in report(vec![good.clone()], true) {
+        let json = value(&r);
+        assert_eq!(json["summary"]["analysed"], true);
+        assert_eq!(json["summary"]["not_analysed"], serde_json::json!([]));
+        assert_eq!(
+            r.summary.verdict,
+            "No blockers and no warnings in the available sources."
+        );
+    }
+    // the rest of several inputs is analysed, and the head names what is not
+    for r in report(vec![good, dir.join("text.zip"), dir.join("zero.zip")], true) {
+        let json = value(&r);
+        assert_eq!(json["summary"]["analysed"], true);
+        assert_eq!(
+            json["summary"]["not_analysed"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(r.summary.verdict, "No blockers and no warnings in the available sources. 2 of 3 inputs could not be analysed: text.zip (it is not a ZIP file); zero.zip (the file is empty (0 bytes)).");
+        let html = crate::render::html(&r);
+        assert!(
+            html.contains("<div class=\"verdict w\">"),
+            "not the colour of a good result"
+        );
+    }
+}
+
+/// A log of information only was read, although none of its lines is kept.
+#[test]
+fn a_log_without_a_warning_was_read() {
+    let dir = tmp("only-information");
+    let p = dir.join("setup.log");
+    std::fs::write(&p, "2026-12-16 10:00:00 all is well\r\n").unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(a.events.is_empty());
+    let r = checked_report(&a, true);
+    assert!(
+        r.summary.verdict.starts_with("No blockers"),
+        "{}",
+        r.summary.verdict
+    );
+}
+
+/// A registry export has values and no entry, and it was read (#129).
+#[test]
+fn a_registry_export_alone_was_read() {
+    let p = tmp("only-registry").join("export.reg");
+    let text = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Contoso]\r\n\"Version\"=\"1.0\"\r\n";
+    std::fs::write(&p, text).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(a.events.is_empty());
+    let r = checked_report(&a, true);
+    assert!(r.summary.analysed && r.summary.not_analysed.is_empty());
+}
+
 /// A confirmed cause shows the line that confirms it, also with the sequences
 /// that fail behind the action (#115).
 #[test]

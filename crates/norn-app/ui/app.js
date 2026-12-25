@@ -541,7 +541,7 @@ function renderFindings() {
   out.push(group(gInfo, info.length, info.map(([f, i]) => findingCard(f, i)).join("")));
   const noise = bySev("noise");
   out.push(group(gNoise, noise.length, noise.map(([f, i]) => findingCard(f, i)).join("")));
-  $("finding-list").innerHTML = out.join("") || '<p class="muted">No findings.</p>';
+  $("finding-list").innerHTML = out.join("") || `<p class="muted">${report.summary.analysed ? "No findings." : "No findings, because nothing could be analysed."}</p>`;
 }
 $("finding-list").addEventListener("click", async (e) => {
   const cp = e.target.closest("[data-fcopy]");
