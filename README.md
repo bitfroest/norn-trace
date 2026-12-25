@@ -336,7 +336,11 @@ entry of the same operation counts, not one that is merely close in time. Where
 the package says two different things about the same thing, the report shows both
 with file and line.
 
-The `fix` of a rule is one text or a list of steps with effort and risk.
+The `fix` of a rule is one text or a list of steps with effort and risk. What the
+package answers already is shown with file, line and time instead of the step: the
+proxy of WinHTTP and of the user, the free space on the system drive, a restart
+since then, or an entry of the same installation. An answer has to be about the same
+device and user and close enough in time; in doubt the step stays and says why.
 The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step

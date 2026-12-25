@@ -96,8 +96,19 @@ needs a reason in its pull request.
      are listed in an answer is marked (`answered_by`) and shown there only; one side
      that a newer result replaced is not listed. `Remark` says what else has to be
      known, such as a newer attempt without a result.
-   - `fix` (`advice.rs`) is one text or a list of steps with `effort` and `risk`.
-     The report lists them with both. A rule with one text stays as it is.
+   - `fix` (`advice.rs`) is one text or a list of steps with `effort` and `risk`. A
+     step can name what answers it (`answered_by`) or facts it needs (`only_with`). An answer is an entry of the same
+     operation, judged as for hypotheses, or a fact (`advice/facts.rs`), and it
+     stands with its place instead of the step. In doubt the step stays and says
+     why: the package has more than one input, archive or host name; it knows more
+     than one user or was made with another account (settings of a user only); the
+     fact is further from the last entry of the finding than `within`, or on another
+     clock; the package says different things. A rule needs one step that nothing
+     can answer or hide, so a finding never ends up without advice.
+   - A setting in a file without times was read when the package was made. That moment
+     is the last time of the package, or later if the collector or the time of the
+     file says so. The output of `netsh winhttp show proxy` is taken while the file is
+     read, because its lines are no entries.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

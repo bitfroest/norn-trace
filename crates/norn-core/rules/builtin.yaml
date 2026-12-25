@@ -151,6 +151,7 @@
     - step: "Restart the device if the restart is still pending."
       effort: low
       risk: low
+      answered_by: { fact: restart-since }
     - step: "To change the behaviour, check the restart settings of the app in Intune (Device restart behavior; return code 3010 = Soft reboot); otherwise nothing has to be done."
       effort: low
       risk: low
@@ -446,9 +447,18 @@
       step: "Check how much space is free on the system drive."
       effort: low
       risk: none
+      answered_by: { fact: free-disk-space, within: 120 }
     - step: "Find out how much space the installer needs."
       effort: low
       risk: none
+      answered_by:
+        source: '^(msi|evtx:application)$'
+        regex: '(?i)Out of disk space -- Volume:[^\n]*required space:'
+        says: "The installer names the space it needs"
+        tests:
+          source: msi
+          answers: ["Error 1601. Out of disk space -- Volume: 'C:'; required space: 900000 KB; available space: 1200 KB. Free some disk space and retry."]
+          neither: ['Error 1601. Out of disk space -- Volume: C:', 'Disk space check passed']
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
   tests:
@@ -513,14 +523,21 @@
         confirms: ['error 0x80070070']
         neither: ['error 0x80070005']
   fix:
+    - &net_which
+      step: "Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well."
+      effort: low
+      risk: none
+      only_with: [winhttp-direct, user-proxy-set]
     - &net_winhttp
       step: "Check which proxy WinHTTP has on the device (netsh winhttp show proxy)."
       effort: low
       risk: none
+      answered_by: { fact: winhttp-proxy }
     - &net_user
       step: "Check which proxy or proxy script the user has set."
       effort: low
       risk: none
+      answered_by: { fact: user-proxy }
     - &net_intune
       step: "Check from the device that the content servers of Intune can be reached, without SSL inspection on the way."
       effort: medium
@@ -568,6 +585,7 @@
   network: true
   cause: "The connection to the download server timed out (WinINet 12002)."
   fix:
+    - *net_which
     - *net_winhttp
     - *net_user
     - *net_intune
@@ -596,6 +614,7 @@
   confidence: possible
   cause: "The component named in the title waited for a server and got no answer in time (12002). The line says which service it was; it is not a download of an app."
   fix:
+    - *net_which
     - *net_winhttp
     - *net_user
     - step: "See whether the times fall together with other network errors (no connection, VPN, sleep)."
@@ -625,6 +644,7 @@
   confidence: probable
   cause: "The device did not reach the MDM service: no network, sleep, VPN or proxy at that time. During this time it got no policies and apps."
   fix:
+    - *net_which
     - *net_winhttp
     - *net_user
     - step: "Check the connection to the Intune endpoints from the device, if no later sync succeeds."
@@ -983,6 +1003,7 @@
     regex: '(?i)(Web Exception occurs when sending network request|Non-retriable web exception)'
   cause: "The Intune Management Extension received an error from the service or could not reach it."
   fix:
+    - *net_which
     - *net_winhttp
     - *net_user
     - step: "If it recurs, check from the device that the Intune endpoints can be reached."
@@ -1126,6 +1147,7 @@
   network: true
   cause: "The update scan (WSUS/Windows Update for Business/Store) ended with an error. Common causes: proxy/firewall (0x8024402C, 0x80072EE2), service endpoint unreachable, corrupted database (0x8024A000)."
   fix:
+    - *net_which
     - *net_winhttp
     - *net_user
     - step: "Look up the code in the explanation, then check that the device reaches its update service."
@@ -1165,6 +1187,7 @@
     - *wu_net
     - *disk_code
   fix:
+    - *net_which
     - *net_winhttp
     - *net_user
     - *disk_look
@@ -1567,6 +1590,7 @@
     - step: "Collect the System event log as well (6005, 6006, 1074)."
       effort: low
       risk: none
+      answered_by: { fact: system-log }
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
 

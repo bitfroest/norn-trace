@@ -28,6 +28,8 @@ pub const KEEP_ALL: &[&str] = &[
 
 #[derive(Debug, Default)]
 pub struct Parsed {
+    /// Settings of the device that can answer a step ([`crate::advice`]).
+    pub settings: crate::advice::facts::Noted,
     pub events: Vec<Event>,
     pub kind: String,
     pub note: String,
@@ -374,6 +376,7 @@ fn parse_inner(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx, source: String, p:
             if crate::coords::looks_like_msinfo(&f.path, &text) {
                 p.facts = crate::coords::from_msinfo(&text);
             }
+            p.settings = crate::advice::facts::winhttp(&f.path, &text);
             let src = if plain::is_msi_log(&text) {
                 "msi".to_string()
             } else {

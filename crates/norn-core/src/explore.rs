@@ -394,7 +394,7 @@ pub fn row_detail(a: &Analysis, v: &FileView, pos: usize, masked: bool) -> Optio
                 title: r.title.clone(),
                 cause: r.cause.clone(),
                 fix: r.fix.text(),
-                advice: crate::advice::build(a, k).rows,
+                advice: crate::advice::build(a, k, masked).rows,
                 refs: r.refs.clone(),
                 // report::build keeps the order of `hits`
                 finding: Some(k),

@@ -8,6 +8,15 @@
   have exit code 1603, the failed action of the Windows Installer, the hotpatch
   problem and Patch My PC. A rule with one text stays as it is, also in your own rule
   files. A faulty list is refused when the rules are loaded, with rule, step and reason.
+- **What the package answers is not asked again** (#49). A step can say what answers it:
+  a fact (proxy of WinHTTP, proxy of the user, free space on the system drive, a start
+  of Windows since then, a System event log that covers the time) or an entry of the
+  same installation. The report then shows the answer with file, line and time instead
+  of the advice. It counts only for the same device, the same user where it is about
+  one, and close enough to the failure; else the step stays and says why. With no
+  proxy for WinHTTP and one for the user, a failed connection leads to the question
+  which of them the service uses. The output of `netsh winhttp show proxy` is read
+  for this; its lines were left out before.
   The JSON report has them as `advice` of a finding, `fix` is still the text of the rule.
 - **The JSON report says what the time of an entry rests on** (#51): `time_basis`
   at each line of evidence, in `timeline` and in `key_events`. `stated`: the entry

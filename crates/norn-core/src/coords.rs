@@ -93,6 +93,16 @@ impl Facts {
             .min_by_key(|f| f.prio)
     }
 
+    /// How many devices the sources name.
+    pub fn hosts(&self) -> usize {
+        let short = |f: &Fact| Some(f.value.split('.').next()?.to_lowercase());
+        let names = self.all.iter().filter(|f| f.key == "host");
+        names
+            .filter_map(short)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
+
     /// Final list in display order. A host name with dots is split into the
     /// short name (`host`) and the full name (`fqdn`).
     pub fn resolve(&self) -> Vec<Coord> {

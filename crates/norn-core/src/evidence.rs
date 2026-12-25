@@ -85,8 +85,27 @@ pub struct Hypothesis {
     rules_out: Option<Rule>,
 }
 
+impl Hypothesis {
+    /// A question that only an entry with this pattern answers ([`crate::advice`]).
+    pub(crate) fn confirmed_by(pattern: Rule, before: i64, after: i64) -> Hypothesis {
+        Hypothesis {
+            def: HypothesisDef {
+                text: String::new(),
+                refs: Vec::new(),
+                confirmed_by: None,
+                ruled_out_by: None,
+                before,
+                after,
+                tests: Default::default(),
+            },
+            confirms: Some(pattern),
+            rules_out: None,
+        }
+    }
+}
+
 /// A pattern as a rule of its own, so that it reads a line as every rule does.
-fn pattern(id: &str, m: &MatchSpec) -> Result<Rule, String> {
+pub(crate) fn pattern(id: &str, m: &MatchSpec) -> Result<Rule, String> {
     let mut def: RuleDef = serde_yaml::from_str("{ id: x, severity: warning, title: x }")
         .map_err(|e| format!("{id}: {e}"))?;
     (def.id, def.matcher) = (id.into(), Some(m.clone()));

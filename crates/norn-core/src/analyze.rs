@@ -226,6 +226,10 @@ pub struct Analysis {
     pub restarts: crate::restarts::Restarts,
     /// Per hit what the entries say about the hypotheses of its rule.
     pub judged: Vec<Option<crate::evidence::Judged>>,
+    /// Per hit and step of its rule the entries that answer it.
+    pub answering: Vec<Vec<crate::advice::Entries>>,
+    /// Settings of the device that answer a step.
+    pub facts: crate::advice::facts::Facts,
     /// What the package says in two ways.
     pub contradictions: Vec<crate::contradict::Found>,
     /// Questions several sources answer, and which one is followed.
@@ -397,6 +401,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // the bytes of the text files without a secret; the tree shares them
     let mut clean = std::collections::HashSet::new();
     let mut signs = crate::together::Signs::default();
+    let mut settings: Vec<crate::advice::facts::Noted> = Vec::new();
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
     let mut etl_agg = EtlAggregate::default();
@@ -472,6 +477,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
         crate::secrets::add_hits(&mut secrets, std::mem::take(&mut p.secrets));
         signs.extend(std::mem::take(&mut p.signs));
+        settings.push(std::mem::take(&mut p.settings));
         if f.kind == FileKind::Etl {
             etl_count += 1;
             if let Some(st) = &p.etl {
@@ -670,6 +676,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                     s.rule = (rule.offset(s.local).fits(s.offset_min)).then(|| rule.clone());
                 }
             }
+            let made = (stated.iter()).find(|s| crate::collector::is_system(&f.path, &s.root));
+            settings.push(crate::advice::facts::noted(&f.path, &text, made));
             let of =
                 |p: &&mut crate::restarts::Facts| crate::collector::is_system(&f.path, &p.root);
             if let Some(p) = noted.iter_mut().find(of) {
@@ -824,6 +832,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             literals.push((k, v));
         }
     }
+    let hosts = facts.hosts();
     let mut coords = facts.resolve();
     if tz.local_only {
         for c in coords.iter_mut().filter(|c| c.key != "collected") {
@@ -913,16 +922,31 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::action::apply(&rules, &attempts, &mut hits);
     crate::action::sort(&mut hits);
     phase("assessment", &mut t);
-    let judged = crate::evidence::judge(
-        &crate::evidence::Package {
-            rules: &rules,
-            events: &events,
-            flows: &fr.flows,
-            subject: &fr.subject,
-            attempts: &attempts,
-        },
-        &hits,
-    );
+    let of_package = crate::evidence::Package {
+        rules: &rules,
+        events: &events,
+        flows: &fr.flows,
+        subject: &fr.subject,
+        attempts: &attempts,
+    };
+    let judged = crate::evidence::judge(&of_package, &hits);
+    let answering = crate::advice::entries(&of_package, &hits);
+    let settings = crate::advice::facts::Facts::read(crate::advice::facts::Input {
+        rules: &rules,
+        hits: &hits,
+        events: &events,
+        flows: &fr.flows,
+        noted: settings,
+        collected: stated.len(),
+        files: sources.iter().map(|s| s.file.as_str()).collect(),
+        inputs: opts.inputs.len(),
+        hosts,
+        end,
+        made: (stated.iter())
+            .map(|s| s.local.and_utc() - Duration::minutes(s.offset_min.into()))
+            .max(),
+        mtimes: &bundle.mtimes,
+    });
     phase("evidence", &mut t);
 
     let noise_hit: std::collections::HashSet<usize> = hits
@@ -1029,6 +1053,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         pmpc,
         restarts,
         judged,
+        answering,
+        facts: settings,
         contradictions,
         answers,
     };

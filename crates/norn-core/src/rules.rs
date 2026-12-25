@@ -562,6 +562,7 @@ pub fn self_test(rules: &[Rule]) -> Vec<String> {
         }
     }
     fails.extend(rules.iter().flat_map(crate::evidence::self_test));
+    fails.extend(rules.iter().flat_map(crate::advice::self_test));
     fails
 }
 

@@ -336,6 +336,11 @@ Sagt das Paket über dieselbe Sache zweierlei, zeigt der Bericht beides mit Date
 Zeile.
 
 `fix` einer Regel ist ein Text oder eine Liste von Schritten mit Aufwand und Risiko.
+Was das Paket schon beantwortet, steht mit Datei, Zeile und Zeit anstelle des
+Schritts: der Proxy von WinHTTP und des Benutzers, der freie Platz auf dem
+Systemlaufwerk, ein Neustart seither oder ein Eintrag derselben Installation. Eine
+Antwort muss dasselbe Gerät und denselben Benutzer betreffen und zeitlich nahe genug
+sein; im Zweifel bleibt der Schritt stehen und sagt, warum.
 Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt

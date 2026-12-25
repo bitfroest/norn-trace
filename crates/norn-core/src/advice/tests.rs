@@ -1,14 +1,27 @@
-//! Whole packages: the advice of a finding.
+//! Whole packages: what the package answers, what stays to do, and in which order.
 //! Read from the JSON report, as a user of it does.
 
 use crate::analyze::{self, Analysis, Options};
-use crate::evidence::judge_tests::run;
-use serde_json::Value;
+use crate::evidence::judge_tests::{line, run};
+use crate::model::{Event, TzBasis};
+use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+const OTHER: &str = "11111111-aaaa-4bbb-8ccc-000000000002";
 const LOG: &str = "Logs/IME/AppWorkload.log";
+const NETSH: &str = "(40) Command windir_system32_netsh_exe_winhttp_show_proxy output.log";
+const DIRECT: &str =
+    "\r\nCurrent WinHTTP proxy settings:\r\n\r\n    Direct access (no proxy server).\r\n\r\n";
+const PAC: &str = "Resolved autoconfiguration url=https://proxy.contoso.example/a.pac";
+const TIMEOUT: &str = "DO download failed with 0x80072EE2";
+const ANSWERED: &str = "Answered by the package";
+const ASSUMED: &str = "Next step";
+const MISSING: &str = "The package does not say it.";
+const WINHTTP: &str = "Check which proxy WinHTTP has";
+const USER: &str = "Check which proxy or proxy script the user has";
+const WHICH: &str = "Find out whether the service behind this entry uses WinHTTP";
 
 /// Each list of files is an input of its own.
 fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {
@@ -49,6 +62,9 @@ fn json_of(a: &Analysis) -> Value {
     assert_eq!(crate::check::contradictions(&r), []);
     serde_json::from_str(&crate::report::to_json(&r)).unwrap()
 }
+fn one(files: Vec<(&str, String)>) -> Value {
+    json_of(&analyse("", &[files]))
+}
 fn finding<'a>(r: &'a Value, rule: &str) -> &'a Value {
     let list = r["findings"].as_array().unwrap();
     (list.iter().find(|f| f["rule_id"] == rule)).unwrap_or_else(|| panic!("{rule} is no finding"))
@@ -62,6 +78,294 @@ fn rows(r: &Value, rule: &str) -> Vec<(String, String)> {
         .iter())
     .map(|x| (s(&x["label"]), s(&x["text"])))
     .collect()
+}
+fn with<'a>(rows: &'a [(String, String)], text: &str) -> Option<&'a (String, String)> {
+    rows.iter().find(|x| x.1.contains(text))
+}
+/// The label of the step with this text, which has to end with `why`.
+fn asked<'a>(rows: &'a [(String, String)], text: &str, why: &str) -> &'a str {
+    let x = with(rows, text).unwrap_or_else(|| panic!("{text} is gone: {rows:#?}"));
+    assert!(x.1.ends_with(why), "{}", x.1);
+    &x.0
+}
+fn timeout() -> String {
+    run(APP, 20, 10, &[TIMEOUT])
+}
+fn system(more: Value, at: &str) -> Vec<(&'static str, String)> {
+    let mut v = json!({"device": {"hostname": "PC-4711"}});
+    for (k, x) in more.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    let log = json!({"engine": "norn-collect", "generated": at, "steps": [], "files": []});
+    vec![
+        ("collector-log.json", log.to_string()),
+        ("system.json", v.to_string()),
+    ]
+}
+
+// ---- the examples of the issue
+
+#[test]
+fn a_timeout_next_to_two_proxy_settings_asks_which_one_is_used() {
+    let log = timeout() + &line(20, "10:05:00", PAC);
+    let r = one(vec![(LOG, log), (NETSH, DIRECT.into())]);
+    let list = rows(&r, "DOWNLOAD-TIMEOUT");
+    let answers: Vec<&str> = (list.iter().filter(|x| x.0 == ANSWERED))
+        .map(|x| x.1.as_str())
+        .collect();
+    assert_eq!(answers.len(), 2, "{list:#?}");
+    assert!(
+        answers[0].starts_with("WinHTTP has no proxy server (direct access) ("),
+        "{answers:?}"
+    );
+    assert!(answers[0].contains(":4, as it was when the package was made)"));
+    assert!(answers[1].starts_with("A proxy script is set: https://"));
+    assert!(answers[1].contains("AppWorkload.log:") && answers[1].contains("2026-12-20 10:05:00"));
+    // the name of the proxy is masked
+    assert!(!r.to_string().contains("proxy.contoso.example"));
+    // the next step is what the settings leave open, and no check that is done
+    assert_eq!(list[2].0, ASSUMED);
+    assert!(list[2].1.starts_with(WHICH), "{list:#?}");
+    assert!(with(&list, WINHTTP).is_none() && with(&list, USER).is_none());
+    let advice = &finding(&r, "DOWNLOAD-TIMEOUT")["advice"];
+    assert_eq!(advice["answered"].as_array().unwrap().len(), 2);
+}
+
+const NEWER: &str = "=== Verbose logging started: 20.12.2026  10:03:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\System32\\msiexec.exe ===\nMSI (s) (A0:B0) [10:03:04:000]: Product: Contoso Agent -- TEXT\n\nAction ended 10:03:05: LaunchConditions. Return value 3.\nAction ended 10:03:05: INSTALL. Return value 3.\nMSI (s) (A0:B0) [10:03:06:000]: MainEngineThread is returning 1603\n=== Verbose logging stopped: 20.12.2026  10:03:07 ===\n";
+// ---- when an answer counts
+
+#[test]
+fn what_the_package_does_not_say_is_asked() {
+    let list = rows(&one(vec![(LOG, timeout())]), "DOWNLOAD-TIMEOUT");
+    assert!(with(&list, WHICH).is_none());
+    assert_eq!(asked(&list, WINHTTP, MISSING), ASSUMED);
+    assert_eq!(asked(&list, USER, MISSING), ASSUMED);
+    assert!(list.iter().all(|x| x.0 != ANSWERED));
+    // one of the two: only the other one is asked for
+    let list = rows(
+        &one(vec![(LOG, timeout()), (NETSH, DIRECT.into())]),
+        "DOWNLOAD-TIMEOUT",
+    );
+    assert!(with(&list, WINHTTP).is_none() && with(&list, WHICH).is_none());
+    asked(&list, USER, MISSING);
+}
+
+#[test]
+fn a_setting_from_long_after_the_failure_answers_nothing() {
+    let old = "not for the time of the last entry.";
+    // the package was made three days later
+    let log = timeout() + &line(23, "10:00:00", "Something else");
+    let list = rows(
+        &one(vec![(LOG, log), (NETSH, DIRECT.into())]),
+        "DOWNLOAD-TIMEOUT",
+    );
+    assert_eq!(asked(&list, WINHTTP, old), ASSUMED);
+    // the logs end with the failure, and the file is from days later
+    let netsh = format!("!{NETSH}");
+    let files = vec![(LOG, timeout()), (netsh.as_str(), DIRECT.into())];
+    asked(&rows(&one(files), "DOWNLOAD-TIMEOUT"), WINHTTP, old);
+    // the collector says that the package is from days later
+    let mut files = system(json!({}), "2026-12-24 11:00:00 +00:00");
+    files.extend([(LOG, timeout()), (NETSH, DIRECT.into())]);
+    asked(&rows(&one(files), "DOWNLOAD-TIMEOUT"), WINHTTP, old);
+    // an entry with a time of its own
+    let log = timeout() + &line(23, "10:00:00", PAC);
+    let list = rows(&one(vec![(LOG, log)]), "DOWNLOAD-TIMEOUT");
+    asked(&list, USER, old);
+}
+
+#[test]
+fn a_setting_of_another_device_answers_nothing() {
+    let r = json_of(&analyse(
+        "",
+        &[vec![(LOG, timeout())], vec![(NETSH, DIRECT.into())]],
+    ));
+    let list = rows(&r, "DOWNLOAD-TIMEOUT");
+    asked(&list, WINHTTP, "it may be about another device.");
+    // two names in one package
+    let mut files = system(json!({}), "2026-12-20 11:00:00 +00:00");
+    let dsreg = "\r\n| Device State |\r\n\r\n             AzureAdJoined : YES\r\n               Device Name : PC-0815.contoso.example\r\n";
+    files.extend([
+        (LOG, timeout()),
+        (NETSH, DIRECT.into()),
+        (
+            "(31) Command windir_system32_Dsregcmd_exe_status output.log",
+            dsreg.into(),
+        ),
+    ]);
+    let list = rows(&one(files), "DOWNLOAD-TIMEOUT");
+    asked(&list, WINHTTP, "it may be about another device.");
+}
+
+#[test]
+fn a_setting_of_a_user_answers_only_where_one_user_is_known() {
+    let session = |time: &str, n: u32| {
+        line(20, time, &format!("[Win32App] ..................... Processing user session {n}, userId: 22222222-aaaa-4bbb-8ccc-{n:012}, userSID:  ..................... "))
+    };
+    let two = session("09:59:00", 1)
+        + &timeout()
+        + &session("10:20:00", 2)
+        + &run(OTHER, 20, 11, &[])
+        + &line(20, "12:00:00", PAC);
+    let list = rows(
+        &one(vec![(LOG, two), (NETSH, DIRECT.into())]),
+        "DOWNLOAD-TIMEOUT",
+    );
+    asked(&list, USER, "it knows more than one user.");
+    // the setting of the device does not depend on a user
+    assert!(with(&list, WINHTTP).is_none() && with(&list, WHICH).is_none());
+    // the package was made with another account
+    let proxy = json!({"ProxyEnable": 1, "ProxyServer": "proxy.contoso.example:8080"});
+    let of = |who: &str| {
+        let more = json!({"network": {"user_proxy": proxy}, "user": {"process_user": format!("CONTOSO\\{who}"), "console_user": "CONTOSO\\erika"}});
+        let mut files = system(more, "2026-12-20 11:00:00 +00:00");
+        files.push((LOG, timeout()));
+        rows(&one(files), "DOWNLOAD-TIMEOUT")
+    };
+    asked(&of("admin7"), USER, "it knows more than one user.");
+    let list = of("erika");
+    let answer = with(&list, "The user has the proxy ").unwrap();
+    assert!(
+        answer.0 == ANSWERED
+            && !answer.1.contains("contoso")
+            && answer
+                .1
+                .ends_with("(system.json, noted 2026-12-20 11:00:00 UTC+00:00)."),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn two_settings_that_differ_answer_nothing() {
+    let other = "\r\nCurrent WinHTTP proxy settings:\r\n\r\n    Proxy Server(s) :  proxy.contoso.example:8080\r\n";
+    let files = vec![
+        (LOG, timeout()),
+        (NETSH, DIRECT.into()),
+        ("Logs/Other/netsh_winhttp_show_proxy.log", other.to_string()),
+    ];
+    let list = rows(&one(files), "DOWNLOAD-TIMEOUT");
+    asked(
+        &list,
+        WINHTTP,
+        "The package says different things about it.",
+    );
+}
+
+#[test]
+fn the_free_space_counts_only_shortly_after_the_failure() {
+    let free = json!({"hardware": {"disks": [{"drive": "D:", "free_gb": 500.0}, {"drive": "C:", "free_gb": 4.2, "free_pct": 3.0}]}});
+    let full = run(APP, 20, 10, &["Error 0x80070070 while unzipping"]);
+    let of = |log: String, at: &str| {
+        let mut files = system(free.clone(), at);
+        files.push((LOG, log));
+        rows(&one(files), "DISK-FULL")
+    };
+    const LOOK: &str = "Check how much space is free";
+    let list = of(full.clone(), "2026-12-20 11:00:00 +00:00");
+    let answer = with(&list, "C: had 4.2 GB free (3 %)").unwrap();
+    assert_eq!(answer.0, ANSWERED);
+    assert!(with(&list, LOOK).is_none());
+    let first = list.iter().find(|x| x.0 != ANSWERED).unwrap();
+    assert!(first.1.starts_with("Free space on the system drive"));
+    // three hours later there can be more or less of it
+    let list = of(full, "2026-12-20 13:10:00 +00:00");
+    asked(&list, LOOK, "not for the time of the last entry.");
+}
+
+#[test]
+fn a_time_without_a_zone_is_not_compared_with_one_that_has_it() {
+    let local = timeout().replace("+000", "");
+    let files = vec![(LOG, local), (NETSH, DIRECT.into())];
+    // all of it is the local time of the device
+    let list = rows(&one(files.clone()), "DOWNLOAD-TIMEOUT");
+    assert!(with(&list, WINHTTP).is_none());
+    // the end of the package is known in UTC, the failure is not
+    let mut files = files;
+    let other = "2026-12-20T10:05:00Z ERROR the service failed\r\n";
+    files.push(("Logs/Other/service.log", other.into()));
+    let list = rows(&one(files), "DOWNLOAD-TIMEOUT");
+    asked(&list, WINHTTP, "not for the time of the last entry.");
+}
+
+#[test]
+fn only_an_entry_of_the_same_installation_answers_a_step() {
+    const LOOK: &str = "Find out how much space the installer needs";
+    let says = "Error 1601. Out of disk space -- Volume: 'C:'; required space: 900000 KB; available space: 1200 KB. Free some disk space and retry.";
+    let full = "Error 0x80070070 while unzipping";
+    let of = |app: &str| {
+        // the installer writes into the log of the attempt that names it
+        let hour = if app == APP { 10 } else { 11 };
+        let mut log = run(APP, 20, 10, &[full]) + &run(OTHER, 20, 11, &[]);
+        let at = format!("time=\"{hour}:09:00.0000000+000\"");
+        let exit = format!("<![LOG[[Win32App] lpExitCode 1603]LOG]!><{at}");
+        assert!(log.contains(&exit));
+        log = log.replace(&exit, &exit.replace("1603]", "1603, log ContosoAgent.log]"));
+        let msi = NEWER
+            .replace("TEXT", says)
+            .replace("[10:", &format!("[{hour}:"))
+            .replace(" 10:", &format!(" {hour}:"));
+        rows(
+            &one(vec![
+                (LOG, log.replace("+000", "")),
+                ("Logs/IME/ContosoAgent.log", msi),
+            ]),
+            "DISK-FULL",
+        )
+    };
+    let list = of(APP);
+    let answer = with(&list, "required space: 900000 KB").unwrap_or_else(|| panic!("{list:#?}"));
+    assert_eq!(answer.0, ANSWERED);
+    assert!(answer
+        .1
+        .starts_with("The installer names the space it needs: ContosoAgent.log:"));
+    assert!(with(&list, LOOK).is_none());
+    asked(&of(OTHER), LOOK, MISSING);
+}
+
+// ---- restarts
+
+/// A start of Windows at this hour of 20 December, in an event log from 08:00 on.
+fn started(a: &mut Analysis, hour: u32) {
+    let at = |h: u32| {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        day.and_hms_opt(h, 0, 0).unwrap().and_utc()
+    };
+    let mut e = Event::new("evtx:system", "System.evtx", 7, "start".into());
+    (e.component, e.thread) = ("Microsoft-Windows-Kernel-General".into(), "12".into());
+    (e.utc, e.local, e.tz) = (
+        Some(at(hour)),
+        Some(at(hour).naive_utc()),
+        TzBasis::Explicit,
+    );
+    (e.offset_min, e.idx) = (Some(0), a.events.len());
+    a.events.push(e);
+    a.subject.push(None);
+    a.log_spans.push(("evtx:system".into(), at(8), at(18)));
+}
+
+#[test]
+fn a_restart_that_took_place_is_not_asked_for() {
+    const AGAIN: &str = "Restart the device if the restart is still pending";
+    let log = run(APP, 20, 10, &[]).replace("1603", "3010");
+    let of = |hour: Option<u32>| {
+        let mut a = analyse("", &[vec![(LOG, log.clone())]]);
+        if let Some(h) = hour {
+            started(&mut a, h);
+        }
+        let r = crate::report::build(&a, true);
+        rows(&serde_json::to_value(&r).unwrap(), "WIN32-EXIT-3010")
+    };
+    let list = of(Some(11));
+    let answer = with(&list, "Windows was started again at 2026-12-20 11:00:00").unwrap();
+    assert!(
+        answer.0 == ANSWERED && answer.1.contains("#7)"),
+        "{answer:?}"
+    );
+    assert!(with(&list, AGAIN).is_none());
+    // one before the installation is none
+    let list = of(Some(9));
+    asked(&list, AGAIN, "no start of Windows after the last entry.");
+    asked(&of(None), AGAIN, MISSING);
 }
 
 // ---- the list itself
@@ -93,13 +397,76 @@ fn a_faulty_list_is_refused_with_its_reason() {
         ("[{ step: a, effort: low }]".into(), "risk"),
         ("[{ step: a, effort: little, risk: none }]".into(), "little"),
         (format!("[{ok}, {ok}]"), "there twice"),
-        (
-            "[{ step: a, effort: low, risk: none, answerd_by: { fact: system-log } }]".into(),
-            "answerd_by",
-        ),
+        ("[{ step: a, effort: low, risk: none, answerd_by: { fact: system-log } }]".into(), "answerd_by"),
+        ("[{ step: a, effort: low, risk: none, answered_by: { fact: weather } }]".into(), "weather"),
+        ("[{ step: a, effort: low, risk: none, answered_by: { fact: system-log } }]".into(), "nothing may be left"),
+        (format!("[{ok}, {{ step: b, effort: low, risk: none, answered_by: {{ regex: 'a*', says: s }} }}]"), "matches every line"),
+        (format!("[{ok}, {{ step: b, effort: low, risk: none, answered_by: {{ regex: 'abc' }} }}]"), "says"),
+        (format!("[{ok}, {{ step: b, effort: low, risk: none, answered_by: {{ }} }}]"), "either fact or regex"),
     ] {
         let e = crate::rules::parse_rules(&rule(&fix)).err();
         let e = e.unwrap_or_else(|| panic!("{fix} is taken"));
         assert!(e.contains(why), "{fix}: {e}");
     }
+}
+
+#[test]
+fn every_output_has_the_same_words_and_masks_before_it_cuts() {
+    let long = "x".repeat(190);
+    let rule = r"
+- id: T-ASK
+  severity: warning
+  action: 'yes'
+  title: T
+  cause: C
+  match: { source: appworkload, regex: 'lpExitCode 1603' }
+  fix:
+    - { step: 'Do <this>', effort: low, risk: none }
+    - step: Ask
+      effort: low
+      risk: none
+      answered_by: { regex: 'ANSWER', says: It says, tests: { answers: ['ANSWER'] } }
+  tests: { match: ['lpExitCode 1603'] }
+";
+    let answer = format!("ANSWER {long} C:\\Users\\erika.muster\\setup.exe");
+    let a = analyse(rule, &[vec![(LOG, run(APP, 20, 10, &[&answer]))]]);
+    let r = json_of(&a);
+    let list = rows(&r, "T-ASK");
+    assert_eq!(list.len(), 2);
+    assert!(list[0].1.starts_with("It says: AppWorkload.log:2, "));
+    let report = crate::report::build(&a, true);
+    let (md, llm) = (
+        crate::render::markdown(&report),
+        crate::render::llm(&report),
+    );
+    let html = crate::render::html(&report);
+    for (label, text) in &list {
+        let row = format!("- **{label}:** {}", crate::render::md_text(text));
+        assert!(md.contains(&row) && llm.contains(&row), "{row}");
+        assert!(html.contains(&format!("<b>{label}:</b> {}<br>", crate::render::esc(text))));
+    }
+    // half of the name stands behind the cut
+    for text in [&md, &llm, &html, &r.to_string()] {
+        assert!(!text.contains("erika"));
+    }
+}
+
+#[test]
+fn a_row_of_the_explorer_says_what_the_finding_says() {
+    let log = timeout() + &line(20, "10:05:00", PAC);
+    let a = analyse("", &[vec![(LOG, log), (NETSH, DIRECT.into())]]);
+    let r = crate::report::build(&a, true);
+    let f = (r.findings.iter()).find(|f| f.rule_id == "DOWNLOAD-TIMEOUT");
+    let f = f.unwrap();
+    let (id, at) = crate::explore::locate_event(&a, f.evidence[0].event).unwrap();
+    let v = crate::explore::open(&a, id, true).unwrap();
+    let pos = v.rows.iter().position(|x| x.line == at).unwrap();
+    let d = crate::explore::row_detail(&a, &v, pos, true).unwrap();
+    let d = serde_json::to_value(&d).unwrap();
+    let list = d["findings"].as_array().unwrap();
+    let row = (list.iter()).find(|x| x["rule_id"] == "DOWNLOAD-TIMEOUT");
+    let all = serde_json::to_value(f).unwrap();
+    let of = &row.unwrap()["advice"];
+    assert!(of.as_array().is_some_and(|l| l.len() > 2));
+    assert_eq!(*of, all["advice"]["rows"]);
 }
