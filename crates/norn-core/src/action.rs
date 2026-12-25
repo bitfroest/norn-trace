@@ -247,14 +247,19 @@ pub fn rate(r: &Rule, h: &Hit) -> Rating {
 /// Rate every hit. One failed installation gets one answer: of the findings under
 /// the main one, the most exact about its last attempts decides. "Exit code 1603"
 /// must not ask for a repair where the log of the installer says that a newer
-/// version is there. After [`crate::installs::join`].
+/// version is there. A part decides only if it is open and says what it means: one
+/// that is old, background or undated is no reason to leave a failure alone that
+/// is still there. After [`crate::installs::join`].
 pub fn apply(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
     let own: Vec<Rating> = hits.iter().map(|h| rate(&rules[h.rule], h)).collect();
     let exactness = |h: &Hit| rules[h.rule].def.installation;
+    let tells = |r: &Rating| {
+        matches!(r.group, Group::ActionRequired | Group::CheckFirst) && r.effect != Effect::Unknown
+    };
     let mut rated = own.clone();
     for k in (0..hits.len()).filter(|&k| own[k].need == Need::Yes) {
         let cause = (0..hits.len())
-            .filter(|&p| hits[p].belongs_to == Some(k) && own[p].group != Group::Resolved)
+            .filter(|&p| hits[p].belongs_to == Some(k) && tells(&own[p]))
             .filter(|&p| exactness(&hits[p]) < exactness(&hits[k]))
             .max_by_key(|&p| {
                 let last = attempts.last_failed(rules, &hits[p]);
@@ -433,6 +438,65 @@ mod tests {
         };
         assert_eq!(rate(Standing::Active), [Need::CheckFirst; 2]);
         assert_eq!(rate(Standing::Resolved), [Need::Yes, Need::No]);
+    }
+
+    /// Only a part that is open and says what it means can change the advice of the
+    /// finding above it. An old one, one without a time and one of a rule without
+    /// the fields say nothing about a failure that is still there.
+    #[test]
+    fn a_part_that_tells_nothing_does_not_decide() {
+        let main = "severity: blocker\n  installation: exit-code\n  effect: blocks\n  action: yes";
+        let need = |part: &str, f: &dyn Fn(&mut Hit)| {
+            let rules = [rule(main), rule(part)];
+            let mut hits = [hit(), Hit::new(1, None, vec![0], 1)];
+            hits[1].belongs_to = Some(0);
+            f(&mut hits[1]);
+            apply(&rules, &Attempts::of(&[], &[]), &mut hits);
+            let r = hits[0].rating.clone().unwrap();
+            (r.effect, r.need, r.group)
+        };
+        let open = (Effect::Blocks, Need::Yes, Group::ActionRequired);
+        let action = "severity: blocker\n  installation: action\n  effect: blocks\n  action: yes";
+        let newer =
+            "severity: blocker\n  installation: action\n  effect: none\n  action: check first";
+        assert_eq!(need(newer, &|_| ()).1, Need::CheckFirst);
+        for part in [action, newer] {
+            for s in [Standing::Historical, Standing::Unknown] {
+                assert_eq!(need(part, &|h| h.standing = s), open, "{s:?}");
+            }
+            let background = |h: &mut Hit| h.rated = Some(Severity::Context);
+            assert_eq!(need(part, &background), open);
+            let unsure = |h: &mut Hit| h.unsure = "Nobody knows.".into();
+            assert_eq!(need(part, &unsure), open);
+        }
+        let bare = "severity: blocker\n  installation: action";
+        assert_eq!(need(bare, &|_| ()), open);
+    }
+
+    /// Of parts that contradict each other the more exact one decides, of two
+    /// equal ones the one that asks for more.
+    #[test]
+    fn of_two_parts_the_one_that_asks_for_more_decides() {
+        let text = |level: &str, effect: &str, action: &str| {
+            rule(&format!("severity: blocker\n  installation: {level}\n  effect: {effect}\n  action: {action}"))
+        };
+        let calm = text("action", "none", "check first");
+        let main = text("agent", "blocks", "yes");
+        for (other, want) in [
+            (text("action", "blocks", "yes"), Need::Yes),
+            (text("exit-code", "blocks", "yes"), Need::CheckFirst),
+        ] {
+            for swap in [false, true] {
+                let mut rules = vec![main.clone(), calm.clone(), other.clone()];
+                if swap {
+                    rules.swap(1, 2);
+                }
+                let mut hits = [0, 1, 2].map(|i| Hit::new(i, None, vec![0], 1));
+                (hits[1].belongs_to, hits[2].belongs_to) = (Some(0), Some(0));
+                apply(&rules, &Attempts::of(&[], &[]), &mut hits);
+                assert_eq!(hits[0].rating.as_ref().unwrap().need, want, "{swap}");
+            }
+        }
     }
 
     #[test]

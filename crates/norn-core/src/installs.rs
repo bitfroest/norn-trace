@@ -625,6 +625,34 @@ mod tests {
             assert!(list.iter().any(|x| x.0 == NEWER && !x.1));
             assert!(list.iter().all(|x| x.3 == Need::CheckFirst), "{list:?}");
         }
+        // the log of the installer is left of an attempt more than a week ago: the
+        // failure of today is not over because that part of it is old
+        for action in ["CA_WriteLicense", "NewerVersionInstalled"] {
+            let mut all = Vec::new();
+            for day in [2, 20] {
+                let two = format!("{day:02}").parse().unwrap();
+                all.push(agent_start(1, two));
+                all.push(toolkit(1, two, &format!("app_{day}.log"), 1603));
+                all.push(agent_end(two, 1603, "Failed"));
+            }
+            let mut log = msi("Logs/app_2.log", 2, "10:02", "");
+            for e in log.iter_mut() {
+                e.message = e.message.replace("CA_WriteLicense", action);
+            }
+            all.push(log);
+            let (_, _, hits) = judged(all.concat(), None);
+            let part = |h: &&Hit| h.belongs_to.is_some() && h.standing == Standing::Historical;
+            assert!(hits.iter().any(|h| part(&h)), "{action}");
+            let main = hits.iter().find(|h| h.belongs_to.is_none()).unwrap();
+            assert_eq!(main.standing, Standing::Recurring);
+            let rating = main.rating.as_ref().unwrap();
+            assert_eq!(
+                (rating.effect, rating.need),
+                (Effect::Blocks, Need::Yes),
+                "{action}: {}",
+                rating.why
+            );
+        }
         // it is the main finding itself
         let days = [16, 18, 20].map(|d| (d, "NewerVersionInstalled"));
         let list = of(&days);
