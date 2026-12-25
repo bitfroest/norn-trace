@@ -265,3 +265,22 @@ fn the_exit_code_of_a_removal_is_not_the_one_of_the_installation() {
     ];
     assert_eq!(seen(&report(RULE, &files)), []);
 }
+
+/// Both sides quote lines of the package: masked in every report.
+#[test]
+fn both_sides_are_masked() {
+    let path = "C:\\Users\\erika.muster\\setup.exe";
+    let (good, bad) = (format!("job=a done {path}"), format!("job=a failed {path}"));
+    let r = of(&[("10:00:00", &good), ("10:01:00", &bad)]);
+    let sides = &r.contradictions[0].sides;
+    assert!(sides.iter().all(|s| s.place.contains("setup.exe")));
+    for text in [
+        crate::render::markdown(&r),
+        crate::render::llm(&r),
+        crate::render::html(&r),
+        crate::report::to_json(&r),
+    ] {
+        assert!(text.contains(crate::contradict::TITLE) || text.contains("\"contradictions\""));
+        assert!(!text.contains("erika"));
+    }
+}

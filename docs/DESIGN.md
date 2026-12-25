@@ -65,7 +65,8 @@ needs a reason in its pull request.
      app overlap, a line belongs to none. A message in a log of the Windows
      Installer ("Error 1722") decides only if the next result in its run is a
      failure and the first one: the installer goes on after some errors and writes
-     others during the rollback. With more than one failed run in an attempt, or a
+     others during the rollback. So the thinned out log keeps the next result and
+     the actions started after such a message. With more than one failed run in an attempt, or a
      run after the failed one, each run is a case of its own. The numbers of cases are part of the
      report, so that one confirmed case does not stand for all. The result changes
      neither severity nor `confidence`, which is about `cause`.

@@ -136,7 +136,12 @@ fn msi_log(lines: &[&str], status: u32) -> String {
     let head = "=== Verbose logging started: 20.12.2026  10:03:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\System32\\msiexec.exe ===\n";
     let mut s = head.to_string();
     for (n, x) in lines.iter().enumerate() {
-        s += &format!("MSI (s) (A0:B0) [10:03:{:02}:000]: {x}\n", n + 1);
+        // the result of an action stands in a line without a prefix
+        if !x.starts_with("Action ") {
+            s += &format!("MSI (s) (A0:B0) [10:03:{:02}:000]: ", n / 3 + 1);
+        }
+        s += x;
+        s += "\n";
     }
     s + &format!("MSI (s) (A0:B0) [10:03:40:000]: MainEngineThread is returning {status}\n=== Verbose logging stopped: 20.12.2026  10:03:41 ===\n")
 }
@@ -169,6 +174,21 @@ fn only_a_message_of_the_action_that_stopped_the_installation_confirms() {
     assert_eq!(of(&[PROGRAM, ignored, bad, last]), 0);
     // the rollback
     assert_eq!(of(&[bad, PROGRAM, last]), 0);
+    // an action that began after the message, and words of the package itself
+    let begun = "Action start 10:03:08: Two.";
+    assert_eq!(of(&[PROGRAM, begun, bad, last]), 0);
+    assert_eq!(of(&[begun, PROGRAM, bad, last]), 1);
+    let words = "Property(S): TEXT = Error 1722. A program failed.";
+    assert_eq!(of(&[words, bad, last]), 0);
+    // a long log, of which only the lines that matter are kept
+    let mut long = vec![PROGRAM];
+    long.extend(["Executing op: x"; 30]);
+    for next in [good, ignored, begun] {
+        let l = [&long[..], &[next], &["Executing op: x"; 30], &[bad, last]].concat();
+        assert_eq!(of(&l), 0, "{next}");
+    }
+    long.extend([bad, last]);
+    assert_eq!(of(&long), 1);
 }
 
 /// Without a line about an action the result of the whole run counts.

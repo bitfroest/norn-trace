@@ -362,7 +362,15 @@ impl<'a> Package<'a> {
         for (n, &i) in run.iter().enumerate() {
             match result(&self.events[i].message) {
                 Some(Outcome::Good) => from = n + 1,
-                Some(Outcome::Bad) => return Some(from..n),
+                Some(Outcome::Bad) => {
+                    // what stands before its start is not about this action
+                    let name = crate::msi::action(&self.events[i].message);
+                    let start = run[from..n].iter().rposition(|&i| {
+                        let begun = crate::msi::started_name(&self.events[i].message);
+                        begun.is_some() && begun == name
+                    });
+                    return Some(start.map_or(from, |k| from + k + 1)..n);
+                }
                 // whose error it was is not certain, so none of these lines counts
                 Some(Outcome::Ignored) => {
                     let rest = run[n..].iter().position(|&i| {
@@ -398,11 +406,12 @@ impl<'a> Package<'a> {
     /// Whether a line can decide something: a message of the Windows Installer only
     /// where the installation stopped at it.
     fn counts(&self, runs: &Runs, i: usize) -> bool {
-        static MESSAGE: OnceLock<Regex> = OnceLock::new();
-        let message = MESSAGE.get_or_init(|| Regex::new(r"\b(?:Error|Fehler) \d{4}\b").unwrap());
+        static NUMBER: OnceLock<Regex> = OnceLock::new();
+        let number = NUMBER.get_or_init(|| Regex::new(r"\b(?:Error|Fehler) \d{4}\b").unwrap());
+        let text = &self.events[i].message;
         !runs.of.contains_key(&i)
-            || runs.stopped.contains(&i)
-            || !message.is_match(&self.events[i].message)
+            || !number.is_match(text)
+            || runs.stopped.contains(&i) && crate::msi::numbered(text).is_some()
     }
 }
 
@@ -418,14 +427,14 @@ struct Runs<'a> {
 }
 
 /// What a line of the Windows Installer says about an action or the whole run.
-enum Outcome {
+pub(crate) enum Outcome {
     Good,
     Bad,
     /// An action failed and the installer went on.
     Ignored,
 }
 
-fn result(line: &str) -> Option<Outcome> {
+pub(crate) fn result(line: &str) -> Option<Outcome> {
     static RE: OnceLock<Regex> = OnceLock::new();
     // cheap test first: these logs have tens of thousands of lines
     if !["alue ", "wert ", "status: ", "returning ", "translated"]
@@ -626,7 +635,7 @@ fn near(
 
 mod report;
 pub(crate) use report::place;
-pub use report::{cause_rows, statements, Statements, OPEN};
+pub use report::{cause_rows, statements, Once, Statements, OPEN};
 
 #[cfg(test)]
 mod builtin_tests;

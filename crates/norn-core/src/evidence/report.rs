@@ -179,6 +179,26 @@ fn rows(s: &Statements, judged: Option<&Judged>) -> Vec<Row> {
     out
 }
 
+/// Where findings stand in one list, the same undecided reasons are written out
+/// once and named after that.
+#[derive(Default)]
+pub struct Once(std::collections::HashMap<String, String>);
+
+impl Once {
+    pub fn text(&mut self, x: &Row, rule: &str) -> String {
+        if x.label != OPEN {
+            return x.text.clone();
+        }
+        match self.0.get(&x.text) {
+            Some(first) => format!("the same reasons as at the first finding of rule {first}"),
+            None => {
+                self.0.insert(x.text.clone(), rule.into());
+                x.text.clone()
+            }
+        }
+    }
+}
+
 /// File and line of these entries, with time and text on request.
 fn places(list: &[Evidence], more: usize, quoted: bool) -> String {
     let mut out: Vec<String> = list.iter().map(|e| place(e, quoted)).collect();

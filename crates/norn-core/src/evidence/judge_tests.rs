@@ -448,3 +448,21 @@ fn an_attempt_for_a_user_nobody_names_takes_nothing_from_another() {
     let sum = |k: usize| all.iter().map(|x| x[k]).sum::<usize>();
     assert_eq!((sum(0), sum(1)), (2, 1), "{all:?}");
 }
+
+/// The list on the command line: other rows and other reasons stay whole.
+#[test]
+fn a_list_names_the_same_open_reasons_once() {
+    let mut once = super::Once::default();
+    let row = |label: &str, text: &str| super::report::Row {
+        label: label.into(),
+        text: text.into(),
+    };
+    let open = row(super::OPEN, "a; b");
+    assert_eq!(once.text(&open, "ONE"), "a; b");
+    let again = "the same reasons as at the first finding of rule ONE";
+    assert_eq!(once.text(&open, "TWO"), again);
+    assert_eq!(once.text(&row(super::OPEN, "a"), "TWO"), "a");
+    for _ in 0..2 {
+        assert_eq!(once.text(&row("Ruled out", "a; b"), "TWO"), "a; b");
+    }
+}

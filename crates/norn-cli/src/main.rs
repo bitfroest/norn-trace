@@ -453,6 +453,7 @@ fn run_analyze(
             (blocker || f.action == action::Need::Yes) && f.belongs_to.is_none()
         };
         const MAX_LISTED: usize = 10;
+        let mut once = norn_core::evidence::Once::default();
         for f in rep.findings.iter().filter(named).take(MAX_LISTED) {
             println!(
                 "  [{}, {}] {}{} ({}×)",
@@ -473,7 +474,7 @@ fn run_analyze(
                 println!("      - {}", c.text);
             }
             for x in f.statements.iter().flat_map(|s| &s.rows) {
-                println!("      {}: {}", x.label, x.text);
+                println!("      {}: {}", x.label, once.text(x, &f.rule_id));
             }
             if !f.sources.is_empty() {
                 println!("      source: {}", report::source_line(f));
@@ -483,8 +484,8 @@ fn run_analyze(
                 if !x.assessment.is_empty() {
                     println!("        {}", x.assessment);
                 }
-                for x in x.statements.iter().flat_map(|s| &s.rows) {
-                    println!("        {}: {}", x.label, x.text);
+                for row in x.statements.iter().flat_map(|s| &s.rows) {
+                    println!("        {}: {}", row.label, once.text(row, &x.rule_id));
                 }
             }
         }

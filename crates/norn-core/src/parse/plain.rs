@@ -228,12 +228,20 @@ fn re_msi_key() -> &'static Regex {
 pub const MSI_CONTEXT: usize = 25;
 
 /// Reduce an MSI verbose log to its key lines: header/result lines,
-/// warnings/errors and the lines leading up to every failed action.
+/// warnings/errors, the lines leading up to every failed action and, after a
+/// numbered message, whether the installer went on.
 pub fn msi_keep(events: Vec<Event>) -> Vec<Event> {
     let mut keep = vec![false; events.len()];
+    let mut asked = false;
     for (i, e) in events.iter().enumerate() {
         if e.level >= Level::Warning || re_msi_key().is_match(&e.message) {
             keep[i] = true;
+        }
+        asked |= crate::msi::numbered(&e.message).is_some();
+        if asked {
+            let result = crate::evidence::result(&e.message).is_some();
+            keep[i] |= result || crate::msi::started_name(&e.message).is_some();
+            asked = !result;
         }
         if crate::msi::is_failure(&e.message) {
             for k in keep.iter_mut().take(i).skip(i.saturating_sub(MSI_CONTEXT)) {
