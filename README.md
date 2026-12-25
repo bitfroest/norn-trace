@@ -130,7 +130,7 @@ Since 0.4.0 the window and the CLI are in English.
   `<redacted:KIND>`, with the patterns of
   norn-collect. They are found by their form or by the name next to them, so
   this is no guarantee: look through a report before you share it. The report
-  counts them per kind; "reveal" shows names again, never a secret. With
+  counts them per kind, without those norn-collect has replaced already; "reveal" shows names again, never a secret. With
   masking off (`--no-mask`, toggle) texts are shown as they are in the package;
   what norn-trace derives from them (flows, app state, remediation output)
   stays without secrets. With masking on, a search hit that exists only in

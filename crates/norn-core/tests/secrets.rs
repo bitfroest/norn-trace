@@ -632,6 +632,101 @@ fn a_password_behind_a_quoted_account() {
     same(r#"net use \\zzfs\zzdata /user:"CONTOSO\ann lee" /persistent:no"#);
 }
 
+/// What norn-collect has replaced already is no secret of this package (#137).
+#[test]
+fn placeholders_are_not_counted_again() {
+    let key = "-----BEGIN PRIVATE KEY-----";
+    let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+    let jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlX2hlcmU";
+    let [password, token] = ["password", "token"];
+    let forms = [
+        (format!("https://ann:{S}@h.example/x"), "url-password"),
+        (format!("https://ann:{jwt}@h.example/x"), "jwt"),
+        (format!("ann:{S}@h.example:8080"), "url-password"),
+        (
+            "https://Zk7vQ2pLmZk7vQ2pLmZk7v@h.example/x".into(),
+            "url-token",
+        ),
+        (
+            format!("{key}\n{line}\n{}", key.replace("BEGIN", "END")),
+            "private-key",
+        ),
+        (format!("{key}\n{line}"), "private-key"),
+        (format!("got {jwt} x"), "jwt"),
+        (
+            format!("used ghp_{} x", "Zk7vQ2pLm0".repeat(4)),
+            "access-token",
+        ),
+        (
+            format!("Authorization: Bearer {}", "Zk7vQ2pLm0".repeat(3)),
+            "auth-header",
+        ),
+        ("Cookie: a=Zk7vQ2pLm; b=Zk7vQ2pLm".into(), "cookie"),
+        (format!("{password}=\"{S}\" x"), "password"),
+        (format!("{password}: {S}"), "password"),
+        (format!("setup --{password} {S} /qn"), "password"),
+        (format!("<Password>{S}</Password>"), "password"),
+        (
+            format!("<add key=\"DbPassword\" value=\"{S}\"/>"),
+            "password",
+        ),
+        (format!("DefaultPassword    REG_SZ    {S}"), "password"),
+        (format!("the {password} is {S}"), "password"),
+        (format!("net user ann {S}"), "password"),
+        (format!("tool -u ann -p {S}"), "password"),
+        (format!("https://h.example/?{token}={S}&x=1"), "token"),
+        ("key AKIAABCDEFGHIJKLMNOP x".into(), "cloud-key"),
+        (
+            format!("id {}", ["123456"; 8].join("-")),
+            "recovery-password",
+        ),
+    ];
+    for (text, kind) in &forms {
+        let (once, hits) = mask_text(text);
+        assert!(hits.contains_key(*kind), "{hits:?} in {text}");
+        for (twice, hits) in [mask_text(&once), {
+            let (m, h) = mask_secrets(&once);
+            (m.into(), h)
+        }] {
+            assert_eq!(twice, once);
+            assert!(hits.is_empty(), "{hits:?} in {once}");
+        }
+        // a real one next to it counts once
+        let more = format!("{once}\n{password}={S}\n");
+        let (_, hits) = mask_text(&more);
+        assert_eq!(hits.values().sum::<usize>(), 1, "{hits:?} in {once}");
+        assert_eq!(hits["password"], 1);
+    }
+    // every form in one text
+    let all: Vec<String> = forms.iter().map(|(t, _)| mask_text(t).0.into()).collect();
+    let all = all.join("\n\n");
+    let (_, hits) = mask_text(&all);
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// A password that looks like a placeholder, or one with text glued to it.
+#[test]
+fn what_only_looks_like_a_placeholder_is_a_secret() {
+    for v in [
+        "<redacted:hunter>",
+        "<redacted:url-password>Zk7",
+        "Zk7<redacted:url-password>",
+        "<redacted:url-password>!!",
+        "<redacted:url-password",
+        "<redacted:URL-password>",
+        "<redacted:>",
+    ] {
+        let text = format!("https://ann:{v}@h.example/x");
+        let (m, hits) = mask_text(&text);
+        assert_eq!(m, "https://ann:<redacted:url-password>@h.example/x");
+        assert_eq!(hits["url-password"], 1, "{v}");
+    }
+    let known = "https://ann:<redacted:jwt>@h.example/x";
+    let (m, hits) = mask_text(known);
+    assert_eq!(m, known.replace("jwt", "url-password"));
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
 #[test]
 fn a_last_word_in_lower_case() {
     let share = r"\\srv.example\share";

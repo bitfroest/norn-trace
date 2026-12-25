@@ -299,6 +299,49 @@ fn placeholder(v: &str) -> Option<usize> {
     (len > 0 && words.split(|c: char| !c.is_alphanumeric()).all(known)).then_some(len + 2)
 }
 
+/// Kinds that have no name in the text (`kind_of` gives the others).
+const KINDS: &[&str] = &[
+    "access-token",
+    "auth-header",
+    "cloud-key",
+    "cookie",
+    "jwt",
+    "keymaterial",
+    "private-key",
+    "recovery-password",
+    "url-password",
+    "url-token",
+];
+
+/// Is `value` nothing but placeholders this masking or norn-collect wrote? It
+/// is replaced like any other, but there was no secret to count. Stricter than
+/// [`replaced_before`]: an unknown kind (`<redacted:hunter>`) or any character
+/// behind a placeholder may be part of a password.
+fn is_known_placeholder(value: &str) -> bool {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    let named = NAMED.get_or_init(|| Regex::new(&format!("^(?:{KEYS})$")).unwrap());
+    let mut rest = value.trim();
+    let mut found = false;
+    while let Some(inner) = rest.strip_prefix("<redacted:") {
+        let Some((kind, behind)) = inner.split_once('>') else {
+            return false;
+        };
+        if !KINDS.contains(&kind) && !named.is_match(kind) {
+            return false;
+        }
+        found = true;
+        rest = behind.trim_start_matches([' ', '\t', '\r', '\n', ',', ';']);
+    }
+    found && rest.is_empty()
+}
+
+/// Count a value of `kind` that is replaced, unless it was one already.
+fn count(hits: &mut Hits, kind: &str, value: &str) {
+    if !is_known_placeholder(value) {
+        *hits.entry(kind.to_string()).or_default() += 1;
+    }
+}
+
 /// Kinds of the placeholders `mask::Masker` writes: `<user-3>`, `<host-x01af>`.
 const IDENTITY_KINDS: &[&str] = &[
     "account", "domain", "host", "id", "name", "org", "serial", "share", "sid", "tenant", "upn",
@@ -1174,8 +1217,8 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
 /// Mask secrets in `s`; returns the new text and hits per kind.
 pub fn mask_secrets(s: &str) -> (String, Hits) {
     let mut hits = Hits::new();
-    let text = scan(s, &mut |kind, _| {
-        *hits.entry(kind.to_string()).or_default() += 1;
+    let text = scan(s, &mut |kind, value| {
+        count(&mut hits, kind, value);
         placeholder_of(kind)
     });
     (text.into_owned(), hits)
@@ -1193,7 +1236,7 @@ pub fn mask_text(s: &str) -> (Cow<'_, str>, Hits) {
     static WIDE: OnceLock<Regex> = OnceLock::new();
     let mut hits = Hits::new();
     let mut put = |kind: &str, value: &str| {
-        *hits.entry(kind.to_string()).or_default() += 1;
+        count(&mut hits, kind, value);
         let breaks = value.bytes().filter(|b| *b == b'\n').count();
         placeholder_of(kind) + &"\n".repeat(breaks)
     };
@@ -1278,7 +1321,7 @@ pub fn mask_parts(parts: &[Part]) -> Option<(Vec<String>, Hits)> {
     let text = lines.join("\n");
     let (masked, mut hits) = mask_text(&text);
     add_hits(&mut hits, fields);
-    if hits.is_empty() {
+    if hits.is_empty() && masked == text {
         return None;
     }
     // the number of lines stays, so each part gets its own lines back

@@ -159,7 +159,7 @@ impl Event {
     /// Replace the secrets in the message; the text before stays in `original`.
     pub fn hide_secrets(&mut self) -> crate::secrets::Hits {
         let (text, hits) = crate::secrets::mask_text(&self.message);
-        if !hits.is_empty() {
+        if !hits.is_empty() || text != self.message {
             let text = text.into_owned();
             self.original = Some(std::mem::replace(&mut self.message, text));
         }
@@ -664,6 +664,17 @@ pub struct DeviceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A placeholder replaced by a more exact one counts as no secret, the new
+    /// text is taken all the same.
+    #[test]
+    fn a_text_that_changes_without_a_hit_is_taken() {
+        let text = "https://ann:<redacted:password>@h.example/x";
+        let mut e = Event::new("a", "a.log", 1, text.into());
+        assert!(e.hide_secrets().is_empty());
+        assert_eq!(e.message, "https://ann:<redacted:url-password>@h.example/x");
+        assert_eq!(e.original.as_deref(), Some(text));
+    }
 
     #[test]
     fn a_cut_leaves_tokens_whole() {

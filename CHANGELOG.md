@@ -113,6 +113,10 @@
   password behind an account in quotes with a blank in it
   (`net use \\server\share /user:"DOMAIN\two words" ...`) stayed readable and is
   removed now (#136).
+- "Secrets removed" no longer counts the placeholders norn-collect has set
+  (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
+  only looks like one, or has something glued to it, is removed and counted as
+  before (#137).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).
