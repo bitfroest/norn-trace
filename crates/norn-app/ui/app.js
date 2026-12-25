@@ -562,6 +562,17 @@ function findingCard(f, i) {
   return fold("f:" + id, f.severity === "blocker" && f.action === "yes" && !f.belongs_to, head, body, `card ${f.severity}" data-fi="${i}`);
 }
 
+// the group "Needs investigation" in the words of the reports (investigate.rs)
+const INVESTIGATE = "Repeated errors no rule knows, with more than one sign that a look is worth it. They are no findings and in none of the numbers of the report. What they do to the device is not known, and being close in time does not make one thing the cause of another.";
+const FULL_LIST = "All errors without a rule are in the Markdown and the JSON report (unmatched errors).";
+const NOT_FOUND = "not found in the entries";
+const investigateFacts = (x) => [["Seen", `${x.count}×, ${x.first || "unknown"} to ${x.last || "unknown"}`], ["Rate", x.rate], ["Error code", x.code ?? NOT_FOUND], ["Service or process", x.process ?? NOT_FOUND],
+  ...(x.tied_by ? [["One entry because of", x.tied_by]] : []), ["Why it is here", x.why.join("; ")], ["Check next", x.next.join(" ")], ["Effect on the device", x.effect]];
+function investigateHtml(g) {
+  const more = g.omitted ? `<p class="muted">${g.omitted} more error${g.omitted === 1 ? "" : "s"} with enough signs ${g.omitted === 1 ? "is" : "are"} not shown here.</p>` : "";
+  return `<p class="muted">${esc(INVESTIGATE)} ${esc(FULL_LIST)}</p>${g.entries.map((x) => fold(`i:${x.title}`, false, `<b>${esc(x.title)}</b> <span class="muted">${x.count}× · ${esc(x.last || "unknown")}</span><span class="say">${esc(x.why.join("; "))}</span>`,
+    `<dl>${investigateFacts(x).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}<dt>Last entry</dt><dd class="mono">${esc(x.example)}</dd></dl>`, "card")).join("")}${more}`;
+}
 function renderFindings() {
   const out = [];
   const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev || ""}`) : "";
@@ -576,6 +587,8 @@ function renderFindings() {
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   findings("check first");
+  const look = report.needs_investigation || { entries: [] };
+  out.push(group({ key: "grp:investigate", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
     report.clusters.map((c, k) => fold(`c:${k}`, false, `<b>${c.count}×</b> ${c.example && c.example.source ? srcBadge(c.example.source, false) : `<span class="muted">${esc(c.source)}</span>`} ${withCodes(c.pattern)}`,
       `<div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}`, "card")).join("")));

@@ -152,9 +152,31 @@ pub fn facts(x: &Entry) -> Vec<(&'static str, String)> {
 pub fn omitted_text(x: &Investigate) -> String {
     match x.omitted {
         0 => String::new(),
-        1 => "1 more error with enough signs is only in the list of unmatched errors.".into(),
-        n => format!("{n} more errors with enough signs are only in the list of unmatched errors."),
+        1 => "1 more error with enough signs is not shown here.".into(),
+        n => format!("{n} more errors with enough signs are not shown here."),
     }
+}
+
+/// Where the outputs without the list of unmatched errors send the reader.
+pub const FULL_LIST: &str =
+    "All errors without a rule are in the Markdown and the JSON report (unmatched errors).";
+
+/// The group on the command line; nothing if it is empty.
+pub fn console(x: &Investigate) -> Vec<String> {
+    if x.entries.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!("{TITLE}: {NOTE}")];
+    for e in &x.entries {
+        out.push(format!("  {}", e.title));
+        out.extend(facts(e).iter().map(|(k, v)| format!("      {k}: {v}")));
+    }
+    let more = omitted_text(x);
+    if !more.is_empty() {
+        out.push(format!("  {more}"));
+    }
+    out.push(format!("  {FULL_LIST}"));
+    out
 }
 
 /// An open finding an error can be connected to.

@@ -328,6 +328,14 @@ Der Markdown-Bericht und der Export `--format llm`
   wann, wer sie verlangt hat oder dass es ein Absturz war, und die
   Windows-Updates, die ihn brauchten. Ein Update, das nur um diese Zeit
   installiert wurde, heisst auch nur so.
+- **Needs investigation**: höchstens fünf der «Unmatched errors», jeder mit zwei
+  voneinander unabhängigen Zeichen, dass sich ein Blick lohnt: in den letzten
+  24 Stunden des Pakets noch aktiv, Verbindung zu einer gescheiterten App, einem
+  Update oder der Anmeldung, Verbindung zu einem offenen Befund, wiederholt. Die
+  Anzahl allein genügt nie. Bei jedem steht, warum er hier ist und was als
+  Nächstes zu prüfen ist. Es sind keine Befunde: Die Auswirkung ist nicht
+  bekannt, Zähler und Exit-Code bleiben gleich. Auch im HTML-Bericht, auf der
+  Kommandozeile und im Fenster.
 - **Unmatched errors**: Ereignisprotokoll-Fehler, die keine Regel abdeckt,
   gruppiert nach Provider + Event-ID (+ Prozess oder Code), mit Anzahl,
   erster/letzter Zeit und einem Beispiel. Zuerst solche, die eine

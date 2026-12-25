@@ -2884,6 +2884,124 @@ fn unmatched_errors_that_name_a_failed_app_come_first() {
     assert!(line("Older").contains("historical") && !line("Other").contains("historical"));
 }
 
+/// A package in which an app failed, with four errors of the event log that name
+/// it and four of another provider; `days`: how long they were over at the end.
+fn with_unmatched_errors(days: i64) -> analyze::Analysis {
+    let app = "11111111-2222-4333-8444-555555555555";
+    let lines = [
+        format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1."),
+        format!("[Win32App] policy {{\"Id\":\"{app}\",\"Name\":\"Contoso Widget\"}}"),
+        "[Win32App] lpExitCode 1603".to_string(),
+        "[Win32App] lpExitCode is defined as Failed".to_string(),
+    ];
+    let log = (lines.iter().enumerate()).map(|(i, l)| cm_record(l, i, 1));
+    let input = tmp("investigate").join("d.zip");
+    let log = log.collect::<String>().into_bytes();
+    std::fs::write(&input, zip_with(&[("Logs/IME/AppWorkload.log", log)])).unwrap();
+    let mut a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let start = a.events[0].utc.unwrap();
+    let end = start + chrono::Duration::days(10);
+    let mut add = |level, provider: &str, at, text: String| {
+        let mut e = crate::model::Event::new("evtx:application", "Application.evtx", 1, text);
+        e.idx = a.events.len();
+        e.level = level;
+        e.component = provider.into();
+        e.tz = crate::model::TzBasis::Explicit;
+        e.offset_min = Some(0);
+        e.utc = Some(at);
+        e.local = Some(at.naive_utc());
+        a.events.push(e);
+        a.subject.push(None);
+    };
+    use crate::model::Level;
+    for n in 0..4 {
+        let at = end - chrono::Duration::days(days) - chrono::Duration::hours(4 - n);
+        let text = "[EventID 2] Contoso-Setup: Contoso Widget | errorCode=5; ProcessName=<b>.exe";
+        add(Level::Error, "Contoso-Setup", at, text.into());
+        add(Level::Error, "Contoso-Other", at, "[EventID 1] x".into());
+    }
+    add(Level::Info, "Contoso-End", end, "[EventID 9] end".into());
+    a.log_spans = vec![("evtx:application".into(), start, end)];
+    a
+}
+
+/// The group says the same in every output, above the full list (#70).
+#[test]
+fn needs_investigation_is_the_same_in_every_output() {
+    use crate::{investigate, render};
+    let r = checked_report(&with_unmatched_errors(0), true);
+    let group = &r.needs_investigation;
+    let titles: Vec<&str> = group.entries.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Contoso-Setup event 2", "Contoso-Other event 1"]);
+    assert_eq!(group.entries[0].why.len(), 3, "{group:?}");
+    // the list stays complete
+    assert_eq!(r.unmatched_errors.groups.len(), 2);
+
+    // a viewer of Markdown or HTML shows the text; here it is put back
+    let plain = |s: String| {
+        s.replace("\\|", "|")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&#39;", "'")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+    };
+    let console = investigate::console(group).join("\n");
+    let (md, llm, html) = (render::markdown(&r), render::llm(&r), render::html(&r));
+    assert!(!html.contains("ProcessName=<b>"));
+    for (name, text) in [
+        ("console", console),
+        ("Markdown", plain(md)),
+        ("LLM", plain(llm)),
+        ("HTML", plain(html)),
+    ] {
+        assert!(text.contains(investigate::NOTE), "{name}");
+        for e in &group.entries {
+            assert!(text.contains(&e.title), "{name}: {}", e.title);
+            for (label, value) in investigate::facts(e) {
+                assert!(text.contains(label), "{name}: {label}");
+                assert!(text.contains(&value), "{name}: {value}");
+            }
+        }
+        if matches!(name, "Markdown" | "LLM") {
+            let at = |h: &str| text.find(h).unwrap();
+            assert!(at("\n## Needs investigation") < at("\n## Unmatched errors"));
+        }
+    }
+    let json: serde_json::Value = serde_json::from_str(&crate::report::to_json(&r)).unwrap();
+    let first = &json["needs_investigation"]["entries"][0];
+    assert_eq!(first["effect"], "unknown");
+    assert_eq!(first["count"], 4);
+    // the window has the same words
+    let js = include_str!("../../norn-app/ui/app.js");
+    for text in [
+        investigate::NOTE,
+        investigate::FULL_LIST,
+        investigate::NOT_FOUND,
+        investigate::TITLE,
+    ] {
+        assert!(js.contains(text), "{text}");
+    }
+    for (label, _) in investigate::facts(&group.entries[0]) {
+        assert!(js.contains(&format!("[\"{label}\", ")), "{label}");
+    }
+}
+
+/// An empty group is not there at all.
+#[test]
+fn an_empty_group_is_not_shown() {
+    let mut r = checked_report(&with_unmatched_errors(0), true);
+    r.needs_investigation = Default::default();
+    assert!(!crate::render::llm(&r).contains("Needs investigation"));
+    assert!(!crate::render::markdown(&r).contains("Needs investigation"));
+    assert!(!crate::render::html(&r).contains("Needs investigation"));
+    assert!(crate::investigate::console(&r.needs_investigation).is_empty());
+}
+
 /// A string value written as bytes (`hex(2)`, `hex(7)`) is text only after it
 /// was decoded: what the report takes from the registry (apps, versions, OS)
 /// shows no secret from it, with Mask on or off.

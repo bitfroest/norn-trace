@@ -329,6 +329,13 @@ at most ~190 KB) contain:
   Below it the restarts in the System log: when, who asked for it or that it was a
   crash, and the Windows updates that needed it. An update that was only installed
   around that time is called just that.
+- **Needs investigation**: at most five of the unmatched errors, each with two
+  independent signs that a look is worth it: still active in the last 24 hours of
+  the package, connected with an app, an update or the sign-in that failed,
+  connected with an open finding, repeated. The number alone is never enough.
+  Each says why it is there and what to check next. These are no findings: their
+  effect is not known and they change no number and no exit code. Also in the HTML
+  report, on the command line and in the window.
 - **Unmatched errors**: event-log errors no rule covers, grouped by
   provider + event ID (+ process or code), with count, first/last time and one
   example. First those that name an app or update that failed, then by time

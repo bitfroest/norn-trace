@@ -483,6 +483,9 @@ fn run_analyze(
         if more > MAX_LISTED {
             println!("  {} more in the report", more - MAX_LISTED);
         }
+        for line in norn_core::investigate::console(&rep.needs_investigation) {
+            println!("{line}");
+        }
         if !mask {
             println!("WARNING: the report is NOT masked.");
         }

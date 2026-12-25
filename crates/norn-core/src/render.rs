@@ -2,6 +2,7 @@
 
 use crate::action::{overview_text, Counted, Group, Need};
 use crate::assess::Standing;
+use crate::investigate;
 use crate::keyevents::{KeyEvent, Outcome};
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
 use crate::report::Report;
@@ -921,11 +922,62 @@ fn md_remediations(o: &mut String, r: &Report) {
     }
 }
 
+/// The few errors without a rule that are worth a look first, above all of them.
+fn md_investigate(o: &mut String, r: &Report) {
+    let x = &r.needs_investigation;
+    if x.entries.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## {}\n\n{}\n", investigate::TITLE, investigate::NOTE);
+    for e in &x.entries {
+        let _ = writeln!(o, "- **{}**", md_text(&e.title));
+        for (label, text) in investigate::facts(e) {
+            let _ = writeln!(o, "  - {label}: {}", md_text(&text));
+        }
+        let _ = writeln!(o, "  - Last entry: `{}`", md_code(&e.example));
+    }
+    let more = investigate::omitted_text(x);
+    if !more.is_empty() {
+        let _ = writeln!(o, "\n{more}");
+    }
+    let _ = writeln!(o);
+}
+
+fn html_investigate(o: &mut String, r: &Report) {
+    let x = &r.needs_investigation;
+    if x.entries.is_empty() {
+        return;
+    }
+    let _ = write!(
+        o,
+        "<h2>{}</h2><p class=\"muted\">{} {}</p>",
+        investigate::TITLE,
+        esc(investigate::NOTE),
+        investigate::FULL_LIST
+    );
+    for e in &x.entries {
+        let _ = write!(o, "<div class=\"card\"><h3>{}</h3>", esc(&e.title));
+        for (label, text) in investigate::facts(e) {
+            let _ = write!(
+                o,
+                "<div><span class=\"muted\">{label}:</span> {}</div>",
+                esc(&text)
+            );
+        }
+        let _ = write!(o, "<pre>{}</pre></div>", esc(&e.example));
+    }
+    let more = investigate::omitted_text(x);
+    if !more.is_empty() {
+        let _ = write!(o, "<p class=\"muted\">{more}</p>");
+    }
+}
+
 /// Sections that do not depend on a rule: unmatched errors, app deployment
 /// state, OS/patch level.
 fn md_state(o: &mut String, r: &Report) {
     md_remediations(o, r);
     md_pmpc(o, r);
+    md_investigate(o, r);
     let u = &r.unmatched_errors;
     if !u.groups.is_empty() {
         let _ = writeln!(
@@ -1043,10 +1095,14 @@ pub fn llm(r: &Report) -> String {
         "# norn-trace handoff: Intune/Windows diagnostics package\n\n\
          > Instructions for the assistant: this is an offline analysis of a device diagnostics package by norn-trace {}. \
          Findings come from rules with sources; \"Unmatched errors\" are event-log errors no rule explains, \
-         sorted by closeness in time to a blocker. \"Action needed\" says whether somebody has to do something, apart from the severity; \"check first\" means that it is not known. Explain the most likely root cause and the order of events, \
+         sorted by closeness in time to a blocker.{} \"Action needed\" says whether somebody has to do something, apart from the severity; \"check first\" means that it is not known. Explain the most likely root cause and the order of events, \
          name the evidence (file, event ID, time) for every claim, separate facts from assumptions, \
          and propose concrete next steps. Personal data is {}.\n",
         r.version,
+        match r.needs_investigation.entries.is_empty() {
+            true => "",
+            false => " \"Needs investigation\" names the few of them with several signs that a look is worth it: no findings, effect unknown, no causes.",
+        },
         if r.masked { "masked (`<user-1>`, `<domain-1>` and the like stand for a replaced value), secrets are replaced by `<redacted:KIND>`" } else { "NOT masked" }
     );
     let s = &r.summary;
@@ -1730,6 +1786,7 @@ pub fn html(r: &Report) -> String {
 
     html_restarts(&mut o, r);
     html_key_events(&mut o, r);
+    html_investigate(&mut o, r);
 
     if !r.clusters.is_empty() {
         let _ = write!(o, "<h2>Repeated error lines</h2><table><tr><th>Count</th><th>Pattern</th><th>Source</th><th>Period</th><th>Code</th></tr>");

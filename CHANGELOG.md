@@ -44,8 +44,9 @@
   same provider and code within seconds) are one. Each says why it is there, what
   to check next and that its effect is not known, with provider, event ID, error
   code, count, rate, first and last time, service or process; what the entries do
-  not give is named. No finding: numbers, head and exit codes are the same. JSON:
-  `needs_investigation`.
+  not give is named. No finding: numbers, head and exit codes are the same. In all
+  reports, the LLM export, on the command line and in the window; an empty group
+  is not shown. JSON: `needs_investigation`.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

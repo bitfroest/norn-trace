@@ -241,6 +241,31 @@ const tests = {
       ["Lines per day", "2026-12-01 to 2026-12-03, most on 2026-12-01 (2), 4 before that, 5 after that; hatched: its logs do not cover the day", "2026-12-01: 2 lines"]]);
     return bad;
   } },
+  "errors worth a look are no findings": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const entry = (title, more) => ({ title, events: [], tied_by: "", code: null, process: null, count: 4, first: "2026-03-10 10:00:00 UTC", last: "2026-03-11 10:00:00 UTC",
+      rate: "2 per day in the 2.0 days its event log reaches", per_day: 2, why: ["names <b>Reader</b>, which failed", "repeated"], next: ["Look <i>there</i>."], effect: "unknown", example: "[EventID 1] <u>x</u>", ...more });
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = (a) => ({ ...open(a), needs_investigation: { entries: [entry("A event 1", { tied_by: "same activity ID", code: "5 X: denied", process: "a.exe" }), entry("B event 2", { first: "", last: "" })], omitted: 2 } });
+    await load("a.zip");
+    await view("findings");
+    const chips = document.querySelector("#summary").textContent;
+    const groups = [...document.querySelectorAll("#finding-list > details")];
+    eq("groups", groups.map((g) => [g.querySelector(".gt").textContent, g.open]), [["Needs investigation", true]]);
+    eq("no colour of a finding", groups[0].matches(".blocker, .warning") || !!groups[0].querySelector(".blocker, .warning, .sev"), false);
+    const facts = [...groups[0].querySelectorAll("dl")].map((d) => [...d.querySelectorAll("dt")].map((t) => `${t.textContent}: ${t.nextElementSibling.textContent}`));
+    eq("facts", facts[0], ["Seen: 4×, 2026-03-10 10:00:00 UTC to 2026-03-11 10:00:00 UTC", "Rate: 2 per day in the 2.0 days its event log reaches", "Error code: 5 X: denied", "Service or process: a.exe",
+      "One entry because of: same activity ID", "Why it is here: names <b>Reader</b>, which failed; repeated", "Check next: Look <i>there</i>.", "Effect on the device: unknown", "Last entry: [EventID 1] <u>x</u>"]);
+    eq("what is not known", [facts[1][0], facts[1][2], facts[1][3]], ["Seen: 4×, unknown to unknown", "Error code: not found in the entries", "Service or process: not found in the entries"]);
+    if (!groups[0].textContent.includes("2 more errors with enough signs are not shown here.")) bad.push("the others are not counted");
+    MOCK.cmds.open_paths = (a) => ({ ...open(a), needs_investigation: { entries: [], omitted: 0 } });
+    await load("a.zip");
+    eq("the numbers above", document.querySelector("#summary").textContent, chips);
+    eq("empty: no group", document.querySelectorAll("#finding-list > details").length, 0);
+    MOCK.cmds.open_paths = open;
+    return bad;
+  } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
