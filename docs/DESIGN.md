@@ -97,7 +97,8 @@ needs a reason in its pull request.
      that a newer result replaced is not listed. `Remark` says what else has to be
      known, such as a newer attempt without a result.
    - `fix` (`advice.rs`) is one text or a list of steps with `effort` and `risk`. A
-     step can name what answers it (`answered_by`) or facts it needs (`only_with`). An answer is an entry of the same
+     step can name what answers it (`answered_by`), the hypothesis it removes
+     (`fixes`) or facts it needs (`only_with`). An answer is an entry of the same
      operation, judged as for hypotheses, or a fact (`advice/facts.rs`), and it
      stands with its place instead of the step. In doubt the step stays and says
      why: the package has more than one input, archive or host name; it knows more
@@ -109,6 +110,14 @@ needs a reason in its pull request.
      is the last time of the package, or later if the collector or the time of the
      file says so. The output of `netsh winhttp show proxy` is taken while the file is
      read, because its lines are no entries.
+   - Order of the steps (`advice::Level`): 1 the log proves the cause (the finding is
+     confirmed, or the hypothesis is), 2 facts of two files or more lead to the step,
+     3 assumption, 4 general troubleshooting. Within a level the fix comes before a
+     `workaround`, then effort, then risk. With a step of level 1 or 2, also at a
+     finding that says more exactly why the same installation failed, level 4 is
+     named an addition. It is never left out.
+   - A resolved finding has no steps. `fix` in the JSON report stays the text of the
+     rule, `advice` is what holds for this package.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

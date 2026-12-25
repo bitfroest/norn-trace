@@ -340,8 +340,12 @@ Was das Paket schon beantwortet, steht mit Datei, Zeile und Zeit anstelle des
 Schritts: der Proxy von WinHTTP und des Benutzers, der freie Platz auf dem
 Systemlaufwerk, ein Neustart seither oder ein Eintrag derselben Installation. Eine
 Antwort muss dasselbe Gerät und denselben Benutzer betreffen und zeitlich nahe genug
-sein; im Zweifel bleibt der Schritt stehen und sagt, warum.
-Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
+sein; im Zweifel bleibt der Schritt stehen und sagt, warum. Zuerst kommen Schritte zu
+einer Ursache, die im Log steht, dann was mehrere Quellen stützen, Annahmen und zuletzt
+die allgemeine Fehlersuche, die nur noch Ergänzung ist, sobald es etwas Besseres gibt.
+Eine Behebung steht vor einer Umgehung, und bei einem erledigten Befund gibt es nichts
+zu reparieren. Der JSON-Bericht hat das als `advice` (`steps`, `answered`, `rows`);
+`fix` ist dort weiterhin der Text der Regel. Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt
 

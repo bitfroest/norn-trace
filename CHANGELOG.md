@@ -17,7 +17,19 @@
   proxy for WinHTTP and one for the user, a failed connection leads to the question
   which of them the service uses. The output of `netsh winhttp show proxy` is read
   for this; its lines were left out before.
-  The JSON report has them as `advice` of a finding, `fix` is still the text of the rule.
+- **Advice in the order of what it rests on** (#49): a cause proven by the log, one that
+  several sources support, an assumption, general troubleshooting; within that the
+  fix before a workaround, then effort and risk. General steps such as a test as SYSTEM
+  are named an addition once there is a better one, also at the finding with the exit
+  code when the Windows Installer says that a newer version is installed. A reason
+  that an entry confirms, such as a full disk, brings its own fix. Resolved findings
+  have no repair advice.
+  The same words stand in every report, the handoff, the window and now also on the
+  command line. The JSON report has them as `advice` of a finding: `steps` (`text`,
+  `level` 1 to 4, `basis`, `effort`, `risk`, `workaround`, `addition`, `open_because`),
+  `answered`, `rows` and `resolved`. `fix` is still the text of the rule; for a
+  list it holds the steps that always apply. Severity, state, numbers and exit code
+  stay as they are.
 - **The JSON report says what the time of an entry rests on** (#51): `time_basis`
   at each line of evidence, in `timeline` and in `key_events`. `stated`: the entry
   names UTC or its offset. `assumed_user`: the offset of `--tz`. `assumed_package`:

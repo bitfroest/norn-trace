@@ -111,10 +111,14 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   cause: "..."
   fix: "..."                 # one text, or a list of steps:
   # fix:                        # what the package answers is shown instead of the step. At least one step
-  #                             #   has to be without only_with and answered_by
+  #                             #   has to be without fixes, only_with and answered_by
   #   - step: "..."             #   what to do
   #     effort: low             #   low | medium | high
   #     risk: none              #   none | low | medium | high: what it can break
+  #     workaround: true        #   optional: goes around the cause; stands behind what removes it
+  #     general: true           #   optional: fits many failures; only an addition once a better step is there
+  #     assumption: true        #   optional: looks for the cause, also where the finding itself is confirmed
+  #     fixes: "..."            #   optional: text of the hypothesis it removes; only where that one is confirmed
   #     only_with: [winhttp-direct, user-proxy-set] # optional: only where the package has all of these facts
   #     answered_by: { fact: winhttp-proxy, within: 1440 } # optional: minutes between the last entry of the
   #                             #   finding and the fact (default 1440)
@@ -168,8 +172,8 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: ERROR_DISK_FULL: not enough space on the disk for download, extraction or installation.
 - Steps:
   - Free space on the system drive: the content cache of the agent (IMECache) and the unpacking need about twice the size of the package. (effort medium; risk low)
-  - Check how much space is free on the system drive. (effort low; risk none; answered by `free-disk-space` within 120 minutes)
-  - Find out how much space the installer needs. (effort low; risk none; answered by an entry `(?i)Out of disk space -- Volume:[^\n]*required space:`, source `^(msi|evtx:application)$`)
+  - Check how much space is free on the system drive. (effort low; risk none; looks for the cause; answered by `free-disk-space` within 120 minutes)
+  - Find out how much space the installer needs. (effort low; risk none; looks for the cause; answered by an entry `(?i)Out of disk space -- Volume:[^\n]*required space:`, source `^(msi|evtx:application)$`)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 
 ### DOWNLOAD-ERROR — blocker
@@ -195,12 +199,13 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
   - Confirmed by: `(?i)\b0x80070070\b|-2147024784\b`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 - Steps:
+  - Free space on the system drive, then let the installation run again: the content cache and the unpacking need about twice the size of the package. (effort medium; risk low; only where confirmed: The disk is full)
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
   - Check from the device that the content servers of Intune can be reached, without SSL inspection on the way. (effort medium; risk none)
-  - Check how much space is free on the system drive. (effort low; risk none; answered by `free-disk-space` within 120 minutes)
-  - Read the Delivery Optimization entries of that time. (effort medium; risk none)
+  - Check how much space is free on the system drive. (effort low; risk none; looks for the cause; answered by `free-disk-space` within 120 minutes)
+  - Read the Delivery Optimization entries of that time. (effort medium; risk none; general troubleshooting)
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints>
 
 ### DOWNLOAD-HASH-MISMATCH — blocker
@@ -299,7 +304,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error.
 - Steps:
   - Look for the permanent fix of KB5132043 on the Windows release health dashboard and install it, if there is one. (effort low; risk low)
-  - Microsoft's workaround for KB5132043: set HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. (effort medium; risk medium)
+  - Microsoft's workaround for KB5132043: set HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. (effort medium; risk medium; workaround)
 - Ref: <https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update>
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates>
 
@@ -403,6 +408,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
   - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Steps:
+  - Free space on the system drive, then let the installation run again: the content cache and the unpacking need about twice the size of the package. (effort medium; risk low; only where confirmed: The disk is full)
   - In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem). (effort medium; risk none)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
@@ -516,8 +522,9 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
   - Confirmed by: `\b(Error|Fehler) 1719\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Steps:
+  - Free space on the system drive, then let the installation run again: the content cache and the unpacking need about twice the size of the package. (effort medium; risk low; only where confirmed: The disk is full)
   - Find the first line with 'Return value 3' in the log of the installer (msiexec /l*v); the action just before it is usually the cause. (effort medium; risk none)
-  - Run the install command by hand as SYSTEM (psexec -s). (effort medium; risk low)
+  - Run the install command by hand as SYSTEM (psexec -s). (effort medium; risk low; general troubleshooting)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
 ### WIN32-EXIT-1638 — blocker
@@ -616,10 +623,10 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The connection to the download server timed out (WinINet 12002).
 - Steps:
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
   - Check from the device that the content servers of Intune can be reached, without SSL inspection on the way. (effort medium; risk none)
-  - For large packages look at the bandwidth, Delivery Optimization and the download time windows. (effort medium; risk none)
+  - For large packages look at the bandwidth, Delivery Optimization and the download time windows. (effort medium; risk none; general troubleshooting)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors>
 
 ### DSREG-NO-MDM — warning
@@ -717,10 +724,11 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
   - Confirmed by: `(?i)\b0x80070070\b|-2147024784\b`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499->
 - Steps:
+  - Free space on the system drive, then let Windows Update download again. (effort medium; risk low; only where confirmed: The disk is full)
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
-  - Check how much space is free on the system drive. (effort low; risk none; answered by `free-disk-space` within 120 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
+  - Check how much space is free on the system drive. (effort low; risk none; looks for the cause; answered by `free-disk-space` within 120 minutes)
   - Look up the code in the explanation. (effort low; risk none)
   - Check that Delivery Optimization and BITS reach their servers. (effort medium; risk none)
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
@@ -766,8 +774,8 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The update scan (WSUS/Windows Update for Business/Store) ended with an error. Common causes: proxy/firewall (0x8024402C, 0x80072EE2), service endpoint unreachable, corrupted database (0x8024A000).
 - Steps:
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
   - Look up the code in the explanation, then check that the device reaches its update service. (effort medium; risk none)
   - Compare the policies for the source of updates (WSUS or Windows Update for Business). (effort medium; risk none)
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference>
@@ -795,8 +803,8 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The device did not reach the MDM service: no network, sleep, VPN or proxy at that time. During this time it got no policies and apps.
 - Steps:
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
   - Check the connection to the Intune endpoints from the device, if no later sync succeeds. (effort medium; risk none)
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints>
 
@@ -820,9 +828,9 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Detector: `pmpc_install_failed`
 - Cause: The Patch My PC ScriptRunner started the installer and it ended with an error. In the period of the logs no later installation of the app succeeded and the target version was not found again.
 - Steps:
-  - Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one. (effort medium; risk none)
-  - Check whether the previous version is still present. (effort low; risk none)
-  - Repeat the installation as SYSTEM. (effort medium; risk low)
+  - Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one. (effort medium; risk none; looks for the cause)
+  - Check whether the previous version is still present. (effort low; risk none; looks for the cause)
+  - Repeat the installation as SYSTEM. (effort medium; risk low; general troubleshooting)
 - Ref: <https://docs.patchmypc.com/get-help/log-reference-guide>
 
 ### REBOOT-PENDING-3010 — warning
@@ -834,7 +842,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: An installation ended with 3010 (restart required) in the log of the agent, the deployment toolkit or the Windows Installer, but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts.
 - Steps:
   - Restart the device. (effort low; risk low)
-  - Check the restart grace period of the app in Intune. (effort low; risk none)
+  - Check the restart grace period of the app in Intune. (effort low; risk none; general troubleshooting)
   - Collect the System event log as well (6005, 6006, 1074). (effort low; risk none; answered by `system-log` within 1440 minutes)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
@@ -887,7 +895,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: Windows servicing, Windows Update or an installer left a mark that is removed by the next restart. Until then an update or a component is installed only in part, and further installations can fail or be put off.
 - Steps:
   - Restart the device (Restart, not Shut down: with fast startup a shutdown does not count). (effort low; risk low)
-  - If the mark is still there after a restart, look at CBS.log and the update history. (effort medium; risk none)
+  - If the mark is still there after a restart, look at CBS.log and the update history. (effort medium; risk none; general troubleshooting)
 - Ref: <https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works>
 
 ### SCRIPT-STDERR — warning
@@ -1100,8 +1108,8 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The Intune Management Extension received an error from the service or could not reach it.
 - Steps:
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
   - If it recurs, check from the device that the Intune endpoints can be reached. (effort medium; risk none)
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints>
 
@@ -1117,8 +1125,8 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The component named in the title waited for a server and got no answer in time (12002). The line says which service it was; it is not a download of an app.
 - Steps:
   - Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well. (effort low; risk none; only with `winhttp-direct`, `user-proxy-set`)
-  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; answered by `winhttp-proxy` within 1440 minutes)
-  - Check which proxy or proxy script the user has set. (effort low; risk none; answered by `user-proxy` within 1440 minutes)
+  - Check which proxy WinHTTP has on the device (netsh winhttp show proxy). (effort low; risk none; looks for the cause; answered by `winhttp-proxy` within 1440 minutes)
+  - Check which proxy or proxy script the user has set. (effort low; risk none; looks for the cause; answered by `user-proxy` within 1440 minutes)
   - See whether the times fall together with other network errors (no connection, VPN, sleep). (effort low; risk none)
   - If it recurs with a connection, check the path to the service named in the evidence. (effort medium; risk none)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors>
@@ -1223,7 +1231,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: ERROR_SUCCESS_REBOOT_REQUIRED: the installation succeeded but only takes effect after a restart.
 - Steps:
   - Restart the device if the restart is still pending. (effort low; risk low; answered by `restart-since` within 1440 minutes)
-  - To change the behaviour, check the restart settings of the app in Intune (Device restart behavior; return code 3010 = Soft reboot); otherwise nothing has to be done. (effort low; risk low)
+  - To change the behaviour, check the restart settings of the app in Intune (Device restart behavior; return code 3010 = Soft reboot); otherwise nothing has to be done. (effort low; risk low; general troubleshooting)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
 ### WU-ERROR — context

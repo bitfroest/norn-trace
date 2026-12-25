@@ -368,6 +368,13 @@ pub(super) enum Told {
 }
 
 impl Told {
+    pub(super) fn file(&self) -> &str {
+        match self {
+            Told::Setting(s) => &s.file,
+            Told::Start(_, f) | Told::Log(f) => f,
+        }
+    }
+
     /// One sentence with the place.
     pub(super) fn text(&self, a: &Analysis, masked: bool) -> String {
         let place = |i: usize| crate::render::evidence_loc(&crate::report::origin(a, i, masked));

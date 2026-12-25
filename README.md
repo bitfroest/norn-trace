@@ -340,8 +340,12 @@ The `fix` of a rule is one text or a list of steps with effort and risk. What th
 package answers already is shown with file, line and time instead of the step: the
 proxy of WinHTTP and of the user, the free space on the system drive, a restart
 since then, or an entry of the same installation. An answer has to be about the same
-device and user and close enough in time; in doubt the step stays and says why.
-The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
+device and user and close enough in time; in doubt the step stays and says why. Steps
+that rest on a cause in the log come first, then what several sources support,
+assumptions, and general troubleshooting, which is only an addition once there is
+something better. A fix stands before a workaround, and a finding that is resolved
+has nothing to repair. The JSON report has this as `advice` (`steps`, `answered`,
+`rows`); `fix` there is still the text of the rule. The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step
 

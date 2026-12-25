@@ -80,6 +80,11 @@
         source: 'msi'
         confirms: ['Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.']
   fix:
+    - &disk_free
+      step: "Free space on the system drive, then let the installation run again: the content cache and the unpacking need about twice the size of the package."
+      effort: medium
+      risk: low
+      fixes: "The disk is full"
     - step: "Find the first line with 'Return value 3' in the log of the installer (msiexec /l*v); the action just before it is usually the cause."
       effort: medium
       risk: none
@@ -87,6 +92,7 @@
       step: "Run the install command by hand as SYSTEM (psexec -s)."
       effort: medium
       risk: low
+      general: true
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -155,6 +161,7 @@
     - step: "To change the behaviour, check the restart settings of the app in Intune (Device restart behavior; return code 3010 = Soft reboot); otherwise nothing has to be done."
       effort: low
       risk: low
+      general: true
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -274,6 +281,7 @@
     - *msi_other
     - *msi_service
   fix:
+    - *disk_free
     - step: "In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem)."
       effort: medium
       risk: none
@@ -447,10 +455,12 @@
       step: "Check how much space is free on the system drive."
       effort: low
       risk: none
+      assumption: true
       answered_by: { fact: free-disk-space, within: 120 }
     - step: "Find out how much space the installer needs."
       effort: low
       risk: none
+      assumption: true
       answered_by:
         source: '^(msi|evtx:application)$'
         regex: '(?i)Out of disk space -- Volume:[^\n]*required space:'
@@ -523,6 +533,11 @@
         confirms: ['error 0x80070070']
         neither: ['error 0x80070005']
   fix:
+    - &disk_free_download
+      step: "Free space on the system drive, then let the installation run again: the content cache and the unpacking need about twice the size of the package."
+      effort: medium
+      risk: low
+      fixes: "The disk is full"
     - &net_which
       step: "Find out whether the service behind this entry uses WinHTTP or the proxy settings of the user: WinHTTP has no proxy, while one is set for the user. If the network lets nobody out without it, the service needs it as well."
       effort: low
@@ -532,11 +547,13 @@
       step: "Check which proxy WinHTTP has on the device (netsh winhttp show proxy)."
       effort: low
       risk: none
+      assumption: true
       answered_by: { fact: winhttp-proxy }
     - &net_user
       step: "Check which proxy or proxy script the user has set."
       effort: low
       risk: none
+      assumption: true
       answered_by: { fact: user-proxy }
     - &net_intune
       step: "Check from the device that the content servers of Intune can be reached, without SSL inspection on the way."
@@ -546,6 +563,7 @@
     - step: "Read the Delivery Optimization entries of that time."
       effort: medium
       risk: none
+      general: true
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -592,6 +610,7 @@
     - step: "For large packages look at the bandwidth, Delivery Optimization and the download time windows."
       effort: medium
       risk: none
+      general: true
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
   tests:
@@ -1187,6 +1206,10 @@
     - *wu_net
     - *disk_code
   fix:
+    - step: "Free space on the system drive, then let Windows Update download again."
+      effort: medium
+      risk: low
+      fixes: "The disk is full"
     - *net_which
     - *net_winhttp
     - *net_user
@@ -1587,6 +1610,7 @@
     - step: "Check the restart grace period of the app in Intune."
       effort: low
       risk: none
+      general: true
     - step: "Collect the System event log as well (6005, 6006, 1074)."
       effort: low
       risk: none
@@ -1609,6 +1633,7 @@
     - step: "If the mark is still there after a restart, look at CBS.log and the update history."
       effort: medium
       risk: none
+      general: true
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
 
@@ -1648,6 +1673,7 @@
     - step: "Microsoft's workaround for KB5132043: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\HotPatchTableSize to 0x2000 and restart the device, then retry the installation."
       effort: medium
       risk: medium
+      workaround: true
   refs:
     - https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update
     - https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates
@@ -1991,12 +2017,15 @@
     - step: "Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one."
       effort: medium
       risk: none
+      assumption: true
     - step: "Check whether the previous version is still present."
       effort: low
       risk: none
+      assumption: true
     - step: "Repeat the installation as SYSTEM."
       effort: medium
       risk: low
+      general: true
   refs:
     - https://docs.patchmypc.com/get-help/log-reference-guide
 

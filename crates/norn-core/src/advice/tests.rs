@@ -17,7 +17,11 @@ const DIRECT: &str =
 const PAC: &str = "Resolved autoconfiguration url=https://proxy.contoso.example/a.pac";
 const TIMEOUT: &str = "DO download failed with 0x80072EE2";
 const ANSWERED: &str = "Answered by the package";
-const ASSUMED: &str = "Next step";
+const PROVEN: &str = "Next step, cause proven by the log";
+const SUPPORTED: &str = "Next step, supported by several sources";
+const ASSUMED: &str = "Next step, plausible assumption";
+const GENERAL: &str = "General troubleshooting";
+const ADDITION: &str = "In addition, general troubleshooting";
 const MISSING: &str = "The package does not say it.";
 const WINHTTP: &str = "Check which proxy WinHTTP has";
 const USER: &str = "Check which proxy or proxy script the user has";
@@ -124,14 +128,90 @@ fn a_timeout_next_to_two_proxy_settings_asks_which_one_is_used() {
     // the name of the proxy is masked
     assert!(!r.to_string().contains("proxy.contoso.example"));
     // the next step is what the settings leave open, and no check that is done
-    assert_eq!(list[2].0, ASSUMED);
+    assert_eq!(list[2].0, SUPPORTED);
     assert!(list[2].1.starts_with(WHICH), "{list:#?}");
     assert!(with(&list, WINHTTP).is_none() && with(&list, USER).is_none());
     let advice = &finding(&r, "DOWNLOAD-TIMEOUT")["advice"];
     assert_eq!(advice["answered"].as_array().unwrap().len(), 2);
+    assert_eq!(advice["steps"][0]["level"], 2);
+    // the general ones come last and only as an addition
+    assert_eq!(list.last().unwrap().0, ADDITION);
 }
 
 const NEWER: &str = "=== Verbose logging started: 20.12.2026  10:03:00  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\System32\\msiexec.exe ===\nMSI (s) (A0:B0) [10:03:04:000]: Product: Contoso Agent -- TEXT\n\nAction ended 10:03:05: LaunchConditions. Return value 3.\nAction ended 10:03:05: INSTALL. Return value 3.\nMSI (s) (A0:B0) [10:03:06:000]: MainEngineThread is returning 1603\n=== Verbose logging stopped: 20.12.2026  10:03:07 ===\n";
+/// An installation that ends with 1603, and what the installer says about it.
+fn msi(text: &str) -> Value {
+    let log = (run(APP, 20, 10, &[]).replace("+000", "")).replacen(
+        "[Win32App] lpExitCode 1603",
+        "[Win32App] lpExitCode 1603, log ContosoAgent.log",
+        1,
+    );
+    one(vec![
+        (LOG, log),
+        ("Logs/IME/ContosoAgent.log", NEWER.replace("TEXT", text)),
+    ])
+}
+
+#[test]
+fn next_to_a_version_conflict_a_test_as_system_is_only_an_addition() {
+    const SYSTEM: &str = "as SYSTEM";
+    let r = msi("A newer version of Contoso Agent is already installed.");
+    assert_eq!(
+        finding(&r, "MSI-NEWER-VERSION")["advice"]["steps"][0]["level"],
+        1
+    );
+    let list = rows(&r, "WIN32-EXIT-1603");
+    assert_eq!(asked(&list, SYSTEM, "risk low)."), ADDITION);
+    // without the conflict it is what it was
+    let r = msi("Installation failed.");
+    let list = rows(&r, "WIN32-EXIT-1603");
+    assert_eq!(asked(&list, SYSTEM, "risk low)."), GENERAL);
+    assert_eq!(list.last().unwrap().0, GENERAL);
+    // a finding that is confirmed but says less about the reason changes nothing
+    let toolkit = "- { id: PSADT-EXIT-60001, severity: blocker, confidence: confirmed, installation: toolkit, title: T, cause: C, fix: F, match: { regex: 'the toolkit failed' }, tests: { match: ['the toolkit failed'] } }";
+    let log = run(APP, 20, 10, &["the toolkit failed"]);
+    let r = json_of(&analyse(toolkit, &[vec![(LOG, log)]]));
+    assert_eq!(
+        finding(&r, "PSADT-EXIT-60001")["belongs_to"]["rule_id"],
+        "WIN32-EXIT-1603"
+    );
+    let list = rows(&r, "WIN32-EXIT-1603");
+    assert_eq!(asked(&list, SYSTEM, "risk low)."), GENERAL);
+}
+
+#[test]
+fn what_is_over_gets_no_repair_advice() {
+    let good = run(APP, 21, 10, &[])
+        .replace("1603", "0")
+        .replace("defined as Failed", "defined as Success")
+        .replace("status: Failed", "status: Success")
+        .replace("NotDetected", "Detected");
+    let a = analyse("", &[vec![(LOG, run(APP, 20, 10, &[]) + &good)]]);
+    let r = json_of(&a);
+    let f = finding(&r, "WIN32-EXIT-1603");
+    assert_eq!(f["standing"], "resolved");
+    let list = rows(&r, "WIN32-EXIT-1603");
+    assert_eq!(list.len(), 1);
+    assert!(
+        list[0]
+            .1
+            .starts_with("Nothing to repair: a later success is recorded (2026-12-21 10:"),
+        "{list:?}"
+    );
+    assert_eq!(f["advice"]["resolved"], true);
+    assert_eq!(f["advice"]["steps"], json!([]));
+    // the text of the rule stays in its old field
+    assert!(f["fix"].as_str().unwrap().contains("as SYSTEM"));
+    let report = crate::report::build(&a, true);
+    for text in [
+        crate::render::markdown(&report),
+        crate::render::html(&report),
+        crate::render::llm(&report),
+    ] {
+        assert!(!text.contains("psexec"));
+    }
+}
+
 // ---- when an answer counts
 
 #[test]
@@ -265,8 +345,9 @@ fn the_free_space_counts_only_shortly_after_the_failure() {
     let answer = with(&list, "C: had 4.2 GB free (3 %)").unwrap();
     assert_eq!(answer.0, ANSWERED);
     assert!(with(&list, LOOK).is_none());
+    // the cause is in the log, so its fix comes first
     let first = list.iter().find(|x| x.0 != ANSWERED).unwrap();
-    assert!(first.1.starts_with("Free space on the system drive"));
+    assert!(first.0 == PROVEN && first.1.starts_with("Free space on the system drive"));
     // three hours later there can be more or less of it
     let list = of(full, "2026-12-20 13:10:00 +00:00");
     asked(&list, LOOK, "not for the time of the last entry.");
@@ -322,6 +403,21 @@ fn only_an_entry_of_the_same_installation_answers_a_step() {
     asked(&of(OTHER), LOOK, MISSING);
 }
 
+#[test]
+fn a_confirmed_reason_brings_its_own_fix() {
+    const FREE: &str = "Free space on the system drive";
+    let r =
+        msi("Error 1307. There is not enough disk space remaining to install this file: a.dll.");
+    for rule in ["WIN32-EXIT-1603", "MSI-RETURN-VALUE-3"] {
+        let list = rows(&r, rule);
+        assert_eq!(list[0].0, PROVEN, "{list:#?}");
+        assert!(list[0].1.starts_with(FREE));
+    }
+    // a guess is no advice of its own
+    let r = msi("Installation failed.");
+    assert!(with(&rows(&r, "WIN32-EXIT-1603"), FREE).is_none());
+}
+
 // ---- restarts
 
 /// A start of Windows at this hour of 20 December, in an event log from 08:00 on.
@@ -370,6 +466,65 @@ fn a_restart_that_took_place_is_not_asked_for() {
 
 // ---- the list itself
 
+const STEPS: &str = r"
+- id: T-STEPS
+  severity: warning
+  action: 'yes'
+  title: T
+  observation: O
+  cause: C
+  match: { source: appworkload, regex: 'lpExitCode 1603' }
+  hypotheses:
+    - text: H
+      refs: [https://example.com]
+      confirmed_by: { regex: 'WHY' }
+      ruled_out_by: { regex: 'NOT-SO' }
+      tests: { confirms: ['WHY'], rules_out: ['NOT-SO'] }
+  fix:
+    - { step: general, effort: low, risk: none, general: true }
+    - { step: hard, effort: high, risk: none }
+    - { step: risky, effort: low, risk: high }
+    - { step: easy, effort: low, risk: none }
+    - { step: around, effort: low, risk: none, workaround: true }
+    - { step: around H, effort: low, risk: none, workaround: true, fixes: H }
+    - { step: remove H, effort: high, risk: high, fixes: H }
+  tests: { match: ['lpExitCode 1603'] }
+";
+
+#[test]
+fn proven_steps_come_first_then_the_fix_then_effort_and_risk() {
+    let of = |inner: &[&str]| -> Vec<(String, u64)> {
+        let a = analyse(STEPS, &[vec![(LOG, run(APP, 20, 10, inner))]]);
+        let r = json_of(&a);
+        (finding(&r, "T-STEPS")["advice"]["steps"].as_array())
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["text"].as_str().unwrap().into(),
+                    s["level"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let list = |l: &[(&str, u64)]| -> Vec<(String, u64)> {
+        l.iter().map(|x| (x.0.to_string(), x.1)).collect()
+    };
+    let rest = [
+        ("easy", 3),
+        ("risky", 3),
+        ("hard", 3),
+        ("around", 3),
+        ("general", 4),
+    ];
+    assert_eq!(of(&[]), list(&rest));
+    let mut all = vec![("remove H", 1), ("around H", 1)];
+    all.extend(rest);
+    assert_eq!(of(&["WHY"]), list(&all));
+    // ruled out: nothing to remove
+    assert_eq!(of(&["NOT-SO"]), list(&rest));
+}
+
 #[test]
 fn a_rule_with_one_text_stays_as_it_was() {
     let rule = "- { id: T-TEXT, severity: warning, title: T, cause: C, fix: 'Look at it', match: { regex: 'lpExitCode 1603' }, tests: { match: ['lpExitCode 1603'] } }";
@@ -403,6 +558,8 @@ fn a_faulty_list_is_refused_with_its_reason() {
         (format!("[{ok}, {{ step: b, effort: low, risk: none, answered_by: {{ regex: 'a*', says: s }} }}]"), "matches every line"),
         (format!("[{ok}, {{ step: b, effort: low, risk: none, answered_by: {{ regex: 'abc' }} }}]"), "says"),
         (format!("[{ok}, {{ step: b, effort: low, risk: none, answered_by: {{ }} }}]"), "either fact or regex"),
+        (format!("[{ok}, {{ step: b, effort: low, risk: none, fixes: H }}]"), "no hypothesis"),
+        (format!("[{ok}, {{ step: b, effort: low, risk: none, general: true, assumption: true }}]"), "only one of"),
     ] {
         let e = crate::rules::parse_rules(&rule(&fix)).err();
         let e = e.unwrap_or_else(|| panic!("{fix} is taken"));

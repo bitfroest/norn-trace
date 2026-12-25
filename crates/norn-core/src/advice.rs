@@ -7,19 +7,23 @@
 //! stays: an answer needs the same device, the same user where it is about one, and a
 //! time that fits the failure.
 //!
-//! Nothing here changes a finding: severity, state, numbers and the text of
+//! The steps stand in the order of what they rest on ([`Level`]), then the fix of the
+//! cause before a workaround, then by effort and risk. General troubleshooting is an
+//! addition as soon as a step rests on more than an assumption. What is over needs no
+//! repair. Nothing here changes a finding: severity, state, numbers and the text of
 //! the rule stay as they are.
 
 use crate::analyze::{Analysis, Hit};
-use crate::evidence::{self, Hypothesis, Package, Row};
-use crate::model::cut;
+use crate::assess::{Confidence, Standing};
+use crate::evidence::{self, Hypothesis, Package, Row, State};
+use crate::model::{cut, Severity};
 use crate::rules::{MatchSpec, Rule, RuleDef};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
 pub mod facts;
-use facts::Fact;
+use facts::{Fact, Told};
 
 /// Longest answer in a row, without its place.
 const TEXT: usize = 200;
@@ -120,6 +124,18 @@ pub struct StepDef {
     pub step: String,
     pub effort: Effort,
     pub risk: Risk,
+    /// It goes around the cause and does not remove it.
+    #[serde(default)]
+    pub workaround: bool,
+    /// Troubleshooting that would fit many failures ("test it as SYSTEM").
+    #[serde(default)]
+    pub general: bool,
+    /// It looks for the cause: no more than an assumption, also where the finding
+    /// itself is confirmed.
+    #[serde(default)]
+    pub assumption: bool,
+    /// Text of the hypothesis it removes. Listed only where an entry confirms that one.
+    pub fixes: Option<String>,
     /// Listed only where the package has all of these facts.
     #[serde(default)]
     pub only_with: Vec<Fact>,
@@ -128,7 +144,7 @@ pub struct StepDef {
 
 impl StepDef {
     fn conditional(&self) -> bool {
-        !self.only_with.is_empty()
+        self.fixes.is_some() || !self.only_with.is_empty()
     }
 }
 
@@ -175,6 +191,8 @@ fn an_hour() -> i64 {
 #[derive(Debug, Clone)]
 pub struct Step {
     pub def: StepDef,
+    /// Position of the hypothesis it removes.
+    hypothesis: Option<usize>,
     /// The entry that answers it.
     entry: Option<Rule>,
 }
@@ -188,6 +206,19 @@ pub fn compile(def: &RuleDef) -> Result<Vec<Step>, String> {
         if text.is_empty() || out.iter().any(|x| x.def.step.trim() == text) {
             return err("is empty or there twice");
         }
+        if usize::from(s.general) + usize::from(s.assumption) + usize::from(s.fixes.is_some()) > 1 {
+            return err("can have only one of general, assumption and fixes");
+        }
+        let hypothesis = match &s.fixes {
+            None => None,
+            Some(of) => {
+                let k = (def.hypotheses.iter()).position(|h| h.text.trim() == of.trim());
+                if k.is_none() {
+                    return err(&format!("fixes `{of}`, which is no hypothesis of the rule"));
+                }
+                k
+            }
+        };
         let entry = match &s.answered_by {
             None => None,
             Some(a) => match (&a.fact, &a.regex) {
@@ -220,6 +251,7 @@ pub fn compile(def: &RuleDef) -> Result<Vec<Step>, String> {
         };
         out.push(Step {
             def: s.clone(),
+            hypothesis,
             entry,
         });
     }
@@ -227,7 +259,7 @@ pub fn compile(def: &RuleDef) -> Result<Vec<Step>, String> {
     let stays = |s: &Step| !s.def.conditional() && s.def.answered_by.is_none();
     if !out.is_empty() && !out.iter().any(stays) {
         return Err(format!(
-            "rule {}: fix: one step has to be without only_with and answered_by, or nothing may be left",
+            "rule {}: fix: one step has to be without fixes, only_with and answered_by, or nothing may be left",
             def.id
         ));
     }
@@ -321,8 +353,34 @@ pub fn entries(p: &Package, hits: &[Hit]) -> Vec<Vec<Entries>> {
 
 // ---- the advice for a finding
 
+/// What a step rests on, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// An entry shows the cause.
+    Proven = 1,
+    /// Facts of several sources lead to it.
+    Supported = 2,
+    /// The usual cause, not proven by the package.
+    Assumed = 3,
+    /// Fits many failures.
+    General = 4,
+}
+
+impl Level {
+    pub fn basis(self) -> &'static str {
+        match self {
+            Level::Proven => "cause proven by the log",
+            Level::Supported => "supported by several sources",
+            Level::Assumed => "plausible assumption",
+            Level::General => "general troubleshooting",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Advice {
+    /// A later success is recorded: there is nothing to repair.
+    pub resolved: bool,
     /// What is left to do, in this order.
     pub steps: Vec<StepOut>,
     /// Steps the package answers.
@@ -335,11 +393,20 @@ pub struct Advice {
 #[derive(Debug, Clone, Serialize)]
 pub struct StepOut {
     pub text: String,
+    /// 1 to 4, see `basis`.
+    pub level: u8,
+    pub basis: &'static str,
     /// Not known for a rule with one text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<Risk>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub workaround: bool,
+    /// Only an addition to better steps, here or at a finding of the same failed
+    /// installation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub addition: bool,
     /// Why the package does not answer it, if it could.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_because: Option<String>,
@@ -356,23 +423,47 @@ pub struct Answered {
 /// One step before it is written out.
 struct Open<'a> {
     step: &'a StepDef,
+    level: Level,
     why: Option<String>,
 }
 
 /// The steps that are left for a hit, and those the package answers.
-fn split<'a>(
+fn sorted<'a>(
     a: &'a Analysis,
     at: usize,
     masked: bool,
 ) -> (Vec<Open<'a>>, Vec<(&'a StepDef, String)>) {
     let h = &a.hits[at];
     let r = a.rule(h);
+    let base = base_level(r, h);
     let (mut open, mut answered) = (Vec::new(), Vec::new());
     for (n, s) in r.steps.iter().enumerate() {
+        let mut level = match () {
+            _ if s.def.general => Level::General,
+            _ if s.def.assumption => Level::Assumed,
+            _ => base,
+        };
+        if let Some(k) = s.hypothesis {
+            let judged = a.judged.get(at).and_then(|j| j.as_ref());
+            let state = judged.and_then(|j| Some(j.verdicts.get(k)?.state(j.cases)));
+            level = match state {
+                Some(State::Confirmed | State::Differs) => Level::Proven,
+                Some(State::Contradictory) => Level::Assumed,
+                _ => continue,
+            };
+        }
         if !s.def.only_with.is_empty() {
-            let told = |f: &Fact| a.facts.tell(*f, h, a, facts::DAY).is_ok();
-            if !s.def.only_with.iter().all(told) {
+            let told = |f: &Fact| a.facts.tell(*f, h, a, facts::DAY).ok();
+            let Some(list) = (s.def.only_with.iter().map(told)).collect::<Option<Vec<Told>>>()
+            else {
                 continue;
+            };
+            let files: BTreeSet<&str> = list.iter().map(|t| t.file()).collect();
+            if !s.def.general && s.hypothesis.is_none() {
+                level = match files.len() {
+                    2.. => Level::Supported,
+                    _ => Level::Assumed,
+                };
             }
         }
         let answer = s.def.answered_by.as_ref().map(|q| match q.fact {
@@ -385,10 +476,12 @@ fn split<'a>(
             Some(Ok(text)) => answered.push((&s.def, text)),
             other => open.push(Open {
                 step: &s.def,
+                level,
                 why: other.and_then(Result::err),
             }),
         }
     }
+    open.sort_by_key(|o| (o.level, o.step.workaround, o.step.effort, o.step.risk));
     (open, answered)
 }
 
@@ -428,24 +521,78 @@ fn by_entry(
     Ok(format!("{says}: {}", places.join("; ")))
 }
 
+/// What the text of the rule rests on.
+fn base_level(r: &Rule, h: &Hit) -> Level {
+    match crate::assess::confidence(r, h).0 {
+        Confidence::Confirmed => Level::Proven,
+        _ => Level::Assumed,
+    }
+}
+
+/// Whether a finding has a step that rests on more than an assumption.
+fn is_strong(a: &Analysis, at: usize) -> bool {
+    let h = &a.hits[at];
+    let r = a.rule(h);
+    if h.standing == Standing::Resolved || h.severity(&a.rules) > Severity::Warning {
+        return false;
+    }
+    match r.steps.is_empty() {
+        true => base_level(r, h) <= Level::Supported && !r.def.fix.text.trim().is_empty(),
+        false => (sorted(a, at, true).0.iter()).any(|o| o.level <= Level::Supported),
+    }
+}
+
+/// Whether a finding that says more exactly why the same installation failed has
+/// such a step.
+fn strong_beside(a: &Analysis, at: usize) -> bool {
+    let main = a.hits[at].belongs_to.unwrap_or(at);
+    // a joint finding stands on several things, and not on one installation
+    if !a.hits[main].components.is_empty() {
+        return false;
+    }
+    let exact = |k: usize| a.rule(&a.hits[k]).def.installation;
+    let same = |k: &usize| *k == main || a.hits[*k].belongs_to == Some(main);
+    (0..a.hits.len())
+        .filter(|k| *k != at && same(k) && exact(*k).is_some() && exact(*k) < exact(at))
+        .any(|k| is_strong(a, k))
+}
+
 /// What to do about the finding at position `at`.
 pub fn build(a: &Analysis, at: usize, masked: bool) -> Advice {
     let h = &a.hits[at];
     let r = a.rule(h);
     let row = |label: String, text: String| Row { label, text };
+    if h.standing == Standing::Resolved {
+        let time = h.proof.and_then(|i| crate::report::fmt_time(a, i));
+        let when = time.map_or(String::new(), |t| format!(" ({t})"));
+        let text = format!("Nothing to repair: a later success is recorded{when}. It matters again only if it comes back.");
+        return Advice {
+            resolved: true,
+            rows: vec![row("Fix".into(), text)],
+            ..Default::default()
+        };
+    }
     if r.steps.is_empty() {
+        let level = base_level(r, h);
         return Advice {
             steps: vec![StepOut {
                 text: r.def.fix.text(),
+                level: level as u8,
+                basis: level.basis(),
                 effort: None,
                 risk: None,
+                workaround: false,
+                addition: false,
                 open_because: None,
             }],
             rows: vec![row("Fix".into(), r.def.fix.text())],
             ..Default::default()
         };
     }
-    let (open, answered) = split(a, at, masked);
+    let (open, answered) = sorted(a, at, masked);
+    let general = open.iter().any(|o| o.level == Level::General);
+    let strong =
+        general && (open.iter().any(|o| o.level <= Level::Supported) || strong_beside(a, at));
     let mut rows: Vec<Row> = Vec::new();
     for (_, answer) in &answered {
         let x = row("Answered by the package".into(), answer.clone());
@@ -455,12 +602,19 @@ pub fn build(a: &Analysis, at: usize, masked: bool) -> Advice {
     }
     let mut steps = Vec::new();
     for o in open {
+        let addition = strong && o.level == Level::General;
+        let label = match (o.level, addition) {
+            (Level::General, true) => format!("In addition, {}", o.level.basis()),
+            (Level::General, false) => "General troubleshooting".into(),
+            (level, _) => format!("Next step, {}", level.basis()),
+        };
         let s = o.step;
+        let kind = if s.workaround { "workaround, " } else { "" };
         let why = o.why.as_ref().map_or(String::new(), |w| format!(" {w}"));
         rows.push(row(
-            "Next step".into(),
+            label,
             format!(
-                "{} (effort {}, risk {}).{why}",
+                "{} ({kind}effort {}, risk {}).{why}",
                 s.step.trim().trim_end_matches('.'),
                 s.effort.as_str(),
                 s.risk.as_str()
@@ -468,12 +622,17 @@ pub fn build(a: &Analysis, at: usize, masked: bool) -> Advice {
         ));
         steps.push(StepOut {
             text: s.step.trim().into(),
+            level: o.level as u8,
+            basis: o.level.basis(),
             effort: Some(s.effort),
             risk: Some(s.risk),
+            workaround: s.workaround,
+            addition,
             open_because: o.why,
         });
     }
     Advice {
+        resolved: false,
         steps,
         answered: (answered.into_iter())
             .map(|(s, answer)| Answered {
