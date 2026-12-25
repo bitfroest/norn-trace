@@ -141,3 +141,78 @@ fn a_package_without_the_facts_is_no_all_clear() {
         assert!(!views.iter().any(|(_, t)| t.contains("No sign of")));
     }
 }
+
+/// Every report names the restart, who asked for it and its update; the host
+/// and the user of the entry are in none.
+#[test]
+fn restarts_and_their_updates_are_in_every_report() {
+    use super::list::tests::{installed, restart, servicing};
+    let mut a = package(&collected(None));
+    let agent = r"C:\Windows\System32\MoUsoCoreWorker.exe";
+    let mut events = restart(10, agent, "0x80020010");
+    events.push(servicing("4", "16 09:59:00", "KB5000001"));
+    events.push(servicing("2", "16 10:01:30", "KB5000001"));
+    events.push(installed(
+        "16 10:04:00",
+        "Update of PC-4711 | <b> (KB5000001)",
+    ));
+    // none of these entries is a finding
+    let (_, _, hits) = crate::analyze::judged(events.clone(), None);
+    assert_eq!(hits.len(), 0);
+    let (r, views) = report(&a);
+    assert_eq!((r.restarts.list.len(), r.restarts.left_out), (0, 0));
+    for (name, text) in &views[1..] {
+        assert!(
+            text.contains("No start of Windows is in the event logs"),
+            "{name}"
+        );
+    }
+    // in the order of time, as the analysis leaves them
+    events.append(&mut a.events);
+    events.sort_by_key(|e| e.utc);
+    for (i, e) in events.iter_mut().enumerate() {
+        e.idx = i;
+    }
+    a.events = events;
+    let (r, views) = report(&a);
+    assert_eq!(r.restarts.list.len(), 1);
+    for (name, text) in &views {
+        for want in [
+            "Asked for by MoUsoCoreWorker.exe (Windows Update).",
+            "2026-12-16 10:01:00",
+            "KB5000001",
+        ] {
+            assert!(text.contains(want), "{name}: {want}");
+        }
+        let at = text.find("Asked for by MoUso").unwrap();
+        let section = text[at..].split("\n#").next().unwrap();
+        let section = section.split("</table>").next().unwrap();
+        assert!(
+            !section.contains(HOST) && !section.contains("bob"),
+            "{name}: {section}"
+        );
+        if *name != "json" {
+            assert!(
+                section.contains("needed a restart (noted 2026-12-16 09:59:00"),
+                "{name}"
+            );
+            assert!(!section.contains("| <b>"), "{name}: {section}");
+        }
+    }
+    // the handoff has a limited size: its newest ones, the rest is counted
+    let mut r = r;
+    r.restarts.left_out = 2;
+    r.restarts.list = (0..12)
+        .map(|i| super::list::Restart {
+            text: format!("Restart number {i}."),
+            ..r.restarts.list[0].clone()
+        })
+        .collect();
+    let llm = crate::render::llm(&r);
+    assert_eq!(llm.matches("Restart number").count(), 10);
+    assert!(llm.contains("Restart number 11.") && !llm.contains("Restart number 1."));
+    assert!(llm.contains("4 older restarts are not in this list."));
+    let md = crate::render::markdown(&r);
+    assert_eq!(md.matches("Restart number").count(), 12);
+    assert!(md.contains("2 older restarts are not in this list."));
+}

@@ -20,6 +20,7 @@ const AFTER_COLLECTION: i64 = 30;
 /// Fields of the report that hold a time and nothing else.
 const TIME_FIELDS: &[&str] = &[
     "back",
+    "down",
     "end",
     "first",
     "first_run",

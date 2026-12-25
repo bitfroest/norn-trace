@@ -4,11 +4,12 @@
 //! `reboot`). A package that does not say it is no package that says no: without
 //! the two signs of Windows itself the state is unknown.
 
+pub mod list;
 pub mod needed;
 pub mod shutdown;
 
 use crate::analyze::Hit;
-use crate::model::{instant_text, offset_text};
+use crate::model::{instant_text, offset_text, Event};
 use crate::rules::Rule;
 use crate::timeline::Stated;
 use serde::Serialize;
@@ -137,6 +138,11 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Restarts {
     pub pending: Pending,
+    /// The starts of Windows in the System log, the newest ones in the order of
+    /// time.
+    pub list: Vec<list::Restart>,
+    /// Older ones that are not in the list.
+    pub left_out: usize,
 }
 
 /// The facts file of one package of norn-collect.
@@ -258,9 +264,12 @@ pub fn pending_hit(rules: &[Rule], p: &Pending, hits: &mut Vec<Hit>) {
     }
 }
 
-/// The section as the report shows it. `m` masks a text, `path` a path.
+/// The section as the report shows it. `time`: the time of an entry, `m` masks a
+/// text, `path` a path.
 pub fn for_report(
     r: &Restarts,
+    events: &[Event],
+    time: &dyn Fn(usize) -> Option<String>,
     m: &dyn Fn(&str) -> String,
     path: &dyn Fn(&str) -> String,
 ) -> Restarts {
@@ -270,6 +279,7 @@ pub fn for_report(
     for s in r.pending.signs.iter_mut() {
         (s.id, s.text) = (m(&s.id), m(&s.text));
     }
+    (r.list, r.left_out) = list::of(events, time, m);
     r
 }
 

@@ -324,7 +324,10 @@ Der Markdown-Bericht und der Export `--format llm`
   norn-collect: ja, nur ein schwaches Zeichen (Dateien, die beim nächsten Start
   umbenannt werden), kein Zeichen oder unbekannt. Sagt das Paket nichts dazu, ist
   es unbekannt und kein Nein. Auch im HTML-Bericht, in der Kommandozeile und im
-  Fenster über der Zeitleiste.
+  Fenster über der Zeitleiste. Darunter die Neustarts aus dem Systemprotokoll:
+  wann, wer sie verlangt hat oder dass es ein Absturz war, und die
+  Windows-Updates, die ihn brauchten. Ein Update, das nur um diese Zeit
+  installiert wurde, heisst auch nur so.
 - **Unmatched errors**: Ereignisprotokoll-Fehler, die keine Regel abdeckt,
   gruppiert nach Provider + Event-ID (+ Prozess oder Code), mit Anzahl,
   erster/letzter Zeit und einem Beispiel. Zuerst solche, die eine

@@ -37,6 +37,8 @@ pub struct Start {
     pub shutdown: Option<Shutdown>,
     /// The entry that asked for the shutdown.
     pub request: Option<usize>,
+    /// The entry the shutdown begins with.
+    pub begin: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,8 +76,9 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
     marks.sort_by_key(|m| (m.0, m.1));
     let mut out: Vec<Start> = Vec::new();
     let mut request: Option<(DateTime<Utc>, usize)> = None;
-    // begin, last entry and request of the shutdown Windows is in
-    let mut down: Option<(DateTime<Utc>, DateTime<Utc>, Option<usize>)> = None;
+    // begin, last entry, request and first entry of the shutdown Windows is in
+    type Down = (DateTime<Utc>, DateTime<Utc>, Option<usize>, usize);
+    let mut down: Option<Down> = None;
     // the last start has its Kernel-General 12
     let mut kernel = false;
     for (t, event, mark) in marks {
@@ -86,11 +89,12 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
                 request = Some((t, event));
             }
             Mark::Down => match &mut down {
-                Some((_, last, _)) if t - *last <= Duration::minutes(DOWN_MINUTES) => *last = t,
+                Some((_, last, ..)) if t - *last <= Duration::minutes(DOWN_MINUTES) => *last = t,
                 _ => {
                     let asked = request.take();
                     let asked = asked.filter(|r| t - r.0 <= Duration::minutes(REQUEST_MINUTES));
-                    down = Some((asked.map_or(t, |r| r.0), t, asked.map(|r| r.1)));
+                    let (from, first) = asked.unwrap_or((t, event));
+                    down = Some((from, t, asked.map(|r| r.1), first));
                 }
             },
             Mark::Start | Mark::Crash => {
@@ -110,6 +114,7 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
                         unexpected: false,
                         shutdown: whole.map(|(from, ..)| Shutdown { from, to: t }),
                         request: whole.and_then(|w| w.2),
+                        begin: whole.map(|w| w.3),
                     });
                     kernel = false;
                     request = None;
@@ -117,7 +122,7 @@ pub fn starts(events: &[Event]) -> Vec<Start> {
                 kernel |= twelve;
                 if let (Mark::Crash, Some(s)) = (mark, out.last_mut()) {
                     s.unexpected = true;
-                    (s.shutdown, s.request) = (None, None);
+                    (s.shutdown, s.request, s.begin) = (None, None, None);
                 }
             }
         }

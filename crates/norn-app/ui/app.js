@@ -805,7 +805,17 @@ function renderKeyEvents(q) {
 // restarts: does the device wait for one?
 function renderRestarts() {
   const p = report.restarts && report.restarts.pending;
-  $("restarts").innerHTML = p ? `<div class="line"><b>Restart pending: ${esc(p.state)}.</b> ${esc(p.text)}</div>` : "";
+  const l = (p && report.restarts.list) || [], out = (p && report.restarts.left_out) || 0;
+  // as Update::text in restarts/list.rs
+  const update = (u) => u.link === "recorded"
+    ? `${u.name}: needed a restart${u.needed ? ` (noted ${u.needed})` : ""}, ${u.installed ? `installed ${u.installed}` : "no entry before the next restart says it is installed"}`
+    : `${u.name}: near in time only (installed ${u.installed || "?"}), no entry connects it with the restart`;
+  const updates = (x) => [...x.updates.map(update), ...(x.updates_left_out ? [`${x.updates_left_out} more`] : [])].map(esc).join("<br>");
+  // the search of the timeline renders this again
+  const open = $("restarts").querySelector("details")?.open ? " open" : "";
+  const list = l.length ? `<details${open}><summary>Restarts in the event logs (${l.length + out})</summary>${out ? `<p class="muted">${out} older restarts are not in this list.</p>` : ""}<table class="grid"><thead><tr><th>Windows started</th><th>Went down</th><th>How</th><th>Windows updates</th></tr></thead><tbody>${l.map((x) => `<tr class="click" data-event="${x.event}"><td>${esc(x.start || "")}</td><td>${esc(x.down || "")}</td><td>${esc(x.text)}</td><td>${updates(x)}</td></tr>`).join("")}</tbody></table></details>`
+    : `<div class="muted">No start of Windows is in the event logs of this package.</div>`;
+  $("restarts").innerHTML = p ? `<div class="line"><b>Restart pending: ${esc(p.state)}.</b> ${esc(p.text)}</div>${list}` : "";
 }
 
 function renderTimeline() {

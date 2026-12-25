@@ -206,11 +206,21 @@ const tests = {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
     const open = MOCK.cmds.open_paths;
-    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), restarts: { pending: { state: "yes", text: "Asked for by <b>x</b>.", signs: [] } } });
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), restarts: { pending: { state: "yes", text: "Asked for by <b>x</b>.", signs: [] }, left_out: 2, list: [
+      { start: "2026-12-16 10:01:00 UTC", event: 3, down: "2026-12-16 10:00:00 UTC", kind: "requested", windows_update: true, text: "Asked for by <i>x.exe</i>.", updates_left_out: 1, updates: [{ name: "KB5000001 <b>", link: "recorded", needed: "09:59:50", installed: "10:01:30" }, { name: "Contoso Tool", link: "near in time only", installed: "10:04:00" }, { name: "KB5000002", link: "recorded" }] },
+    ] } });
     await load("a.zip");
     await view("timeline");
     MOCK.cmds.open_paths = open;
-    eq("text", byId("restarts").textContent, "Restart pending: yes. Asked for by <b>x</b>.");
+    eq("text", document.querySelector("#restarts .line").textContent, "Restart pending: yes. Asked for by <b>x</b>.");
+    eq("count", document.querySelector("#restarts summary").textContent, "Restarts in the event logs (3)");
+    eq("restart", [...document.querySelectorAll("#restarts tbody td")].map((x) => x.innerHTML.replaceAll("<br>", " | ")).join(" / ").replaceAll("&lt;", "<").replaceAll("&gt;", ">"),
+      "2026-12-16 10:01:00 UTC / 2026-12-16 10:00:00 UTC / Asked for by <i>x.exe</i>. / KB5000001 <b>: needed a restart (noted 09:59:50), installed 10:01:30 | Contoso Tool: near in time only (installed 10:04:00), no entry connects it with the restart | KB5000002: needed a restart, no entry before the next restart says it is installed | 1 more");
+    eq("no markup of the report", document.querySelectorAll("#restarts td i, #restarts td b").length, 0);
+    document.querySelector("#restarts details").open = true;
+    byId("tl-search").value = "x";
+    byId("tl-search").dispatchEvent(new Event("input"));
+    eq("stays open", document.querySelector("#restarts details").open, true);
     return bad;
   } },
   "one file dialog at a time, the window goes on": { run: async () => {

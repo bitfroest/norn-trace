@@ -24,6 +24,12 @@ const SYSTEM_IDS: &[u64] = &[12, 13, 41, 109, 1074, 6005, 6006, 6008];
 /// failed update stays open although it was installed later.
 const UPDATE_INSTALLED: u64 = 19;
 
+/// What connects an update with a restart, level Information or none: Windows
+/// Update waits for one (21, 22), servicing needs one before a package can be
+/// changed (4) and has changed it (2).
+const UPDATE_WAITS: &[u64] = &[21, 22];
+const SERVICED: &[u64] = &[2, 4];
+
 /// Does the analysis need this record?
 fn kept(provider: &str, channel: &str, event_id: u64, level: u64) -> bool {
     let keep_all = KEEP_ALL
@@ -34,8 +40,10 @@ fn kept(provider: &str, channel: &str, event_id: u64, level: u64) -> bool {
         || provider.contains("EventLog")
         || provider == "User32")
         && SYSTEM_IDS.contains(&event_id);
-    let installed = provider.contains("WindowsUpdateClient") && event_id == UPDATE_INSTALLED;
-    keep_all || is_boot || installed || (1..=3).contains(&level)
+    let update = provider.contains("WindowsUpdateClient")
+        && (event_id == UPDATE_INSTALLED || UPDATE_WAITS.contains(&event_id))
+        || provider == "Microsoft-Windows-Servicing" && SERVICED.contains(&event_id);
+    keep_all || is_boot || update || (1..=3).contains(&level)
 }
 
 pub struct EvtxResult {
@@ -244,6 +252,13 @@ mod tests {
             // installed; the start of an installation is not needed
             (WU, 19, 4, true),
             (WU, 43, 4, false),
+            // waits for a restart; servicing writes without a level
+            (WU, 21, 4, true),
+            (WU, 22, 4, true),
+            ("Microsoft-Windows-Servicing", 4, 0, true),
+            ("Microsoft-Windows-Servicing", 2, 0, true),
+            ("Microsoft-Windows-Servicing", 1, 0, false),
+            ("Contoso Agent", 4, 0, false),
             (WU, 20, 2, true),
             (MDM, 209, 4, true),
             ("Microsoft-Windows-Kernel-General", 12, 4, true),

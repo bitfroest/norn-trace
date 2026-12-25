@@ -1145,7 +1145,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .into_iter()
             .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
             .collect(),
-        restarts: crate::restarts::for_report(&a.restarts, &m, &mp),
+        restarts: crate::restarts::for_report(&a.restarts, &a.events, &|i| fmt_time(a, i), &m, &mp),
         windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),
     };
     let wrong = crate::check::gaps(&report);

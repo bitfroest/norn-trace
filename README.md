@@ -326,6 +326,9 @@ at most ~190 KB) contain:
   norn-collect: yes, only a weak sign (files to be renamed at the next start), no
   sign, or unknown. A package that does not say it is unknown, not a no. Also in
   the HTML report, on the command line and above the timeline of the window.
+  Below it the restarts in the System log: when, who asked for it or that it was a
+  crash, and the Windows updates that needed it. An update that was only installed
+  around that time is called just that.
 - **Unmatched errors**: event-log errors no rule covers, grouped by
   provider + event ID (+ process or code), with count, first/last time and one
   example. First those that name an app or update that failed, then by time

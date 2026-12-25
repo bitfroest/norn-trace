@@ -170,7 +170,7 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(o);
         }
     }
-    md_restarts(&mut o, r);
+    md_restarts(&mut o, r, usize::MAX);
     md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
@@ -650,7 +650,13 @@ fn key_repeats(x: &KeyEvent) -> String {
     }
 }
 
-fn md_restarts(o: &mut String, r: &Report) {
+const NO_RESTART: &str = "No start of Windows is in the event logs of this package.";
+const RESTARTS_LEFT_OUT: &str = "older restarts are not in this list.";
+
+/// Restarts in the handoff, which has a limited size: the newest ones.
+const LLM_RESTARTS: usize = 10;
+
+fn md_restarts(o: &mut String, r: &Report, max: usize) {
     let p = &r.restarts.pending;
     let _ = writeln!(
         o,
@@ -658,6 +664,30 @@ fn md_restarts(o: &mut String, r: &Report) {
         p.state.as_str(),
         md_text(&p.text)
     );
+    let l = &r.restarts.list;
+    if l.is_empty() {
+        let _ = writeln!(o, "{NO_RESTART}\n");
+        return;
+    }
+    let skip = l.len().saturating_sub(max);
+    if r.restarts.left_out + skip > 0 {
+        let _ = writeln!(o, "{} {RESTARTS_LEFT_OUT}\n", r.restarts.left_out + skip);
+    }
+    let _ = writeln!(
+        o,
+        "| Windows started | Went down | How | Windows updates |\n|---|---|---|---|"
+    );
+    for x in &l[skip..] {
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} |",
+            x.start.as_deref().unwrap_or(""),
+            x.down.as_deref().unwrap_or(""),
+            md_text(&x.text),
+            md_text(&x.updates_text().join("; "))
+        );
+    }
+    let _ = writeln!(o);
 }
 
 fn html_restarts(o: &mut String, r: &Report) {
@@ -668,6 +698,27 @@ fn html_restarts(o: &mut String, r: &Report) {
         p.state.as_str(),
         esc(&p.text)
     );
+    let l = &r.restarts.list;
+    if l.is_empty() {
+        let _ = write!(o, "<p>{NO_RESTART}</p>");
+        return;
+    }
+    if r.restarts.left_out > 0 {
+        let _ = write!(o, "<p>{} {RESTARTS_LEFT_OUT}</p>", r.restarts.left_out);
+    }
+    let _ = write!(o, "<table><tr><th>Windows started</th><th>Went down</th><th>How</th><th>Windows updates</th></tr>");
+    for x in l {
+        let updates: Vec<String> = x.updates_text().iter().map(|t| esc(t)).collect();
+        let _ = write!(
+            o,
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(x.start.as_deref().unwrap_or("")),
+            esc(x.down.as_deref().unwrap_or("")),
+            esc(&x.text),
+            updates.join("<br>")
+        );
+    }
+    let _ = write!(o, "</table>");
 }
 
 fn md_key_events(o: &mut String, r: &Report) {
@@ -1027,7 +1078,7 @@ pub fn llm(r: &Report) -> String {
     for f in main_findings(r).filter(|f| in_full(f)) {
         md_finding(&mut o, r, f);
     }
-    md_restarts(&mut o, r);
+    md_restarts(&mut o, r, LLM_RESTARTS);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);

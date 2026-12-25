@@ -1,0 +1,26 @@
+# Which restarts Windows Update asked for, and which updates needed one
+# (restarts/list.rs). The entries must be kept by the reader of the event logs
+# (`kept` in parse/evtx.rs).
+#
+#   programs    base names in User32 1074 that act for Windows Update
+#   reasons     minor reason codes that stand for an update of Windows, with the
+#               major reason 0x0002 (operating system); see "System Shutdown
+#               Reason Codes" in the Windows documentation
+#   no_restart  updates that never need one: they are not named next to a restart
+
+programs:
+  - MoUsoCoreWorker.exe
+  - MoNotificationUx.exe
+  - MusNotification.exe
+  - MusNotificationUx.exe
+  - MusNotifyIcon.exe
+  - UsoClient.exe
+  - wuauclt.exe
+
+reasons:
+  - 0x10 # service pack
+  - 0x11 # hot fix
+  - 0x12 # security update
+
+no_restart:
+  - KB2267602 # definitions of Microsoft Defender, several a day

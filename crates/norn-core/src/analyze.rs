@@ -644,6 +644,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
 
     let restarts = crate::restarts::Restarts {
         pending: crate::restarts::pending(&noted, &stated),
+        // from the events, when the report is built
+        ..Default::default()
     };
     drop(noted);
     phase("collect results", &mut t);

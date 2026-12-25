@@ -15,6 +15,15 @@
   REBOOT-PENDING-3010, too (#43), also where the toolkit keeps the code to itself
   or no app is known. The same installation in several logs is one hit, with the
   lines of each log as evidence.
+- **Restarts of Windows with the updates they belong to** (#43): when Windows went
+  down and started, the program that asked for it, or that it was a crash. An update
+  is named with a restart when Windows wrote before it that the update needs one
+  (servicing event 4, Windows Update 21 and 22), and whether it is installed
+  after it. After a restart by Windows Update without such an entry, updates
+  installed in the next 30 minutes are named as "near in time only". A table in
+  all reports and above the timeline of the window, the last restart on the command
+  line. JSON: `restarts.list`, `restarts.left_out`. Programs and reason codes of
+  Windows Update are in `data/restarts.yaml`.
 - **Errors during a shutdown** (#43): network errors and failed installations that
   Windows wrote between going down and starting again say so, with both times.
   Severity and action stay as they are until a later success of the same app for

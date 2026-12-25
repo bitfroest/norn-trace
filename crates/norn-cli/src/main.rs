@@ -428,6 +428,17 @@ fn run_analyze(
             rep.restarts.pending.state.as_str(),
             rep.restarts.pending.text
         );
+        if let Some(x) = rep.restarts.list.last() {
+            println!(
+                "Restarts: {} in the package, the last {}. {}",
+                rep.restarts.list.len() + rep.restarts.left_out,
+                x.start.as_deref().unwrap_or("?"),
+                x.text
+            );
+            for u in x.updates_text() {
+                println!("  Windows update {u}");
+            }
+        }
         for x in rep
             .remediations
             .iter()

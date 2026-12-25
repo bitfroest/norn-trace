@@ -10,7 +10,8 @@ needs a reason in its pull request.
    failure (a provider, an event ID, a code, a known issue) lives in data:
    `rules/builtin.yaml`, `data/error-codes.yaml`, `data/areas.yaml` (sources
    a package is expected to hold, areas that need them), `data/key-events.yaml`
-   (event-log entries of the short timeline), the ETW schema and map
+   (event-log entries of the short timeline), `data/restarts.yaml` (programs
+   and reasons of Windows Update in a restart), the ETW schema and map
    tables. Rust code only implements mechanisms that every rule can use.
 2. **Correlation is a rule field, not code.** The mechanisms are:
    - `subject`: a capture group that names the affected thing (process, app,
@@ -332,6 +333,13 @@ Graph resource `deviceHealthScript` (beta,
   nothing: `resolved_by` alone moves a hit to context, by a later success of the
   same app for the same user. A network rule without `resolved_by` therefore keeps
   its severity, since nothing in the package can prove it over.
+- **Restarts and updates** (`restarts/list.rs`): an update is `recorded` with the
+  first start after an entry that says it needs one. Entry and installation are the
+  same update by KB number, without one by the whole name. That it needed the
+  restart does not make it the reason: who asked is a sentence of its own, from
+  User32 1074. `near in time only` is used when Windows Update asked and nothing is
+  recorded; it never adds a cause. The 50 newest restarts are listed,
+  the 10 newest in the handoff.
 - PendingFileRenameOperations alone is a weak sign with a rule of its own
   (context): many programs leave entries there.
 
