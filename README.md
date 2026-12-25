@@ -333,6 +333,17 @@ at most ~190 KB) contain:
   Below it the restarts in the System log: when, who asked for it or that it was a
   crash, and the Windows updates that needed it. An update that was only installed
   around that time is called just that.
+- **Which source the report follows**: several sources can answer the same question,
+  and they do not always agree. Is the app installed, did the update install, is
+  the user signed in to Entra ID, is a restart still due: each answer names the
+  source it follows and the ones that say otherwise, with value, time, file and
+  line, and the better sources the package does not have. The order of the sources
+  and the reason for each place are in [docs/RULES.md](docs/RULES.md). It decides
+  only for the same thing, the same user and the same moment; further apart, the
+  newer result counts, and a state without a time never stands against an entry with
+  one. No finding changes because of it. The Markdown and HTML reports and the
+  window list 20 answers per question, the command line and the handoff 10 of those
+  where sources disagree; the JSON report has all (`questions`).
 - **Needs investigation**: at most five of the unmatched errors, each with two
   independent signs that a look is worth it: still active in the last 24 hours of
   the package, connected with an app, an update or the sign-in that failed,

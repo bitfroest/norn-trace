@@ -45,6 +45,19 @@ needs a reason in its pull request.
      and the report says so. One that reports an earlier attempt is no
      contradiction. `check.rs` is something else: it looks for statements of the
      report itself that do not fit.
+   - Which source is followed (`questions.rs`) is data as well:
+     `data/source-order.yaml` has the questions and the order of their sources, each
+     with its reason. `questions/read.rs` reads the last result of each source about
+     one thing and one user, `judge` compares them. Of results about the same moment
+     (the same attempt, or the minutes in the table) the best source counts, else
+     the newer one. A look at the device (`kind: state`) before a change (`change`)
+     is out of date, however close; without a time it never stands against an entry
+     with one. A `weak` source is followed only alone. Clocks that cannot be compared
+     leave the question open. Users of an app are kept apart as in `users.rs`; the
+     agent knows a user by an id and `dsregcmd` by a name, so they count as one only
+     where the package has one of each.
+   - An answer changes no finding, no severity and no state. It names the findings
+     that rest on a source it does not follow.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

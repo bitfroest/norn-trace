@@ -262,6 +262,27 @@ const tests = {
     eq("copied", findingFacts(report.findings[0]).split("\n").filter((x) => /^(Obs|Conf)/.test(x)), ["Observation: <b>seen</b>", "Confirmed cause in 1 of 2 cases: disk"]);
     return bad;
   } },
+  "a question names the source it follows and the one that says otherwise": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const open = MOCK.cmds.open_paths;
+    const answer = (text, notes) => ({ text, notes, disputed: notes.length > 0 });
+    const order = [{ name: "First", why: "It <i>looks</i>.", in_package: true }, { name: "Second", why: "It says less.", assumed: "Not documented.", in_package: false }];
+    const question = (id, answers) => ({ id, question: `Is ${id} there?`, summary: "Some answers.", order, answers });
+    const questions = [question("a", [answer("<u>a</u> – yes", ["Says otherwise: b.log:2"]), ...Array(21).fill(answer("more", []))]), question("b", [answer("b – no", [])])];
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), questions });
+    await load("a.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    const groups = [...document.querySelectorAll("#finding-list > details")];
+    const of = (title) => groups.find((g) => g.querySelector(".gt").textContent === title);
+    const cards = [...of("Which source the report follows").querySelectorAll(".card")];
+    eq("open where sources disagree", [of("Which source the report follows").open, ...cards.map((c) => c.open)], [true, true, false]);
+    eq("first answer", [...cards[0].querySelector(".line").children].map((x) => x.textContent), ["<u>a</u> – yes", "Says otherwise: b.log:2"]);
+    eq("listed", [cards[0].querySelectorAll(".line").length, cards[0].textContent.includes("2 more in the JSON report.")], [20, true]);
+    eq("order", [...cards[1].querySelectorAll("details.sub > div")].map((x) => x.textContent), ["1. First: It <i>looks</i>.", "2. Second (not in this package): It says less. Assumption: Not documented."]);
+    return bad;
+  } },
   "errors worth a look are no findings": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

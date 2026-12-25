@@ -3,11 +3,21 @@
 ## [Unreleased]
 
 ### Added
-- **The order of the sources that answer one question is data** (#47)
-  (`data/source-order.yaml`, listed in docs/RULES.md): is the app installed, did the
-  update install, is the user signed in to Entra ID, is a restart still due. Each
-  place has its reason and, where there is one, the documentation; what is not
-  documented stands there as an assumption.
+- **The report says which source it follows where several answer one question**
+  (#47): is the app installed, did the update install, is the user signed in to
+  Entra ID, is a restart still due. The order of the sources is data
+  (`data/source-order.yaml`), each place with its reason and, where there is one,
+  the documentation; what is not documented stands there as an assumption. Each
+  answer names the source it follows and the ones that say otherwise, with value,
+  time, file and line, and the better sources that are missing in the package or
+  have no entry about it. The order decides only for the same thing, the same user
+  and the same moment (the same attempt of an app, or the minutes of the question);
+  further apart, the newer result counts, and a newer result of the same source
+  replaces the older one. A state stored without a time never stands against an
+  entry with one. Where the time zone of one side is not known, no source is
+  followed. The section is in every report, on the command line and in the window,
+  as `questions` in the JSON report. No finding, number or exit code changes; an
+  answer names the findings that rest on a source it does not follow.
 - **Rules can part what they observe from what may have caused it** (#46):
   `observation`, and `hypotheses` with a pattern that confirms or rules each one
   out, its source in the documentation and test lines. A rule with `cause` alone

@@ -216,35 +216,35 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
     out
 }
 
-/// Product names by ProductCode from MsiInstaller events ("Product: NAME --"
-/// or 1033 "Data=NAME;" with the ProductCode in the binary data).
-pub fn msi_names(events: &[Event]) -> BTreeMap<String, String> {
-    static PROD: OnceLock<Regex> = OnceLock::new();
-    static BIN: OnceLock<Regex> = OnceLock::new();
-    static GUID: OnceLock<Regex> = OnceLock::new();
-    let prod = PROD.get_or_init(|| {
-        Regex::new(r"MsiInstaller[^:]*: Data=(?:Product: )?([^;]+?)(?: -- [^;]*)?;").unwrap()
-    });
-    let bin = BIN.get_or_init(|| Regex::new(r"Binary=([0-9A-Fa-f]{76,})").unwrap());
-    let guid = GUID.get_or_init(|| {
-        Regex::new(
+/// ProductCode and name of the product a MsiInstaller event is about ("Product:
+/// NAME --" or 1033 "Data=NAME;" with the ProductCode in the binary data).
+pub(crate) fn msi_product(e: &Event) -> Option<(String, String)> {
+    static R: OnceLock<[Regex; 3]> = OnceLock::new();
+    // Always valid: constant patterns, used by the tests below.
+    let [prod, bin, guid] = R.get_or_init(|| {
+        [
+            r"MsiInstaller[^:]*: Data=(?:Product: )?([^;]+?)(?: -- [^;]*)?;",
+            r"Binary=([0-9A-Fa-f]{76,})",
             r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}",
-        )
-        .unwrap()
+        ]
+        .map(|r| Regex::new(r).unwrap())
     });
+    let (p, b) = (prod.captures(&e.message)?, bin.captures(&e.message)?);
+    let bytes: Vec<u8> = (0..b[1].len() / 2)
+        .filter_map(|i| u8::from_str_radix(&b[1][2 * i..2 * i + 2], 16).ok())
+        .collect();
+    let text = String::from_utf8_lossy(&bytes);
+    let code = guid_key(guid.find(&text)?.as_str());
+    Some((code, p[1].trim().to_string()))
+}
+
+/// Product names by ProductCode from MsiInstaller events.
+pub fn msi_names(events: &[Event]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for e in events.iter().filter(|e| e.message.contains("MsiInstaller")) {
-        let (Some(p), Some(b)) = (prod.captures(&e.message), bin.captures(&e.message)) else {
-            continue;
-        };
-        let bytes: Vec<u8> = (0..b[1].len() / 2)
-            .filter_map(|i| u8::from_str_radix(&b[1][2 * i..2 * i + 2], 16).ok())
-            .collect();
-        let text = String::from_utf8_lossy(&bytes);
-        if let Some(g) = guid.find(&text) {
-            let name = p[1].trim().to_string();
+        if let Some((code, name)) = msi_product(e) {
             if !name.starts_with("C:\\") && !name.is_empty() {
-                out.entry(guid_key(g.as_str())).or_insert(name);
+                out.entry(code).or_insert(name);
             }
         }
     }

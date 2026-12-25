@@ -6,6 +6,7 @@ use crate::contradict;
 use crate::investigate;
 use crate::keyevents::{KeyEvent, Outcome};
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
+use crate::questions;
 use crate::report::Report;
 use std::fmt::Write;
 
@@ -172,6 +173,7 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(o);
         }
     }
+    md_questions(&mut o, r, questions::LISTED, false);
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, usize::MAX, usize::MAX);
     md_key_events(&mut o, r);
@@ -674,6 +676,70 @@ fn md_contradictions(o: &mut String, r: &Report) {
         let _ = writeln!(o, "  - {}{}", c.text, md_text(&about(r, c)));
     }
     let _ = writeln!(o);
+}
+
+/// `disputed`: only the answers where sources disagree.
+fn md_questions(o: &mut String, r: &Report, max: usize, disputed: bool) {
+    if r.questions.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## {}\n\n{}\n", questions::TITLE, questions::INTRO);
+    for q in &r.questions {
+        let _ = writeln!(
+            o,
+            "### {}\n\nOrder: {}.\n\n{}\n",
+            q.question,
+            q.order_text,
+            md_text(&q.summary)
+        );
+        let (list, more) = q.listed(max, disputed);
+        for a in list {
+            let _ = writeln!(o, "- {}", md_text(&a.text));
+            for n in &a.notes {
+                let _ = writeln!(o, "  - {}", md_text(n));
+            }
+        }
+        if more > 0 {
+            let _ = writeln!(o, "- {}", questions::left_out(more));
+        }
+        if more > 0 || !list.is_empty() {
+            let _ = writeln!(o);
+        }
+    }
+}
+
+fn html_questions(o: &mut String, r: &Report) {
+    if r.questions.is_empty() {
+        return;
+    }
+    let _ = write!(
+        o,
+        "<h2>{}</h2><p>{}</p>",
+        questions::TITLE,
+        questions::INTRO
+    );
+    for q in &r.questions {
+        let _ = write!(
+            o,
+            "<h3>{}</h3><p>Order: {}.</p><p>{}</p><ul>",
+            esc(&q.question),
+            esc(&q.order_text),
+            esc(&q.summary)
+        );
+        let (list, more) = q.listed(questions::LISTED, false);
+        for a in list {
+            let _ = write!(o, "<li>{}", esc(&a.text));
+            if !a.notes.is_empty() {
+                let notes = a.notes.iter().map(|n| format!("<li>{}</li>", esc(n)));
+                let _ = write!(o, "<ul>{}</ul>", notes.collect::<String>());
+            }
+            let _ = write!(o, "</li>");
+        }
+        if more > 0 {
+            let _ = write!(o, "<li>{}</li>", questions::left_out(more));
+        }
+        let _ = write!(o, "</ul>");
+    }
 }
 
 /// The rules of the findings a contradiction is about.
@@ -1202,6 +1268,7 @@ pub fn llm(r: &Report) -> String {
         }
         o.push_str(&text);
     }
+    md_questions(&mut o, r, questions::LISTED_SHORT, true);
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);
     md_failed_flows(&mut o, r);
@@ -1855,6 +1922,7 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</details>");
     }
 
+    html_questions(&mut o, r);
     html_contradictions(&mut o, r);
     html_restarts(&mut o, r);
     html_key_events(&mut o, r);

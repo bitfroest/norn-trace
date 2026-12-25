@@ -489,6 +489,9 @@ fn run_analyze(
         if more > MAX_LISTED {
             println!("  {} more in the report", more - MAX_LISTED);
         }
+        for line in norn_core::questions::console(&rep.questions) {
+            println!("{line}");
+        }
         if !rep.contradictions.is_empty() {
             println!("{}:", norn_core::contradict::TITLE);
         }
