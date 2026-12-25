@@ -720,6 +720,51 @@ fn keep_extracted_refuses_non_empty_folder() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A schema that stands in one trace names the events of another one.
+#[test]
+fn a_schema_embedded_in_one_trace_counts_for_all() {
+    let prov = Guid::parse("00000000-1111-2222-3333-444444444446").unwrap();
+    let event = |b: &mut Builder| {
+        let ts = b.ts(10);
+        b.event(prov, 404, 0, 2, ts, 0, &[], &synth::w("Server unreachable"));
+    };
+    let mut plain = Builder::new(1);
+    event(&mut plain);
+    let mut with_schema = Builder::new(1);
+    let ts = with_schema.ts(0);
+    let blob = synth::tei(
+        prov,
+        404,
+        0,
+        "Contoso-Enrollment",
+        "Enroll",
+        "Enrollment failed: %1",
+        &[("Message", 1, 1)],
+    );
+    with_schema.classic(crate::etw::tdh::EVENT_METADATA_GUID, 32, ts, &blob);
+    event(&mut with_schema);
+    let dir = tmp("schemas");
+    // the file that needs it is read first
+    let inputs = [("a.etl", plain), ("b.etl", with_schema)].map(|(name, b)| {
+        let p = dir.join(name);
+        std::fs::write(&p, b.finish()).unwrap();
+        p
+    });
+    let a = analyze::run(&Options {
+        inputs: inputs.to_vec(),
+        ..Default::default()
+    })
+    .unwrap();
+    for file in ["a.etl", "b.etl"] {
+        let named = (a.events.iter())
+            .filter(|e| e.file.ends_with(file))
+            .any(|e| e.message.contains("Enrollment failed: Server unreachable"));
+        assert!(named, "{file}");
+    }
+    drop(a);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn no_etl_leaves_a_gap() {
     let dir = tmp("noetl");

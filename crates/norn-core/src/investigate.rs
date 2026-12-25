@@ -915,6 +915,17 @@ mod tests {
             }
             assert_eq!(tied(&l.done()).len() == 1, together, "{a} {b}");
         }
+        // all of the small group, but little of the large one
+        let mut l = Log::default();
+        for n in 0..10u128 {
+            for (id, have) in [(142, 10), (161, 2)] {
+                if n < have {
+                    let text = format!("[EventID {id}] x");
+                    l.add(RM, n as i64 * 3600, &text).activity = Some(Box::new(n + 1));
+                }
+            }
+        }
+        assert_eq!(tied(&l.done()).len(), 2);
     }
 
     #[test]
@@ -1045,6 +1056,35 @@ mod tests {
             many(&mut l, "Contoso-Card", n, 9 * DAY, 10 * DAY, NOISE);
             assert_eq!(Case::new(10, l).run().entries.len() == 1, there, "{n}");
         }
+    }
+
+    /// It does not count as the first of its event ID either: the one that is no
+    /// flood keeps its place.
+    #[test]
+    fn a_flood_takes_no_place_from_its_event_id() {
+        let mut l = Log::default();
+        let (from, to) = (9 * DAY, 10 * DAY);
+        let flood = "[EventID 7] x 0x80041001: Contoso Reader";
+        many(&mut l, "Contoso-Card", 200, from, to, flood);
+        many(
+            &mut l,
+            "Contoso-Card",
+            3,
+            from,
+            to,
+            "[EventID 7] x 0x80041002",
+        );
+        many(&mut l, "Contoso-Disk", 3, DAY, to, "[EventID 9] x");
+        let c = Case::new(10, l).failed("Contoso Reader");
+        assert_eq!(
+            c.titles(),
+            [
+                "Contoso-Card event 7",
+                "Contoso-Disk event 9",
+                "Contoso-Card event 7"
+            ]
+        );
+        assert_eq!(c.run().entries[2].count, 200);
     }
 
     /// With a second reason it is there, but never in front of the others.

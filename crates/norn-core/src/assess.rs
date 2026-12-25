@@ -739,6 +739,20 @@ mod tests {
         e.offset_min = Some(0);
         e
     }
+    /// A start at the very moment of a hit is not the next one after it.
+    #[test]
+    fn the_next_start_is_a_later_one() {
+        let t: DateTime<Utc> = "2026-03-10T10:00:00Z".parse().unwrap();
+        let later = t + chrono::Duration::minutes(5);
+        let boots = Boots {
+            starts: vec![t, later],
+            down: Vec::new(),
+            log: None,
+        };
+        assert_eq!(boots.next(t), Some(later));
+        assert_eq!(boots.next(later), None);
+    }
+
     fn wu(day: u32, h: u32, msg: &str) -> Event {
         at("etl:windowsupdate", "WUTraceLogging", "", day, (h, 0), msg)
     }

@@ -3804,6 +3804,13 @@ fn the_password_of_a_scheduled_task() {
         "schtasks /create /ru bob /rp '$Zk7vQ2' /f",
         &format!("schtasks /create /ru bob /rp '{r}' /f"),
     );
+    // in single quotes a `$` is one of the password, also before letters only
+    for v in ["$Sommer", "$(Sommer"] {
+        becomes(
+            &format!("schtasks /create /ru bob /rp '{v}' /f"),
+            &format!("schtasks /create /ru bob /rp '{r}' /f"),
+        );
+    }
     // however far the two are from each other, and once per command
     let tr = format!("/tr \"C:\\Tools\\{}.exe\"", "a".repeat(400));
     becomes(
@@ -4065,6 +4072,39 @@ fn a_letter_outside_ascii_in_a_value_in_any_encoding() {
         becomes(
             &format!("schtasks /create /ru bob /rp \"{value}\" /f"),
             &format!("schtasks /create /ru bob /rp \"{r}\" /f"),
+        );
+    }
+}
+
+/// Parts of a record that change without a hit are taken as well.
+#[test]
+fn a_part_that_changes_without_a_hit_is_taken() {
+    let part = |v: &str| (String::new(), v.to_string());
+    let url = |kind: &str| format!("https://ann:<redacted:{kind}>@h.example/x");
+    let (texts, hits) = norn_core::secrets::mask_parts(&[part(&url("password"))]).unwrap();
+    assert_eq!(texts, [url("url-password")]);
+    assert!(hits.is_empty());
+}
+
+/// A value that was cut off, and the sentence of the installer on the line below: its
+/// quote opens the next value, also when that begins like the text behind a closing one.
+#[test]
+fn an_open_value_above_a_changed_property_ends_with_its_line() {
+    for value in [" Tail9x b", ", Tail9x b", ")Tail9x b"] {
+        becomes(
+            &format!("{P}='{S} a\nPROPERTY CHANGE: Adding PASSWORD property. Its value is '{value}'."),
+            &format!("{P}='<redacted:{P}>\nPROPERTY CHANGE: Adding PASSWORD property. Its value is '<redacted:{P}>'."),
+        );
+    }
+}
+
+/// The same for a pair on the line below, where its line is cut off behind the quote.
+#[test]
+fn an_open_value_above_a_pair_that_is_cut_off_ends_with_its_line() {
+    for end in ["", ")", " "] {
+        becomes(
+            &format!("{P}=\"{S} a\nname='token' value=\"{end}"),
+            &format!("{P}=\"<redacted:{P}>\nname='token' value=\"{end}"),
         );
     }
 }
