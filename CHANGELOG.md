@@ -76,7 +76,8 @@
   folder. The command line still writes nothing of an archive to disk: what is
   beyond the budget waits compressed in memory. Lines of a log that are not kept
   no longer take room until the end; that was the largest part of all. The members
-  of a CAB are taken over one by one, not all of a folder at once.
+  of a CAB are taken over one by one, not all of a folder at once. The last check
+  of the report looks at it part by part, not at a second copy of the whole.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

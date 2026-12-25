@@ -61,15 +61,20 @@ pub fn contradictions(r: &Report) -> Vec<Contradiction> {
     add("One subject judged differently by two findings", judged(r));
     add("Confirmed without evidence", unproven(r));
 
-    let json = serde_json::to_value(r).unwrap_or_default();
-    let mut texts = Vec::new();
-    collect(&json, "", "", &mut texts);
-    let (no_zone, late) = times(r, &texts);
+    let (mut no_zone, mut late, mut cut) = (Vec::new(), Vec::new(), Vec::new());
+    let end = r.summary.last.as_deref().and_then(time);
+    sections(r, &mut |section, json| {
+        let mut texts = Vec::new();
+        collect(json, section, section, &mut texts);
+        times(&texts, &end, &mut no_zone, &mut late);
+        if r.masked {
+            cut.extend(tokens(&texts));
+        }
+    });
+    package_times(r, &end, &mut no_zone, &mut late);
     add("Time without a zone", no_zone);
     add("Entry later than the end of the package", late);
-    if r.masked {
-        add("Replaced value that is not complete", tokens(&texts));
-    }
+    add("Replaced value that is not complete", cut);
     out
 }
 
@@ -220,6 +225,30 @@ fn unproven(r: &Report) -> Vec<String> {
         .collect()
 }
 
+/// The report as JSON, one part after the other and the flows one by one: a
+/// tree of the whole takes several times the room of the report itself. In the
+/// order of the report; a new field of the report does not compile without its
+/// place here.
+fn sections(r: &Report, see: &mut dyn FnMut(&str, &Value)) {
+    macro_rules! parts {
+        ([$($before:ident)*] $list:ident [$($after:ident)*]) => {
+            // the windows are no part of the JSON report
+            let Report { windows: _, $($before,)* $list, $($after,)* } = r;
+            $(see(stringify!($before), &serde_json::to_value($before).unwrap_or_default());)*
+            for x in $list {
+                see(stringify!($list), &serde_json::to_value(x).unwrap_or_default());
+            }
+            $(see(stringify!($after), &serde_json::to_value($after).unwrap_or_default());)*
+        };
+    }
+    parts!(
+        [tool version generated_utc inputs masked masking secrets coords summary findings]
+        flows
+        [clusters gaps areas device installed sources archives timeline timeline_truncated
+         key_events key_events_left_out unmatched_errors apps os remediations pmpc kbs]
+    );
+}
+
 /// A text of the report: section, field, value.
 type Text<'a> = (&'a str, &'a str, &'a str);
 
@@ -229,7 +258,7 @@ fn collect<'a>(v: &'a Value, section: &'a str, field: &'a str, out: &mut Vec<Tex
         Value::Array(l) => l.iter().for_each(|x| collect(x, section, field, out)),
         Value::Object(m) => {
             for (k, x) in m {
-                collect(x, if section.is_empty() { k } else { section }, k, out);
+                collect(x, section, k, out);
             }
         }
         _ => {}
@@ -287,9 +316,7 @@ fn offset(s: &str) -> Option<i64> {
 }
 
 /// Times without a zone, and times after the end of the package.
-fn times(r: &Report, texts: &[Text]) -> (Vec<String>, Vec<String>) {
-    let (mut no_zone, mut late) = (Vec::new(), Vec::new());
-    let end = r.summary.last.as_deref().and_then(time);
+fn times(texts: &[Text], end: &Option<Time>, no_zone: &mut Vec<String>, late: &mut Vec<String>) {
     for &(section, field, text) in texts {
         // the coordinates name the zone in their label, the sources have ISO
         // times ("…T…Z"), the KB list is rows without field names
@@ -301,7 +328,7 @@ fn times(r: &Report, texts: &[Text]) -> (Vec<String>, Vec<String>) {
         if !is_time || text.is_empty() {
             continue;
         }
-        match (time(text), &end) {
+        match (time(text), end) {
             (None, _) => no_zone.push(format!("{section}: {text}")),
             (Some(t), Some(end)) if end.before(&t, Duration::zero()) => {
                 late.push(format!("{section}: {text}"));
@@ -309,6 +336,15 @@ fn times(r: &Report, texts: &[Text]) -> (Vec<String>, Vec<String>) {
             _ => {}
         }
     }
+}
+
+/// The same for the first and last entry and the time of the collection.
+fn package_times(
+    r: &Report,
+    end: &Option<Time>,
+    no_zone: &mut Vec<String>,
+    late: &mut Vec<String>,
+) {
     let coord = |key: &str| r.coords.iter().find(|c| c.key == key);
     for c in ["first", "last", "collected"].into_iter().filter_map(coord) {
         if !c.label.ends_with("(UTC)") && !c.label.ends_with("(local time)") {
@@ -317,7 +353,7 @@ fn times(r: &Report, texts: &[Text]) -> (Vec<String>, Vec<String>) {
     }
     let collected = coord("collected").and_then(|c| time(&format!("{} UTC", c.value)));
     if let (Some(collected), Some(end)) = (collected, end) {
-        if collected.before(&end, Duration::minutes(AFTER_COLLECTION)) {
+        if collected.before(end, Duration::minutes(AFTER_COLLECTION)) {
             late.push(format!(
                 "last entry {}, but the package was collected at {} UTC",
                 r.summary.last.as_deref().unwrap_or_default(),
@@ -325,7 +361,6 @@ fn times(r: &Report, texts: &[Text]) -> (Vec<String>, Vec<String>) {
             ));
         }
     }
-    (no_zone, late)
 }
 
 /// Tokens of the masking that were cut (`<redacted:passw`, `<user-`): a reader
@@ -388,6 +423,35 @@ mod tests {
             assert_eq!(contradictions(&r), []);
             assert!(r.gaps.iter().all(|g| g.kind != GapKind::Contradiction));
         }
+    }
+
+    /// Part by part the check sees the same texts in the same order as in the
+    /// whole report, and every field of it.
+    #[test]
+    fn the_parts_are_the_whole_report() {
+        let r = sample(true);
+        let whole = serde_json::to_value(&r).unwrap();
+        let mut want = Vec::new();
+        for (k, v) in whole.as_object().unwrap() {
+            collect(v, k, k, &mut want);
+        }
+        let (mut names, mut found) = (Vec::new(), Vec::new());
+        sections(&r, &mut |section, json| {
+            names.push(section.to_string());
+            let mut texts = Vec::new();
+            collect(json, section, section, &mut texts);
+            found.extend(
+                texts
+                    .iter()
+                    .map(|t| (t.0.to_string(), t.1.to_string(), t.2.to_string())),
+            );
+        });
+        names.dedup();
+        let keys: Vec<_> = whole.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(names, keys);
+        assert!(want.len() > 1000);
+        let found: Vec<Text> = (found.iter()).map(|t| (&*t.0, &*t.1, &*t.2)).collect();
+        assert!(want == found);
     }
 
     /// Each kind of contradiction is found, and nothing else with it.
