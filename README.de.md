@@ -77,7 +77,9 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     Dateiname bleibt lesbar. Seit 0.6.2 werden Teile, die nur aus einem
     Dateinamen mit Identität gelernt sind, nur in Datei- und Ordnernamen
     maskiert, nicht im Log-Text; App- und Installer-Namen in Meldungen
-    bleiben lesbar. Platzhalter erscheinen im HTML-Bericht und im Fenster als
+    bleiben lesbar. Eine Firma wird auch ohne ihre Rechtsform maskiert
+    (`Fabrikam Tools` von `Fabrikam Tools AG`), ausser bei kurzen Namen und
+    solchen aus gewöhnlichen Wörtern. Platzhalter erscheinen im HTML-Bericht und im Fenster als
     kleine Chips; kopierter Text enthält weiter `<kind-N>`.
 - **Neu in 0.5.0:** ein aufgeräumteres Fenster.
   - **Koordinaten-Leiste** oben: Hostname, OS und Build, Seriennummer, Benutzer (UPN),
@@ -120,7 +122,7 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
 - **Nichts verlässt den Rechner.** Der einzige Netzzugriff ist das ausdrücklich
   gestartete Self-Update gegen die GitHub-Releases.
 - **Maskierung standardmässig an:** UPNs, SIDs, Benutzerpfade, DOMAIN\user,
-  Seriennummern, Host-/Tenant-Namen (inkl. Werten aus `dsregcmd /status`) und
+  Konten hinter `/user:` und `/u:` auf Kommandozeilen, Seriennummern, Host-/Tenant-Namen (inkl. Werten aus `dsregcmd /status`) und
   kontextabhängige GUIDs werden durch stabile Platzhalter ersetzt (`<upn-1>` ist
   immer derselbe Benutzer), auch in Versionen, App-IDs, Paketnamen und
   OS-Angaben aus der Registry.
@@ -130,7 +132,8 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
   Registry-Exporten und zwischengespeicherten Skripten werden zu
   `<redacted:ART>`, mit den Mustern von norn-collect. Erkannt werden sie an
   ihrer Form oder am Namen daneben, eine Garantie ist das nicht: Bericht vor
-  dem Weitergeben durchsehen. Der Bericht zählt sie je Art; «reveal» zeigt
+  dem Weitergeben durchsehen. Der Bericht zählt sie je Art, ohne die von
+  norn-collect schon ersetzten; «reveal» zeigt
   Namen wieder an, nie ein Geheimnis. Ohne Maskierung (`--no-mask`, Schalter)
   stehen Texte so da wie im Paket; was norn-trace daraus ableitet (Flows,
   App-Zustand, Remediation-Ausgaben), bleibt ohne Geheimnisse. Mit Maskierung
