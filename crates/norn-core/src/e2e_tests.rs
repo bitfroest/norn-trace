@@ -2885,8 +2885,8 @@ fn unmatched_errors_that_name_a_failed_app_come_first() {
 }
 
 /// A package in which an app failed, with four errors of the event log that name
-/// it and four of another provider; `days`: how long they were over at the end.
-fn with_unmatched_errors(days: i64) -> analyze::Analysis {
+/// it and four of another provider. `apart`: hours between them, 0 for all at once.
+fn with_unmatched_errors(apart: i64) -> analyze::Analysis {
     let app = "11111111-2222-4333-8444-555555555555";
     let lines = [
         format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1."),
@@ -2919,7 +2919,7 @@ fn with_unmatched_errors(days: i64) -> analyze::Analysis {
     };
     use crate::model::Level;
     for n in 0..4 {
-        let at = end - chrono::Duration::days(days) - chrono::Duration::hours(4 - n);
+        let at = end - chrono::Duration::hours(1 + apart * n);
         let text = "[EventID 2] Contoso-Setup: Contoso Widget | errorCode=5; ProcessName=<b>.exe";
         add(Level::Error, "Contoso-Setup", at, text.into());
         add(Level::Error, "Contoso-Other", at, "[EventID 1] x".into());
@@ -2933,7 +2933,7 @@ fn with_unmatched_errors(days: i64) -> analyze::Analysis {
 #[test]
 fn needs_investigation_is_the_same_in_every_output() {
     use crate::{investigate, render};
-    let r = checked_report(&with_unmatched_errors(0), true);
+    let r = checked_report(&with_unmatched_errors(1), true);
     let group = &r.needs_investigation;
     let titles: Vec<&str> = group.entries.iter().map(|e| e.title.as_str()).collect();
     assert_eq!(titles, ["Contoso-Setup event 2", "Contoso-Other event 1"]);
@@ -2991,10 +2991,41 @@ fn needs_investigation_is_the_same_in_every_output() {
     }
 }
 
+/// Never a blocker, never a warning (#70): with and without the group the head,
+/// the numbers (the exit code follows from them), the overview, the findings and
+/// the color are the same. The same package, only that the errors came all at
+/// once.
+#[test]
+fn needs_investigation_changes_no_number() {
+    let [with, without] = [1, 0].map(|apart| checked_report(&with_unmatched_errors(apart), true));
+    assert_eq!(with.needs_investigation.entries.len(), 2);
+    assert!(without.needs_investigation.entries.is_empty());
+    let value = |r: &crate::report::Report, part: &str| {
+        let mut v = serde_json::to_value(r).unwrap()[part].take();
+        if let Some(m) = v.as_object_mut() {
+            m.remove("duration_ms");
+        }
+        v
+    };
+    for part in ["summary", "findings", "flows", "gaps", "areas", "clusters"] {
+        assert_eq!(value(&with, part), value(&without, part), "{part}");
+    }
+    let color = |r| {
+        let html = crate::render::html(r);
+        let at = html.find("<div class=\"verdict").unwrap();
+        html[at..at + 24].to_string()
+    };
+    assert_eq!(color(&with), color(&without));
+    // no finding, no row of the short timeline is made of it
+    let json = serde_json::to_string(&with.findings).unwrap();
+    assert!(!json.contains("Contoso-Setup") && !json.contains("Contoso-Other"));
+    assert_eq!(with.key_events.len(), without.key_events.len());
+}
+
 /// An empty group is not there at all.
 #[test]
 fn an_empty_group_is_not_shown() {
-    let mut r = checked_report(&with_unmatched_errors(0), true);
+    let mut r = checked_report(&with_unmatched_errors(1), true);
     r.needs_investigation = Default::default();
     assert!(!crate::render::llm(&r).contains("Needs investigation"));
     assert!(!crate::render::markdown(&r).contains("Needs investigation"));
