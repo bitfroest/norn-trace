@@ -111,6 +111,10 @@ pub fn confidence(r: &Rule, h: &Hit) -> (Confidence, String) {
     }
     let why = match base {
         Confidence::Confirmed => "The entries themselves name the result and its reason.",
+        // a cause confirmed by an entry can stand above it: it is not what is meant
+        Confidence::Probable if r.def.observation.is_some() => {
+            "The entries show what happened; the interpretation given is the usual one, not proven by this package."
+        }
         Confidence::Probable => {
             "The entries show what happened; the cause given is the usual one, not proven by this package."
         }

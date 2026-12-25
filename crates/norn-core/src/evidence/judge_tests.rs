@@ -115,9 +115,28 @@ fn an_entry_of_the_same_attempt_confirms_or_rules_out() {
             "Not confirmed"
         ]
     );
+    // what is not proven is the interpretation, not the cause above it
+    let why = "the interpretation given is the usual one, not proven by this package";
+    assert!(f.confidence_reason.contains(why), "{}", f.confidence_reason);
     let f = &findings(run(APP, 20, 10, &["GRANTED"]))[0];
     assert_eq!(states(f), [(State::RuledOut, [1, 0, 1, 0]), OPEN]);
     assert_eq!(labels(f)[2], "Ruled out");
+}
+
+/// It has a cause and no interpretation, so the sentence names the cause.
+#[test]
+fn a_rule_without_an_observation_names_its_cause() {
+    let from = |s: &str| RULE.find(s).unwrap();
+    let rule = [
+        &RULE[..from("  observation:")],
+        &RULE[from("  cause:")..from("  hypotheses:")],
+        &RULE[RULE.rfind("  tests:").unwrap()..],
+    ]
+    .concat();
+    let r = report(&rule, &[("AppWorkload.log", run(APP, 20, 10, &[]))]);
+    let f = (r.findings.iter()).find(|f| f.rule_id == "T-FAILED");
+    let why = &f.unwrap().confidence_reason;
+    assert!(why.contains("the cause given is the usual one"), "{why}");
 }
 
 #[test]
