@@ -293,6 +293,14 @@ mod tests {
             system("12", "16 10:01:00"),
         ];
         assert_eq!(spans(&l), ["10:00:00-10:01:00"]);
+        // an entry like one of a shutdown, and Windows still ran: the request counts
+        let l = [
+            system("109", "16 09:50:00"),
+            system("1074", "16 10:00:00"),
+            system("13", "16 10:00:20"),
+            system("12", "16 10:01:00"),
+        ];
+        assert_eq!(spans(&l), ["10:00:00-10:01:00"]);
         // off for the night
         let l = [system("13", "16 18:00:00"), system("12", "17 07:00:00")];
         assert_eq!(spans(&l), ["18:00:00-07:00:00"]);
