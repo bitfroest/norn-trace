@@ -736,7 +736,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             assessment: if h.note.is_empty() {
                 r.def.reason.clone()
             } else {
-                m(&h.note)
+                crate::later::finish(&m(&h.note))
             },
             effect: rating.effect,
             action: rating.need,
@@ -1118,6 +1118,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .remediations
             .iter()
             .map(|x| {
+                // its texts were kept longer until the names in them are masked
+                let m = |s: &str| crate::later::finish(&m(s));
                 let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
                 let mut r = crate::remediations::Remediation {
                     name: mo(&x.name),

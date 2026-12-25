@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 mod forms;
+mod wide;
 pub(crate) use forms::{command_lines, ends_line, is_task_line, task_accounts};
 
 /// Hits per kind, for the count in the report. Never holds a value.
@@ -85,7 +86,8 @@ struct Pats {
 /// `id`: what has to stand behind the name.
 fn kv_form(id: &str) -> String {
     format!(
-        r#"(?i)({KEYS}|{SHORT})\d{{0,2}}{id}((?:\\*["'])?\s*(?:=>|[:=])\s*|(?:%(?:25)*22)?%(?:25)*3[AD](?:%(?:25)*2[02])*)(\\*["'])?"#
+        r#"(?i)({KEYS}|{SHORT})\d{{0,2}}{id}((?:\\*["'])?\s*(?:=>|[:=])\s*{}|(?:%(?:25)*22)?%(?:25)*3[AD](?:%(?:25)*2[02])*)(\\*["'])?"#,
+        forms::no_gap()
     )
 }
 
@@ -118,7 +120,9 @@ fn pats() -> &'static Pats {
         name_here: Regex::new(&format!(r"(?i)^(?:{KEYS}|{SHORT})")).unwrap(),
         // "--password x", "/password x", "-AdminPassword x", ConvertTo-SecureString "x"
         switch: Regex::new(&format!(
-            r#"(?i)(?:(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)[\w-]*?({KEYS}|{SHORT})|\bConvertTo-(Secure)String(?:\s+-String)?)([ \t]+)(\\*["'])?"#
+            r#"(?i)(?:(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)[\w-]*?({KEYS}|{SHORT})|\bConvertTo-(Secure)String(?:(?:\s+|{gap})-String)?)({gap}|{})(\\*["'])?"#,
+            forms::NEXT_ARGUMENT,
+            gap = forms::gap(),
         ))
         .unwrap(),
         pair: pair(""),
@@ -696,9 +700,16 @@ fn too_short(s: &str, start: usize, len: usize, quoted: bool) -> bool {
     v.chars().nth(3).is_none() && !cut
 }
 
-/// "token:" at the end of a line: the next log line is not the value.
+/// "token:" at the end of a line: the next log line is not the value. Where a
+/// command goes on, only an entry of its own is none.
 fn is_next_line(s: &str, start: usize, sep: &str) -> bool {
-    sep.contains('\n') && pats().log_line.is_match(&s[start..])
+    let p = pats();
+    let other = if forms::has_mark(sep) {
+        &p.entry
+    } else {
+        &p.log_line
+    };
+    sep.contains('\n') && other.is_match(&s[start..])
 }
 
 /// Length of a value without quotes; the first `skip` bytes belong to it.
@@ -1283,6 +1294,13 @@ fn is_secret_name(s: &str, at: usize, name: &str) -> bool {
 /// Is `v` after a short name (`pass`, `pw`) a password? `pass=x`, `/pass:x`
 /// and `"pass": "x"` are written by programs; "pass: x" may be prose.
 fn is_short_secret(before: &str, sep: &str, quoted: bool, v: &str) -> bool {
+    // without the lines the command goes on behind
+    let mark = sep.find(['^', '`']).unwrap_or(sep.len());
+    let sep = if mark < sep.len() {
+        sep[..mark].trim_end()
+    } else {
+        sep
+    };
     quoted
         || sep.ends_with(['=', '%', '>'])
         || sep.starts_with('%')
@@ -1335,6 +1353,13 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
             continue;
         }
         let sep = c.get(quote_group - 1).map_or("", |m| m.as_str());
+        let name_at = c.get(1).or(c.get(0)).map_or(start, |n| n.start());
+        let to = start - quote.map_or(0, str::len);
+        if forms::closes_code(s, name_at, to)
+            || (quote_group == 4 && forms::no_argument(sep, quote, &s[start..]))
+        {
+            continue;
+        }
         if quote.is_none() && placeholder(&s[start..]).is_some() {
             continue;
         }
@@ -1368,9 +1393,13 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
         if s[start..].starts_with('<') && s[start + len..].starts_with('>') {
             len += 1; // `<abc>` as a value
         }
+        if (quote_group == 4 || forms::has_mark(sep)) && here.is_none() {
+            len = forms::before_mark(s, start, start + len, quote) - start;
+        }
         let v = &s[start..start + len];
         // "--password --quiet": the next switch is not the value
-        let next_switch = quote_group == 4 && quote.is_none() && v.starts_with(['-', '/']);
+        let command = quote_group == 4 || forms::has_mark(sep);
+        let next_switch = command && quote.is_none() && v.starts_with(['-', '/']);
         let next_line = is_next_line(s, start, sep);
         // "pw = /token: password: x": the value is the next name
         let inner = c.get(1).is_some_and(|n| n.start() < outer);
@@ -1436,7 +1465,6 @@ pub fn mask_secrets(s: &str) -> (String, Hits) {
 /// The text is copied only when there is something to replace: a large file
 /// without a secret stays in memory once.
 pub fn mask_text(s: &str) -> (Cow<'_, str>, Hits) {
-    static WIDE: OnceLock<Regex> = OnceLock::new();
     let mut hits = Hits::new();
     let mut put = |kind: &str, value: &str| {
         count(&mut hits, kind, value);
@@ -1447,14 +1475,9 @@ pub fn mask_text(s: &str) -> (Cow<'_, str>, Hits) {
         let text = scan(s, &mut put);
         return (text, hits);
     }
-    let re = WIDE.get_or_init(|| Regex::new(r"(?:[\x09-\x7E\u{A0}-\u{FF}]\x00){8,}").unwrap());
-    let narrow = re.replace_all(s, |c: &Captures| {
-        let plain = c[0].replace('\0', "");
-        let masked = scan(&plain, &mut put);
-        if masked == plain {
-            return c[0].to_string();
-        }
-        masked.chars().flat_map(|c| [c, '\0']).collect()
+    let narrow = wide::mask_wide(s, |plain| {
+        let masked = scan(plain, &mut put);
+        (masked != plain).then(|| masked.into_owned())
     });
     let text = match narrow {
         Cow::Borrowed(s) => scan(s, &mut put),

@@ -280,6 +280,11 @@
   example of an entry in *Unmatched errors*, the evidence, the timeline, the rows around
   a blocker, the examples of KB numbers, the errors of Patch My PC runs and the rows of
   the lists in the window (#143).
+- The same for texts that were shortened while the package was read (#146): outputs,
+  errors, registry values and script lines of remediations, the message of the
+  installer in an assessment, the text around a hit of the search at both ends, and
+  messages over 4000 characters in the view of the event logs. A name at such an end
+  lost its last letters and stayed.
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
@@ -310,10 +315,16 @@
   when the line shows the command by another of its switches; built-in accounts and
   ordinary words stay readable. A command written over several lines is read as one,
   also when the password or the account stands on a line below its switch (#141).
+- The same holds for every other command whose value is removed (#144): a switch
+  named like a secret, `ConvertTo-SecureString`, `net use`, `net user`, `-p` next to
+  `-u`, and an account behind `/user:`. A list of arguments goes on behind a comma, and
+  the element behind a switch in quotes is its value. A name in Markdown code at the
+  end of a line, an entry of a log and the next switch are no value.
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).
 - UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed
-  as a whole, not only up to that letter (#141).
+  as a whole, not only up to that letter (#141). The same for characters outside
+  Latin-1, such as Greek, Chinese or an emoji (#145).
 - "Secrets removed" no longer counts the placeholders norn-collect has set
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as

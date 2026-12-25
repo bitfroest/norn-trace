@@ -166,6 +166,12 @@ needs a reason in its pull request.
      `message` cannot show a secret.
    - Names (`mask.rs`) are replaced when a text is shown. `Masker::mask` runs
      the secret scan once more, so a text that came another way is covered.
+   - What reads a file does not know the names yet and must not cut a text that is
+     shown: `later::cut_later` marks where it ends, and `later::finish` cuts it there
+     behind the masking. Four times the length and 256 characters are kept (messages
+     of the event logs: the length and 256, there may be a million of them). Where
+     the text was longer, the last 256 characters are never shown: they may end in a
+     part of a name.
    - The account behind `/user:` or `/u:` is replaced before the addresses and
      the known names, which would take only a part of it. A plain word there
      counts as an account unless it is a path, a variable, a number or one of a
@@ -178,8 +184,22 @@ needs a reason in its pull request.
      switch of the command, `*` and a variable are no password. Lines that a shell
      reads as one command count as one line, up to 8 above and 8 below; the same
      holds for the account behind `/ru`.
+   - All commands go on in the same way (`GOES_ON` in `secrets/forms.rs`): behind a
+     caret or a backtick at the very end of a line, up to 8 lines between a switch and
+     its value. A backtick that closes code in Markdown is told by the odd number of
+     them before it. Behind such a mark only an entry of a log (a date, a time) is not
+     the value; without one the line below `password:` is read as before. In a list
+     of arguments (`'-Password', 'x'`) the next element is the value when it stands in
+     quotes, also on the line below. The mark behind a value stays, or the lines
+     below it would no longer belong to the command.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
+   - UTF-16 in an ANSI text (`secrets/wide.rs`) begins with a Latin character and
+     needs 8 of them. Others count while Latin ones follow, at most 64 in a row, or
+     8 before there are 8 Latin ones: binary data has NULs, too, and each is tried.
+     The rest of a file counts as well when it ends in such characters.
+     Two bytes that hold the end of a line of 8-bit text end it: that text is read as
+     it stands.
    - A value that is text only after decoding is scanned then: ETW values
      stay whole (up to 64 KB each) until the event is rendered and are cut to
      600 characters after the scan; registry strings written as bytes

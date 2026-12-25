@@ -4068,3 +4068,233 @@ fn a_letter_outside_ascii_in_a_value_in_any_encoding() {
         );
     }
 }
+
+// ---- commands over several lines, all switches
+
+/// The places in `form` where a command may go on, `~`, become a blank or the
+/// mark of a shell with the end of the line.
+fn over_lines(form: &str, value: &str) -> Vec<String> {
+    let glue = [" ", " ^\r\n  ", " `\n", "^\n ", " ^\n ^\r\n\t"];
+    let form = form.replace('$', value);
+    glue.iter().map(|g| form.replace('~', g)).collect()
+}
+
+#[test]
+fn a_command_over_several_lines_is_one() {
+    let r = "<redacted:password>";
+    for form in [
+        "tool --password~$",
+        "tool --password~\"$\"~--quiet",
+        "tool -AdminPassword~'$'~/quiet",
+        "tool /password:~$",
+        "tool --password=~$~--quiet",
+        "tool /pass:~$",
+        "Set-It (ConvertTo-SecureString~\"$\"~-AsPlainText)",
+        "ConvertTo-SecureString~-String~'$'",
+        "net user bob~$",
+        "net user~bob~\"$\"~/add",
+        "net user bob~$~/add",
+        "net use X:~\\\\srv\\share~/user:bob~$",
+        "net use X:~\\\\srv\\share~/user:^\nbob~$",
+        "net~use \\\\srv\\share~\"$\"~/persistent:no",
+        "tool -u bob~-p~$",
+        "tool -u~bob~-p:^\n$",
+        "tool -p~$~-u~bob",
+        "tool -p~\"$\"~-u bob",
+        "schtasks /create~/ru bob~/rp~$~/f",
+    ] {
+        for (text, want) in over_lines(form, S).iter().zip(over_lines(form, r)) {
+            becomes(text, &want);
+        }
+    }
+    let r = "<redacted:token>";
+    for (text, want) in over_lines("tool --token~$~-v", S)
+        .iter()
+        .zip(over_lines("tool --token~$~-v", r))
+    {
+        becomes(text, &want);
+    }
+    // letters of several bytes on both sides of every cut
+    for (text, want) in over_lines("ä --password~$~ü", "Kälte-ö7ü")
+        .iter()
+        .zip(over_lines("ä --password~$~ü", "<redacted:password>"))
+    {
+        becomes(text, &want);
+    }
+}
+
+/// The arguments of a script are a list: behind a comma it goes on.
+#[test]
+fn a_list_of_arguments_goes_on_behind_a_comma() {
+    let r = "<redacted:password>";
+    for form in [
+        "Start-Process tool -ArgumentList '--password',~'$'",
+        "Start-Process tool -ArgumentList \"-Password\",~\"$\",~\"-Quiet\"",
+        "@('/password' ,~'$')",
+        "@('-u',~'bob',~'-p',~'$')",
+        "@('-p',~'$',~'-u',~'bob')",
+        "schtasks @('/create',~'/ru',~'bob',~'/rp',~'$',~'/f')",
+        "$a = '/create',~'/tn',~$name,~'/ru',~'bob',~'/rp',~'$'",
+    ] {
+        let form = form.replace("$a", "%a").replace("$name", "%name");
+        let fill = |v: &str, glue: &str| {
+            let text = form.replace('$', v).replace('~', glue);
+            text.replace("%a", "$a").replace("%name", "$name")
+        };
+        for glue in ["", " ", "\n", "\r\n    ", " `\n  "] {
+            becomes(&fill(S, glue), &fill(r, glue));
+        }
+    }
+    for text in [
+        // the next switch is no value, and neither is a variable
+        "@('-Password', '-User', 'bob')",
+        "@('--token',\n '/quiet')",
+        "@('-Password', $value)",
+        "Param('-Password' 'Folder1234')",
+        // ordinary lines that end with a comma
+        "schtasks /create /ru bob,\n/rp Folder1234",
+        "'-u' and 'bob',\n-p Folder1234",
+    ] {
+        stays(text);
+    }
+}
+
+/// Only looks like a command that goes on.
+#[test]
+fn text_that_does_not_go_on_stays() {
+    for text in [
+        "tool --password\nFolder1234",
+        "tool --password ^x\nFolder1234",
+        "tool --password ^ \nFolder1234",
+        "tool --password ^\n\nFolder1234",
+        "tool --password ^\n --quiet",
+        "tool --password `\n /quiet",
+        "tool /password: ^\n /quiet",
+        // a name in Markdown, the backtick closes it
+        "Call it with `--password`\nFolder1234 is next",
+        "Set `password=`\nFolder1234 is next",
+        "Run `net user bob`\nFolder1234",
+        "Give `-u bob` and `-p`\nFolder1234",
+        // a log whose line was cut there
+        "run tool --password ^\n2026-12-18 10:00:00 Folder1234",
+        "run tool --password= ^\n[12-18-2026 10:00:00.000] Folder1234",
+        "net user bob ^\nFolder1234 was made",
+        "net use X: \\\\srv\\share /user:^\n ^\nFolder1234 /persistent:no",
+        // the user belongs to another command
+        "tool -u bob\nx -p Folder1234",
+        "tool -u bob ^x\nx -p Folder1234",
+        "tool -u bob ^\n\n-p Folder1234",
+    ] {
+        stays(text);
+    }
+    // so many lines are one command and no more
+    let far = |n: usize| format!("tool --password{} ", " ^\n".repeat(n));
+    becomes(&(far(8) + S), &(far(8) + "<redacted:password>"));
+    stays(&(far(9) + "Folder1234"));
+    // the mark behind a value and the lines below it stay
+    becomes(
+        &format!("tool --password {S}^\n--name Folder1234"),
+        "tool --password <redacted:password>^\n--name Folder1234",
+    );
+}
+
+#[test]
+fn commands_over_several_lines_take_linear_time() {
+    for form in [
+        "--password ^\n",
+        "--password ^\n^\n",
+        "--password ^\nab1cd ",
+        "password=^\n",
+        "password=`\n",
+        "net user ^\n",
+        "net user bob ^\nab1cd ",
+        "net use \\\\s\\h ^\n/a ",
+        "-u ^\n-p ^\n",
+        "-p ^\nab1cd ",
+        "'-p',\n'ab1cd',\n",
+        "'-Password',\n",
+        "'a',\n",
+        "$a,\n",
+        ",\n",
+    ] {
+        takes_linear_time("", form, "");
+        takes_linear_time("-u b ", form, " -u b");
+        takes_linear_time("schtasks /create /rp ab1cd ", form, " /rp ab1cd");
+    }
+}
+
+// ---- UTF-16 text inside an ANSI log
+
+/// What stands behind a character outside Latin-1 is part of the value.
+const WIDE_VALUES: [&str; 8] = [
+    "Zk7#v\u{416}Q2pLm",
+    "Zk7#\u{20AC}vQ2pLm",
+    "Zk7#v\u{4E2D}\u{6587}Q2pLm",
+    "Zk7#v\u{1F511}Q2pLm",
+    "Zk7\u{141}\u{105}#vQ2\u{2022}pLm",
+    "\u{416}\u{44F}Zk7#vQ2pLm",
+    "\u{E4}Zk7\u{2019}\u{E9}Q2pLm",
+    "Zk7#vQ2pLm\u{416}\u{44F}",
+];
+
+#[test]
+fn a_value_with_letters_of_any_script_in_utf16_behind_ansi() {
+    let ansi = |b: &[u8]| {
+        let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(b);
+        text.into_owned()
+    };
+    let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let file = |s: &str| format!("{HEAD}{}", ansi(&wide(s)));
+    let r = "<redacted:password>";
+    for value in WIDE_VALUES {
+        for (before, after) in [
+            ("Password=", " next\r\nlast line"),
+            ("Password=\"", "\" next"),
+            (
+                "the first line\r\nPassword: ",
+                "\r\nthe \u{416}\u{44F} last line",
+            ),
+            ("run schtasks /create /ru bob /rp ", " /f"),
+            ("Password=", ""),
+        ] {
+            let text = file(&format!("{before}{value}{after}"));
+            let want = file(&format!("{before}{r}{after}"));
+            let (m, hits) = mask_text(&text);
+            assert_eq!(m, want, "{value}{after}");
+            assert_eq!(hits["password"], 1);
+            assert_eq!(mask_text(&m).0, want);
+        }
+        // as a file is read
+        let bytes = [
+            &encoding_rs::WINDOWS_1252.encode(HEAD).0[..],
+            &wide(&format!("Password={value} next")),
+        ]
+        .concat();
+        let (m, _) = clean_text(norn_core::text::decode(&bytes));
+        assert!(m.contains(r) && !m.contains("Q2"), "{value}: {m:?}");
+    }
+    // nothing to replace: not a byte is different
+    for text in WIDE_VALUES {
+        let text = file(&format!("a line with {text} in it\r\n"));
+        assert_eq!(mask_text(&text).0, text);
+    }
+}
+
+#[test]
+fn utf16_in_ansi_takes_linear_time() {
+    for form in [
+        "a\0",
+        "\0",
+        "a\0\0",
+        "a\0\u{16}\u{4}",
+        "\u{16}\u{4}\0",
+        "a\0= ",
+        "a\0\0\u{D8}",
+        "p\0w\0d\0=\0\u{16}\u{4}",
+        "a\0 b",
+        "aaaa\0",
+    ] {
+        takes_linear_time("", form, "");
+        takes_linear_time("a\0b\0c\0d\0e\0f\0g\0h\0i\0", form, "x\0");
+    }
+}

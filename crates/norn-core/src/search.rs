@@ -9,6 +9,7 @@
 
 use crate::analyze::Analysis;
 use crate::explore;
+use crate::later::EDGE;
 use regex::bytes::Regex;
 use serde::Serialize;
 use std::ops::Range;
@@ -19,6 +20,9 @@ pub const MAX_PER_FILE: usize = 50;
 pub const MAX_HITS: usize = 2000;
 /// Context characters on each side of a hit.
 const CTX: usize = 90;
+/// Kept on each side while the names are masked. Where the line goes on there, the
+/// last [`EDGE`] of it may hold a part of a name and are not shown.
+const WIDE_CTX: usize = CTX + 2 * EDGE;
 
 /// One form of the query that is searched.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -162,16 +166,72 @@ fn around(s: &str, at: usize, len: usize, max: usize) -> Range<usize> {
 }
 
 fn ctx_str(s: &str, at: usize, len: usize) -> String {
-    let Range { start: a, end: b } = around(s, at, len, CTX);
+    shown(s, around(s, at, len, CTX), (false, false))
+}
+
+/// A part of `s` on one line. `more`: the text goes on before and behind `s`.
+fn shown(s: &str, part: Range<usize>, more: (bool, bool)) -> String {
     let mut o = String::new();
-    if a > 0 {
+    if part.start > 0 || more.0 {
         o.push('…');
     }
-    o.push_str(&s[a..b].replace(['\r', '\n', '\t'], " "));
-    if b < s.len() {
+    o.push_str(&s[part.clone()].replace(['\r', '\n', '\t'], " "));
+    if part.end < s.len() || more.1 {
         o.push('…');
     }
     o
+}
+
+/// [`ctx_str`] with the names masked: before the text is cut, or a part of one at
+/// either end is not found any more.
+fn masked_ctx(s: &str, at: usize, len: usize, mask: &dyn Fn(&str) -> String) -> String {
+    let wide = around(s, at, len, WIDE_CTX);
+    let (before, behind) = (wide.start > 0, wide.end < s.len());
+    let (at, s) = (at - wide.start, &s[wide]);
+    let text = mask(s);
+    let hit = &s[at..at + len];
+    // the same hit in the masked text: as many before it, when none is gone
+    let all: Vec<usize> = text.match_indices(hit).map(|(i, _)| i).collect();
+    let (pos, len) = if text == s {
+        (at, len)
+    } else if all.len() == s.matches(hit).count() {
+        (all[s[..at].matches(hit).count()], len)
+    } else {
+        // inside a name: about where that stood
+        (edge(&text, mask(&s[..at]).len()), 0)
+    };
+    let mut part = around(&text, pos, len, CTX);
+    // what was cut off here may be half a name
+    if before {
+        part.start = part.start.max(edge(&text, EDGE)).min(pos);
+    }
+    if behind {
+        let last = edge(&text, text.len().saturating_sub(EDGE));
+        part.end = part.end.min(last).max(pos + len);
+    }
+    // a placeholder stays whole or goes
+    let around = |at: usize| {
+        let open = text[..at].rfind('<')?;
+        let end = open + crate::secrets::masked_len(&text[open..])?;
+        (end > at).then_some((open, end))
+    };
+    if let Some((_, end)) = around(part.start) {
+        part.start = end;
+    }
+    if let Some((open, _)) = around(part.end) {
+        part.end = open;
+    }
+    part.end = part.end.max(part.start);
+    shown(&text, part, (before, behind))
+}
+
+/// The next start of a character.
+fn edge(s: &str, mut at: usize) -> usize {
+    at = at.min(s.len());
+    while !s.is_char_boundary(at) {
+        at += 1;
+    }
+    at
 }
 
 /// First match of any needle in a line: (byte position, length, form).
@@ -241,7 +301,13 @@ const LONG_CTX: usize = 64 * 1024;
 /// the shown part may be the rest of a secret: the hit alone is shown then. So
 /// it is next to a run without a blank that is longer than the first look and
 /// whose end was not masked: it may be a token without a name.
-fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String> {
+fn clean_context(
+    d: &[u8],
+    at: usize,
+    len: usize,
+    utf16: bool,
+    mask: &dyn Fn(&str) -> String,
+) -> Option<String> {
     let hit = raw_context(d, at, len, utf16, 0).0;
     let (mut wide, mut pos, mut cut) = raw_context(d, at, len, utf16, CLEAN_CTX);
     let long = cut.0 || cut.1;
@@ -249,7 +315,7 @@ fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String>
         (wide, pos, cut) = raw_context(d, at, len, utf16, LONG_CTX);
     }
     if cut.0 || cut.1 || is_key_line(&wide) {
-        return Some(hit);
+        return Some(mask(&hit));
     }
     let (clean, hits) = crate::secrets::mask_text(&wide);
     let shown = around(&wide, pos, hit.len(), CTX);
@@ -259,10 +325,10 @@ fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String>
         run.len() > CLEAN_CTX - CTX && clean.contains(&tail.iter().rev().collect::<String>())
     };
     if long && (open(shown.start) || open(shown.end)) {
-        return Some(hit);
+        return Some(mask(&hit));
     }
     if hits.is_empty() {
-        return Some(ctx_str(&wide, pos, hit.len()));
+        return Some(masked_ctx(&wide, pos, hit.len(), mask));
     }
     // the same hit in the clean text: as many before it, or as many behind it
     let before = wide[..pos].matches(&hit).count();
@@ -278,7 +344,7 @@ fn clean_context(d: &[u8], at: usize, len: usize, utf16: bool) -> Option<String>
             .find(&wide[near.clone()])
             .map(|i| i + pos - near.start)?
     };
-    Some(ctx_str(&clean, pos, hit.len()))
+    Some(masked_ctx(&clean, pos, hit.len(), mask))
 }
 
 /// The run of characters without a blank around a position.
@@ -384,7 +450,12 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
         }
     };
     let pats = raw_patterns(&ns);
-    let mask = |s: String| if masked { a.masker.mask(&s) } else { s };
+    let mask = |s: &str| a.masker.mask(s);
+    // the text around a hit as it is shown
+    let around = |s: &str, at: usize, len: usize| match masked {
+        true => masked_ctx(s, at, len, &mask),
+        false => ctx_str(s, at, len),
+    };
     for (id, t) in a.tree.iter().enumerate() {
         let path = if masked {
             a.masker.mask_path(&t.path)
@@ -415,7 +486,7 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
                             line: *line,
                             how: "decoded",
                             offset: None,
-                            context: mask(ctx_str(text, p, l)),
+                            context: around(text, p, l),
                             form,
                         },
                     );
@@ -453,7 +524,7 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
                             line: i + 1,
                             how: "text",
                             offset: None,
-                            context: mask(ctx_str(line, p, l)),
+                            context: around(line, p, l),
                             form,
                         },
                     );
@@ -477,9 +548,9 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
                         // the decoded record holds the text only inside a
                         // secret, or cut: the raw bytes next to it have no
                         // name to tell a secret by
-                        raw_context(&data, start, len, p.utf16, 0).0
+                        mask(&raw_context(&data, start, len, p.utf16, 0).0)
                     } else {
-                        match clean_context(&data, start, len, p.utf16) {
+                        match clean_context(&data, start, len, p.utf16, &mask) {
                             Some(c) => c,
                             None => continue, // inside a secret
                         }
@@ -493,7 +564,7 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
                             line: 0,
                             how: if p.utf16 { "raw utf-16" } else { "raw ascii" },
                             offset: Some(m.start() as u64),
-                            context: mask(ctx.replace(['\r', '\n', '\t'], " ")),
+                            context: ctx.replace(['\r', '\n', '\t'], " "),
                             form: p.form,
                         },
                     );
@@ -595,7 +666,7 @@ mod tests {
         let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         for (d, utf16) in [(text.as_bytes(), false), (&wide[..], true)] {
             let unit = if utf16 { 2 } else { 1 };
-            let at = |i: usize| clean_context(d, i * unit, 4 * unit, utf16);
+            let at = |i: usize| clean_context(d, i * unit, 4 * unit, utf16, &str::to_string);
             let hits: Vec<usize> = text.match_indices("tool").map(|(i, _)| i).collect();
             assert_eq!(hits.len(), 3);
             for i in hits {
@@ -622,7 +693,7 @@ mod tests {
                 false => text.bytes().collect(),
             };
             let at = text.find(term).unwrap();
-            clean_context(&d, at * unit, term.len() * unit, utf16)
+            clean_context(&d, at * unit, term.len() * unit, utf16, &str::to_string)
         };
         for utf16 in [false, true] {
             for text in [
@@ -687,7 +758,7 @@ mod tests {
                 false => text.bytes().collect(),
             };
             let at = text.find("tool").unwrap();
-            clean_context(&d, at * unit, 4 * unit, utf16)
+            clean_context(&d, at * unit, 4 * unit, utf16, &str::to_string)
         };
         for utf16 in [false, true] {
             for text in [
