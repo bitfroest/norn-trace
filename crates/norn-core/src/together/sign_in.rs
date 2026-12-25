@@ -121,6 +121,13 @@ fn nobody_signed_in_is_no_failed_sign_in() {
 fn prompts_are_no_failure() {
     for code in ["0xCAA10001", "0xCAA2000C"] {
         assert!(none(&mdm(wam(kim(), 0, code, Some(KIM)), 5)), "{code}");
+        // the sync asks the same broker
+        let p = prt(sync(kim(), 0, code, "0x0"), 5, None);
+        assert!(none(&p), "{code}");
+        let provider = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider";
+        let text = format!("[EventID 224] {provider} ({provider}/Sync): HexInt1=0x0; HexInt2=0x0; HexInt3=0x3; HexInt4={code}; HRESULT={code}");
+        let p = prt(kim(), 5, None).entry(SYNC, 0, &text, None);
+        assert!(none(&p), "{code}");
     }
 }
 
@@ -197,11 +204,31 @@ fn a_short_loss_of_the_connection_is_no_warning() {
     // it does not pass, or one of them says something else
     let hours = (0..4).fold(kim(), |p, k| two(p, k * 40));
     assert_eq!(rated(&hours).0, Severity::Warning);
+    let real = |p: Package, m: i64| prt(mdm(p, m), m + 1, None);
     assert_eq!(
-        rated(&mdm(two(two(kim(), 0), 200), 205)).0,
+        rated(&real(two(two(kim(), 0), 200), 205)).0,
         Severity::Warning
     );
-    assert_eq!(rated(&mdm(two(kim(), 0), 9)).0, Severity::Warning);
+    assert_eq!(rated(&real(two(kim(), 0), 9)).0, Severity::Warning);
+}
+
+/// One component is no finding by itself; a device that was offline for a moment
+/// is no second one.
+#[test]
+fn a_short_loss_of_the_connection_is_no_second_component() {
+    let p = |minutes: &[i64]| {
+        let lost = |p, m: &i64| wam(p, *m, "0xCAA82EE7", Some(KIM));
+        sync(minutes.iter().fold(kim(), lost), 40, "0x80070520", "0x0")
+    };
+    let (names, h, rules) = found(&p(&[0, 1])).unwrap();
+    assert_eq!((names.len(), h.severity(&rules)), (2, Severity::Context));
+    assert!(h.note.contains("without them one component"), "{}", h.note);
+    // it did not pass
+    let (_, h, rules) = found(&p(&[0, 40, 80])).unwrap();
+    assert_eq!(h.severity(&rules), Severity::Warning);
+    // two components are left without it
+    let (_, h, rules) = found(&prt(p(&[0]), 41, None)).unwrap();
+    assert_eq!(h.severity(&rules), Severity::Warning);
 }
 
 // ---- network, proxy, DNS and certificates
@@ -232,7 +259,8 @@ fn a_shared_error_code_is_a_link() {
     // the same error, once as the token broker writes it
     let (names, h, rules) = found(&service(two.clone(), 8, "0x80072EE7")).unwrap();
     assert_eq!(names.len(), 3, "{names:?}");
-    assert_eq!(h.severity(&rules), Severity::Warning);
+    // offline for a moment, as DNS says too: one component is left
+    assert_eq!(h.severity(&rules), Severity::Context);
     let c = line(&h, "DNS").unwrap();
     assert_eq!(
         c.link,

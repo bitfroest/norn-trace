@@ -41,7 +41,9 @@ needs a reason in its pull request.
      attempt at the lock screen without a sign-in after it cannot be told from one of
      the user who is signed in; the finding says so.
      `passing`: codes that go away by themselves; if there is nothing else and it was
-     over within the window each time, the finding is context.
+     over within the window each time, the finding is context. A group with nothing
+     but such codes does not make up the number of groups either: if too few are left
+     without it, the finding is context and says so.
      Groups with `supporting` are about the device (network, proxy, DNS,
      certificates). Standing close is not enough for them: `linked_by` and `names`
      say what ties an entry to the others (the same error code, a name in the text, a
@@ -134,7 +136,8 @@ needs a reason in its pull request.
    Groups of them are tied to one entry (`investigate.rs`) only by what the
    entries themselves show: the activity ID of a request, or the same provider
    and code within seconds. More than half of the entries on both sides must have
-   their counterpart; in doubt they stay apart, and the entry says what ties it.
+   their counterpart. Without either, two event IDs of a provider are tied when each
+   entry of both is the next record to one of the other, at least three times; in doubt they stay apart, and the entry says what ties it.
    "Needs investigation" names at most five of the unmatched errors that are
    worth a look first. Each needs two signs that do not rest on the same thing:
    still active in the last 24 hours of the package; the app or update it names,

@@ -131,7 +131,7 @@
   update or the sign-in that failed, connected with an open finding, repeated. The
   number alone is never enough: an error with thousands of entries is only there
   for another reason and stands last. Entries of one request (same activity ID, or
-  same provider and code within seconds) are one; one event ID with many codes does
+  same provider and code within seconds, or always one right behind the other) are one; one event ID with many codes does
   not take the places of the others. Each says why it is there, what
   to check next and that its effect is not known, with provider, event ID, error
   code, count, rate, first and last time, service or process; what the entries do
@@ -152,8 +152,9 @@
   not established. No finding from one of them alone, from the token of the device,
   while nobody was signed in, without a network, or where the user or the time is not
   known. Nothing but errors of the connection, each time for no longer than an hour, is
-  context. Who signs in within two minutes after a failed PRT counts for it, too: two
-  possible users are none.
+  context, also when only one component is left without them. A sync that merely asks
+  for the user (0xCAA10001, 0xCAA2000C) is no failure. Who signs in within two minutes
+  after a failed PRT counts for it, too: two possible users are none.
 - **Network, proxy, DNS and certificates** stand in the same finding (#42) when
   something ties them to the sign-in: the same error code, the name of a sign-in
   server, or the same order three times within five minutes. The line of the group
