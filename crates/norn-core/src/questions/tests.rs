@@ -230,7 +230,7 @@ fn texts(r: &Report) -> [(&'static str, String); 4] {
 }
 
 #[test]
-fn both_sides_stand_in_every_report() {
+fn both_sides_stand_in_every_report_and_only_once() {
     // the agent does not hear of the failure the package wrote down
     let log = agent(APP, DEVICE, 20, "0") + &detection(APP, 20, "10:10:00", "Detected");
     let r = package(&[(LOG, log), (TOOLKIT, toolkit(APP, 20, "10:08:00", "1603"))]);
@@ -246,10 +246,20 @@ fn both_sides_stand_in_every_report() {
     assert!(a.notes[0].starts_with(other), "{:?}", a.notes);
     let same = "Says the same: Exit code the agent got: exit code 0, defined as Success (AppWorkload.log:4, ";
     assert!(a.notes[1].starts_with(same), "{:?}", a.notes);
+    // the same contradiction is not listed a second time
+    assert_eq!(r.contradictions.len(), 1);
+    assert_eq!(
+        r.contradictions[0].answered_by.as_deref(),
+        Some("app-installed")
+    );
+    assert_eq!(a.contradictions, [0]);
     for (what, text) in texts(&r) {
         let other = "Says otherwise: Exit code in the log of the package: exit code 1603 (";
         assert_eq!(text.matches(other).count(), 1, "{what}");
+        assert!(!text.contains("the log of the package says"), "{what}");
         assert!(text.contains(TITLE), "{what}");
+        assert!(!text.contains(crate::contradict::TITLE), "{what}");
+        assert!(text.contains("compare the wrapper script"), "{what}");
     }
     // the finding of the package log rests on the other side
     assert!(!a.findings.is_empty());

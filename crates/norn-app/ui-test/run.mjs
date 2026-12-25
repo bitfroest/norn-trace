@@ -269,8 +269,9 @@ const tests = {
     const answer = (text, notes) => ({ text, notes, disputed: notes.length > 0 });
     const order = [{ name: "First", why: "It <i>looks</i>.", in_package: true }, { name: "Second", why: "It says less.", assumed: "Not documented.", in_package: false }];
     const question = (id, answers) => ({ id, question: `Is ${id} there?`, summary: "Some answers.", order, answers });
+    const side = (what, more) => ({ what, subject: "x", count: 1, text: "", sides: [], ...more });
     const questions = [question("a", [answer("<u>a</u> – yes", ["Says otherwise: b.log:2"]), ...Array(21).fill(answer("more", []))]), question("b", [answer("b – no", [])])];
-    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), questions });
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), questions, contradictions: [side("Answered", { answered_by: "a" }), side("Open")] });
     await load("a.zip");
     await view("findings");
     MOCK.cmds.open_paths = open;
@@ -281,6 +282,7 @@ const tests = {
     eq("first answer", [...cards[0].querySelector(".line").children].map((x) => x.textContent), ["<u>a</u> – yes", "Says otherwise: b.log:2"]);
     eq("listed", [cards[0].querySelectorAll(".line").length, cards[0].textContent.includes("2 more in the JSON report.")], [20, true]);
     eq("order", [...cards[1].querySelectorAll("details.sub > div")].map((x) => x.textContent), ["1. First: It <i>looks</i>.", "2. Second (not in this package): It says less. Assumption: Not documented."]);
+    eq("shown once", [...of("Contradicting evidence").querySelectorAll(".line b")].map((x) => x.textContent), ["Open – x"]);
     return bad;
   } },
   "errors worth a look are no findings": { run: async () => {

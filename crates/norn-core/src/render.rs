@@ -664,11 +664,12 @@ const LLM_RESTARTS: usize = 10;
 const LLM_UPDATES: usize = 3;
 
 fn md_contradictions(o: &mut String, r: &Report) {
-    if r.contradictions.is_empty() {
+    let open = contradict::open(&r.contradictions);
+    if open.is_empty() {
         return;
     }
     let _ = writeln!(o, "## {}\n\n{}\n", contradict::TITLE, contradict::INTRO);
-    for c in &r.contradictions {
+    for c in open {
         let _ = writeln!(o, "- **{}**", md_text(&c.head()));
         for s in &c.sides {
             let _ = writeln!(o, "  - {}: {}", md_text(&s.says), md_text(&s.place));
@@ -755,7 +756,8 @@ fn about(r: &Report, c: &contradict::Contradiction) -> String {
 }
 
 fn html_contradictions(o: &mut String, r: &Report) {
-    if r.contradictions.is_empty() {
+    let open = contradict::open(&r.contradictions);
+    if open.is_empty() {
         return;
     }
     let _ = write!(
@@ -764,7 +766,7 @@ fn html_contradictions(o: &mut String, r: &Report) {
         contradict::TITLE,
         contradict::INTRO
     );
-    for c in &r.contradictions {
+    for c in open {
         let _ = write!(o, "<li><b>{}</b><ul>", esc(&c.head()));
         for s in &c.sides {
             let _ = write!(o, "<li>{}: {}</li>", esc(&s.says), esc(&s.place));

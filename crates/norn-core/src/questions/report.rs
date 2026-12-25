@@ -69,6 +69,9 @@ pub struct AnswerOut {
     pub text: String,
     /// The sources that say otherwise, and what else has to be known.
     pub notes: Vec<String>,
+    /// Positions in the list of contradictions that are shown here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contradictions: Vec<usize>,
     /// Positions of the findings that rest on a source that is not followed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<usize>,
@@ -282,6 +285,8 @@ fn answer(a: &Analysis, x: &Answer, order: &[SourceOut], masked: bool) -> Answer
         let names = better_without.join("; ");
         notes.push(format!("Better sources without an entry about it: {names}"));
     }
+    let known = x.contradictions.iter();
+    notes.extend(known.filter_map(|&i| Some(a.contradictions.get(i)?.remark())));
     let against: Vec<usize> = (x.claims.iter())
         .filter(|c| c.stands == Stands::Disagrees && followed.is_some())
         .flat_map(|c| match &c.place {
@@ -316,6 +321,7 @@ fn answer(a: &Analysis, x: &Answer, order: &[SourceOut], masked: bool) -> Answer
         better_without,
         text,
         notes,
+        contradictions: x.contradictions.clone(),
         findings,
     }
 }

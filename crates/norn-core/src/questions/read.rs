@@ -3,6 +3,7 @@
 
 use super::{judge, table, Answer, Claim, Place, Question, Stands, Subject};
 use crate::assess::boot_marker;
+use crate::contradict::Found;
 use crate::evidence::clock;
 use crate::flows::{self, exit_ok};
 use crate::installs::Attempts;
@@ -49,6 +50,7 @@ pub struct Input<'a> {
     /// When the packages were made.
     pub stated: &'a [Stated],
     pub pending: &'a Pending,
+    pub contradictions: &'a [Found],
 }
 
 /// The answers to every question the package says something about.
@@ -57,7 +59,37 @@ pub fn answers(p: &Input) -> Vec<Answer> {
     out.extend(updates(p.events));
     out.extend(signed_in(p));
     out.extend(restart(p));
+    for (i, c) in p.contradictions.iter().enumerate() {
+        if let Some(a) = out.iter_mut().find(|a| covers(a, c)) {
+            a.contradictions.push(i);
+        }
+    }
     out
+}
+
+/// Whether the answer shows both sides of the contradiction.
+fn covers(a: &Answer, c: &Found) -> bool {
+    let shown = |side: &Place| {
+        a.claims.iter().find(|x| match (side, &x.place) {
+            (Place::Entry(i, _), Place::Entry(e, also)) => e == i || also.contains(i),
+            (side, place) => side == place,
+        })
+    };
+    let [one, other] = c.places();
+    match (shown(&one), shown(&other)) {
+        (Some(x), Some(y)) => a.disputed() && x.yes != y.yes,
+        // the log side of a stored state is an attempt, whichever line stands for it
+        (Some(x), None) if matches!(one, Place::File(..)) => {
+            x.stands == Stands::Disagrees && c.app().is_some_and(|id| a.subject.is_app(id))
+        }
+        _ => false,
+    }
+}
+
+impl Subject {
+    fn is_app(&self, id: &str) -> bool {
+        matches!(self, Subject::App(x) if x == id)
+    }
 }
 
 /// The last result of every source.

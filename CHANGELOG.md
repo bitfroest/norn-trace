@@ -18,6 +18,9 @@
   followed. The section is in every report, on the command line and in the window,
   as `questions` in the JSON report. No finding, number or exit code changes; an
   answer names the findings that rest on a source it does not follow.
+- **A contradiction is shown once** (#47): one that such an answer covers is no
+  longer repeated under "Contradicting evidence". The list `contradictions` in the
+  JSON report still has all of them, with `answered_by` where a question shows it.
 - **Rules can part what they observe from what may have caused it** (#46):
   `observation`, and `hypotheses` with a pattern that confirms or rules each one
   out, its source in the documentation and test lines. A rule with `cause` alone

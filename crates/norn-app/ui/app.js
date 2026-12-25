@@ -602,7 +602,8 @@ function renderFindings() {
   findings("check first");
   const asked = report.questions || [];
   out.push(group({ key: "grp:questions", title: "Which source the report follows", note: "several sources can answer the same question; no finding changes because of it", open: asked.some((q) => q.answers.some((a) => a.disputed)), badge: "" }, asked.length, asked.map(questionHtml).join("")));
-  const both = report.contradictions || [];
+  // one that a question answers is shown there
+  const both = (report.contradictions || []).filter((c) => !c.answered_by);
   out.push(group({ key: "grp:contradict", title: "Contradicting evidence", note: "the package says two different things about the same thing; neither side is preferred", open: true, badge: "w" }, both.length, both.map(contradictionHtml).join("")));
   const look = report.needs_investigation || { entries: [] };
   out.push(group({ key: "grp:norule", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));

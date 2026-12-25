@@ -944,6 +944,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         dsreg: &dsreg_out,
         stated: &stated,
         pending: &restarts.pending,
+        contradictions: &contradictions,
     });
     phase("states", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);

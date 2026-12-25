@@ -7,7 +7,8 @@
 //! and one that is clearly newer counts whatever its source is. A state without a
 //! time never stands against an entry that has one.
 //!
-//! Nothing here changes a finding.
+//! Nothing here changes a finding. A contradiction that is answered here is
+//! marked in the list of `contradict.rs` and shown in one place only.
 
 mod read;
 mod report;
@@ -150,6 +151,8 @@ pub struct Answer {
     pub claims: Vec<Claim>,
     /// None: the times cannot be compared.
     pub yes: Option<bool>,
+    /// Contradictions of the package that are answered here.
+    pub contradictions: Vec<usize>,
 }
 
 impl Answer {
@@ -239,6 +242,7 @@ fn judge(question: usize, subject: Subject, user: String, mut claims: Vec<Claim>
         user,
         claims,
         yes: lead.map(|c| c.yes),
+        contradictions: Vec::new(),
     }
 }
 

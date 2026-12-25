@@ -57,7 +57,8 @@ needs a reason in its pull request.
      agent knows a user by an id and `dsregcmd` by a name, so they count as one only
      where the package has one of each.
    - An answer changes no finding, no severity and no state. It names the findings
-     that rest on a source it does not follow.
+     that rest on a source it does not follow. A contradiction whose two sides stand
+     in an answer is marked (`answered_by`) and shown there only.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

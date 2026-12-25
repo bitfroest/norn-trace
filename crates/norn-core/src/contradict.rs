@@ -11,6 +11,7 @@ use crate::assess::{key_of, Standing};
 use crate::evidence::clock;
 use crate::flows::exit_ok;
 use crate::model::{AttemptState, Event, Flow, FlowStep};
+use crate::questions::Place;
 use crate::rules::Rule;
 use crate::state::AppState;
 use crate::users;
@@ -92,6 +93,15 @@ pub struct Contradiction {
     /// Positions of the findings it is about.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<usize>,
+    /// Question that shows it and says which side the report follows. The other
+    /// reports leave it out of this list then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+}
+
+/// Those no question of `questions.rs` answers: each is shown in one place.
+pub fn open(list: &[Contradiction]) -> Vec<&Contradiction> {
+    list.iter().filter(|c| c.answered_by.is_none()).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -299,6 +309,36 @@ fn stored(f: &Flow, x: &AppState) -> Option<Found> {
     })
 }
 
+impl Found {
+    /// Both sides, for `questions.rs`.
+    pub(crate) fn places(&self) -> [Place; 2] {
+        self.sides.each_ref().map(|s| match &s.at {
+            At::Event(i) => Place::Entry(*i, Vec::new()),
+            At::Registry(file, line) => Place::File(file.clone(), *line),
+        })
+    }
+    /// What it adds where `questions.rs` shows both sides and follows one.
+    pub(crate) fn remark(&self) -> String {
+        let count = match self.count {
+            1 => String::new(),
+            n => format!(" ({n}×, the last one)"),
+        };
+        let text = match self.what {
+            What::ExitCodes => "compare the wrapper script of the package and what it returns",
+            What::Entries => "one entry follows the other within minutes",
+            What::Stored => "the stored state may be older or newer than the attempt in the log",
+        };
+        format!("{}{count}: {text}", self.what.title())
+    }
+    /// The app it is about.
+    pub(crate) fn app(&self) -> Option<&str> {
+        match &self.subject {
+            Subject::App(id) => Some(id),
+            Subject::Named(_) => None,
+        }
+    }
+}
+
 impl What {
     fn title(self) -> &'static str {
         match self {
@@ -351,8 +391,12 @@ pub fn report(a: &Analysis, masked: bool) -> Vec<Contradiction> {
             }
         }
     };
-    (a.contradictions.iter())
-        .map(|c| {
+    let answered = |n: usize| {
+        let x = a.answers.iter().find(|x| x.contradictions.contains(&n))?;
+        Some(crate::questions::table()[x.question].id.clone())
+    };
+    (a.contradictions.iter().enumerate())
+        .map(|(n, c)| {
             let app =
                 |h: &Hit| matches!(&c.subject, Subject::App(id) if h.subject.as_ref() == Some(id));
             let failure = match c.sides[1].at {
@@ -373,6 +417,7 @@ pub fn report(a: &Analysis, masked: bool) -> Vec<Contradiction> {
                 text: c.what.text().into(),
                 count: c.count,
                 findings: (0..a.hits.len()).filter(|&i| about(&a.hits[i])).collect(),
+                answered_by: answered(n),
             }
         })
         .collect()
