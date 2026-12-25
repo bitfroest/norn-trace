@@ -13,7 +13,11 @@
   operation** (#46): the same attempt of the same app and user, the same run in a
   log of the Windows Installer, or the value a rule names (`operation`), and within
   the minutes of the rule. An entry of another app or user, outside the window,
-  without a certain time or only close in time confirms nothing. One that an entry
+  without a certain time or only close in time confirms nothing. A message in a log
+  of the Windows Installer counts only where the installation stopped at the action
+  it is about, not where the installer went on or took everything back; if several
+  runs of it failed in one attempt, or it ran again after the failure, the messages
+  explain their run and not the attempt. One that an entry
   rules out is listed as ruled out. Both for the same operation is shown as
   contradicting entries and not as a cause; if several are confirmed, all are
   listed. Findings have `statements` for this in the JSON report, and the same rows
@@ -28,7 +32,9 @@
   attempt, a failure within minutes after a success of the same thing (rule field
   `contradicted_by`, so far for updates and for products of the Windows Installer
   in the event logs), and an error state stored in the registry against the last
-  attempt of the same revision and session. Neither side is preferred. A success
+  attempt of the same revision and session. Not counted: the exit code of a removal
+  within an installation, a stored state without a result, and a stored "not
+  detected" that a later check in the log explains. Neither side is preferred. A success
   after a failure still resolves it and is no contradiction.
 - **Ten built-in rules name possible reasons with their proof** (#46): exit code
   1603, an exit code without a mapping, a failed PSAppDeployToolkit run, return

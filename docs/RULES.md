@@ -135,7 +135,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Detector: `detection_after_success`
 - Observation: The exit code counts as success, and the detection afterwards does not find the app
 - Cause: The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C.
-- Hypothesis: The file or folder the detection rule names is not where the rule looks for it
+- Hypothesis: A detection rule for a file or folder did not find what it asks for under its path
   - Confirmed by: `Checked under path: .*applicationDetected: False`, source `^(appworkload|intunemanagementextension)$`
   - Documented: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune>
 - Fix: Check the detection rule against the actual installation result (version, path, 32/64-bit, user context).
@@ -309,8 +309,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message.
 - Hypothesis: The account that ran the installer has no rights to install for all users
   - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
-  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
-  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Hypothesis: The installer may not write to a folder or a file it needs
   - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
@@ -355,8 +354,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation and quotes the message of the installer right before it, if there is one; else the lines before it show why. The 3 is the result of the action (failed), not an error code.
 - Hypothesis: The account that ran the installer has no rights to install for all users
   - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
-  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
-  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Hypothesis: The installer may not write to a folder or a file it needs
   - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
@@ -401,8 +399,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The PSADT package exited with an error code.
 - Hypothesis: The account that ran the installer has no rights to install for all users
   - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
-  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
-  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Hypothesis: The installer may not write to a folder or a file it needs
   - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
@@ -469,8 +466,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. The code alone does not say why.
 - Hypothesis: The account that ran the installer has no rights to install for all users
   - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
-  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
-  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Hypothesis: The installer may not write to a folder or a file it needs
   - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>
@@ -514,8 +510,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping).
 - Hypothesis: The account that ran the installer has no rights to install for all users
   - Confirmed by: `\b(Error|Fehler) 1925\b`, source `^(msi|evtx:application)$`
-  - Ruled out by: `(?i)Launch Win32AppInstaller in machine session`
-  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32> <https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32>
+  - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages>
 - Hypothesis: The installer may not write to a folder or a file it needs
   - Confirmed by: `\b(Error|Fehler) (1303|1321)\b`, source `^(msi|evtx:application)$`
   - Documented: <https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages> <https://learn.microsoft.com/en-us/troubleshoot/windows-server/application-management/msi-installation-error-1603>

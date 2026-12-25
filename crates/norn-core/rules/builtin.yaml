@@ -19,15 +19,11 @@
       text: "The account that ran the installer has no rights to install for all users"
       refs:
         - https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages
-        - https://learn.microsoft.com/en-us/intune/app-management/deployment/troubleshoot-win32
-        - https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32
       confirmed_by: { source: '^(msi|evtx:application)$', regex: '\b(Error|Fehler) 1925\b' }
-      ruled_out_by: { regex: '(?i)Launch Win32AppInstaller in machine session' }
       tests:
         source: 'msi'
         confirms: ['Product: Contoso Agent -- Error 1925. You do not have sufficient privileges to complete this installation for all users of the machine.']
-        rules_out: ['[Win32App] Launch Win32AppInstaller in machine session']
-        neither: ['Product: Contoso Agent -- Error 1920. Service Contoso failed to start.']
+        neither: ['[Win32App] Launch Win32AppInstaller in machine session', 'Product: Contoso Agent -- Error 1920. Service Contoso failed to start.']
     - &msi_access
       text: "The installer may not write to a folder or a file it needs"
       refs:
@@ -452,6 +448,8 @@
       refs:
         - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
       confirmed_by: { regex: '(?i)\b0x80072EE2\b|-2147012894\b' }
+      before: 5
+      after: 0
       tests:
         source: 'appworkload'
         confirms: ['error 0x80072ee2']
@@ -461,6 +459,8 @@
       refs:
         - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
       confirmed_by: { regex: '(?i)\b0x80072EE7\b|-2147012889\b' }
+      before: 5
+      after: 0
       tests:
         source: 'appworkload'
         confirms: ['error 0x80072EE7']
@@ -469,6 +469,8 @@
       refs:
         - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
       confirmed_by: { regex: '(?i)\b0x80072EFD\b|-2147012867\b' }
+      before: 5
+      after: 0
       tests:
         source: 'appworkload'
         confirms: ['error 0x80072EFD']
@@ -478,6 +480,8 @@
       refs:
         - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
       confirmed_by: { regex: '(?i)\b0x80070070\b|-2147024784\b' }
+      before: 5
+      after: 0
       tests:
         source: 'appworkload'
         confirms: ['error 0x80070070']
@@ -1641,7 +1645,7 @@
   observation: "The exit code counts as success, and the detection afterwards does not find the app"
   cause: "The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C."
   hypotheses:
-    - text: "The file or folder the detection rule names is not where the rule looks for it"
+    - text: "A detection rule for a file or folder did not find what it asks for under its path"
       refs:
         - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune
       confirmed_by: { source: '^(appworkload|intunemanagementextension)$', regex: 'Checked under path: .*applicationDetected: False' }

@@ -62,7 +62,11 @@ needs a reason in its pull request.
      for the case it belongs to, never by time alone; lines of another user of the
      same app do not belong, and times are compared only on the same clock (both
      with a known zone, or both the local time of the device). Where attempts of an
-     app overlap, a line belongs to none. The numbers of cases are part of the
+     app overlap, a line belongs to none. A message in a log of the Windows
+     Installer ("Error 1722") decides only if the next result in its run is a
+     failure and the first one: the installer goes on after some errors and writes
+     others during the rollback. With more than one failed run in an attempt, or a
+     run after the failed one, each run is a case of its own. The numbers of cases are part of the
      report, so that one confirmed case does not stand for all. The result changes
      neither severity nor `confidence`, which is about `cause`.
    - Contradictions of the package (`contradict.rs`) are listed with both sides and
@@ -70,7 +74,9 @@ needs a reason in its pull request.
      failure shortly after a success with the same key (`contradicted_by`), and the
      stored state of an app against its last attempt. The stored state has no time,
      and the report says so. One that reports an earlier attempt is no
-     contradiction. `check.rs` is something else: it looks for statements of the
+     contradiction, nor is one without a result (a new attempt waits or runs), a
+     "not detected" that a later check shows as well, or the exit code of a removal
+     the package ran before its installation. `check.rs` is something else: it looks for statements of the
      report itself that do not fit.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
