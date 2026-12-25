@@ -201,6 +201,18 @@ app, the report of the agent belongs to the attempt it follows, up to the
 beginning of the next one. What failed before the last success of the app is a
 finding of its own, and resolved, also when the app failed again later.
 
+Whose success counts (`users.rs`): an app that is installed for the device
+(`execution` of the attempt is SYSTEM) is there for everyone. A failure in the
+context of a user is over only when the same user got the app, or when it was
+installed for the device. The session alone does not decide it: the agent works for
+a user also when it installs for the device. Where no line names the account, users
+the logs tell apart are kept apart. That can leave a failure open that is over; the
+other way round a failure would be called resolved although nothing in the package
+shows it. A failure without a user and without an account ends with any success,
+as does every failure if the logs show the app for one user only. The outcome of a
+flow stays the one of the last attempt; `still_failed` names the users it does not
+hold for.
+
 Series (`repeats.rs`): installations of one app, revision and session, 5 within
 7 days (`repeat` of the rule). Attempts of the package log alone are grouped by
 the name of the package and the user it ran as. If all of a series ended the same

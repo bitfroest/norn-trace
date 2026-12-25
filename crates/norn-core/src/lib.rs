@@ -38,6 +38,7 @@ pub mod state;
 pub mod text;
 pub mod timeline;
 pub mod update;
+pub mod users;
 pub mod zone;
 
 #[cfg(test)]

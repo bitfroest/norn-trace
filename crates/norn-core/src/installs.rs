@@ -13,6 +13,7 @@ use crate::flows;
 use crate::model::{Event, Flow};
 use crate::parse::msidate;
 use crate::rules::{Exactness, Rule};
+use crate::users;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -70,11 +71,10 @@ impl Attempts {
             spans: list
                 .map(|f| {
                     let mut good = HashMap::new();
-                    let mut success = |user| {
-                        *(good.entry(user)).or_insert_with(|| flows::last_time_good(f, user))
-                    };
+                    let mut success =
+                        |of| *(good.entry(of)).or_insert_with(|| flows::last_time_good(f, of));
                     let spans = f.attempts.iter();
-                    let spans = spans.map(|a| span(a, success(flows::user_of(a))));
+                    let spans = spans.map(|a| span(a, success(users::of_attempt(f, a))));
                     (f.id.clone(), spans.collect())
                 })
                 .collect(),
@@ -769,26 +769,23 @@ mod tests {
     }
 
     /// That another user got the app does not end the failure of the first one,
-    /// when it failed again later.
+    /// when it failed again later; for an app installed for the device it does.
     #[test]
     fn the_success_of_another_user_ends_nothing() {
-        let run = |u: u32, day: u32, code: u32, result: &str| {
-            let mut v = [
-                user(u, day),
-                agent_start(1, day),
-                agent_end(day, code, result),
-            ]
-            .concat();
+        let run = |account: &str, u: u32, day: u32, code: u32, result: &str| {
+            let mut start = agent_start(1, day);
+            start[1].message = start[1].message.replace("machine", account);
+            let mut v = [user(u, day), start, agent_end(day, code, result)].concat();
             if code == 0 {
                 v.extend(detection(1, day, "Detected"));
             }
             v
         };
-        let r = |second: u32| {
+        let r = |account: &str, second: u32| {
             rows(vec![
-                run(1, 16, 1603, "Failed"),
-                run(second, 18, 0, "Success"),
-                run(second, 20, 1603, "Failed"),
+                run(account, 1, 16, 1603, "Failed"),
+                run(account, second, 18, 0, "Success"),
+                run(account, second, 20, 1603, "Failed"),
             ])
         };
         let done = |r: &[Row]| {
@@ -796,8 +793,9 @@ mod tests {
                 .filter(|x| x.standing == Standing::Resolved)
                 .count()
         };
-        assert_eq!(done(&r(2)), 0, "{:?}", r(2));
-        assert_ne!(done(&r(1)), 0, "{:?}", r(1));
+        assert_eq!(done(&r("user", 2)), 0, "{:?}", r("user", 2));
+        assert_ne!(done(&r("user", 1)), 0, "{:?}", r("user", 1));
+        assert_ne!(done(&r("machine", 2)), 0, "{:?}", r("machine", 2));
     }
 
     const REPORTED: &str = "INSTALL-NOT-DETECTED";

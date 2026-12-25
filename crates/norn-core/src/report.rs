@@ -638,6 +638,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                     x.user_id = x.user_id.as_ref().map(|v| m(v));
                 }
             }
+            f.users = Default::default();
+            for x in f.still_failed.iter_mut() {
+                x.session = m(&x.session);
+            }
             for x in f.relations.iter_mut() {
                 x.name = x.name.as_ref().map(|n| m(n));
             }

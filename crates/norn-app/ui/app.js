@@ -628,7 +628,8 @@ function attemptText(f, i) {
 // relations, earlier attempts folded, the last one open
 function attemptsHtml(f, key) {
   const n = (f.attempts || []).length;
-  const rel = (f.relations || []).map((x) => `<div class="muted">${esc(`${x.kind}: ${x.name || x.app} (${x.rule})`)}</div>`).join("");
+  const open = (f.still_failed || []).map((x) => `<div class="muted">${esc(`Not over for ${x.session}: ${x.outcome} (${x.last_failed || "no time"})`)}</div>`).join("");
+  const rel = open + (f.relations || []).map((x) => `<div class="muted">${esc(`${x.kind}: ${x.name || x.app} (${x.rule})`)}</div>`).join("");
   const head = (i) => `<div class="line" data-event="${f.attempts[i].first}">${withCodes(attemptText(f, i))}</div>`;
   const older = n > 1 ? fold(key, false, `${n - 1} earlier attempt${n > 2 ? "s" : ""}`, f.attempts.slice(0, -1).map((a, i) => head(i) + stagesHtml(a.stages)).join("")) : "";
   return rel + older + (n ? head(n - 1) : "") + stagesHtml(f.history);

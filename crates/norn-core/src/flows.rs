@@ -7,10 +7,11 @@ use crate::model::{
     Account, AppAttempt, AppRelation, AttemptState, Elevated, Event, ExecContext, Flow, FlowStep,
     Stage,
 };
+use crate::users::{self, Owner};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const G: &str = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
 
@@ -413,7 +414,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     // what the lines say about the attempts, per app
     let mut noted: BTreeMap<String, Vec<Noted>> = BTreeMap::new();
     // the session the agent works for, per thread
-    let mut sessions: HashMap<(String, String), String> = HashMap::new();
+    let mut sessions: HashMap<(String, String), Arc<str>> = HashMap::new();
+    // the same per line of an app
+    let mut lines: HashMap<String, BTreeMap<usize, Arc<str>>> = HashMap::new();
     let mut old: HashMap<(String, String), OldCheck> = HashMap::new();
     // the requirement that was not met, per thread, until the check ends
     let mut unmet: HashMap<(String, String), String> = HashMap::new();
@@ -666,7 +669,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
 
         if let Some(c) = r.session_start.captures(m) {
-            sessions.insert(key.clone(), session_text(&c[1]));
+            sessions.insert(key.clone(), session_text(&c[1]).into());
         } else if r.session_end.is_match(m) {
             sessions.remove(&key);
         }
@@ -674,7 +677,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         let mut note_at = |event: usize, id: &str, signal: Signal| {
             noted.entry(id.to_string()).or_default().push(Noted {
                 event,
-                user: user.clone(),
+                user: user.as_deref().map(str::to_string),
                 package: false,
                 signal,
             })
@@ -773,6 +776,12 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             continue;
         };
         subject[e.idx] = Some(id.clone());
+        if let Some(u) = &user {
+            lines
+                .entry(id.clone())
+                .or_default()
+                .insert(e.idx, u.clone());
+        }
         if let Some(c) = r.revision.captures(m) {
             if let Some(v) = c.get(2).or(c.get(4)) {
                 note(&id, Signal::Revision(v.as_str().into()));
@@ -938,12 +947,16 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             f.attempts = attempts::build(list, events, local_only, &|e| accounts.get(e).cloned());
         }
         f.name = names.get(&f.id).cloned();
+        if let Some(of_users) = lines.remove(&f.id).filter(|_| is_app(f)) {
+            users::split(f, of_users);
+        }
         dedupe_steps(f);
         for s in f.steps.iter_mut() {
             s.time = events.get(s.event).and_then(|e| e.time_text(local_only));
         }
         f.outcome = outcome(f);
         if is_app(f) {
+            f.still_failed = users::still_failed(f, &|i| events[i].time_text(local_only));
             f.relations = relations.remove(&f.id).unwrap_or_default();
             history(f, assigned.get(&f.id), &names);
         }
@@ -972,7 +985,7 @@ fn guid_in(re: &Regex, m: &str) -> Option<String> {
     re.captures(m).map(|c| c[1].to_lowercase())
 }
 
-fn new_flow(id: &str, kind: &str) -> Flow {
+pub(crate) fn new_flow(id: &str, kind: &str) -> Flow {
     Flow {
         id: id.to_string(),
         name: None,
@@ -986,6 +999,8 @@ fn new_flow(id: &str, kind: &str) -> Flow {
         history: Vec::new(),
         attempts: Vec::new(),
         relations: Vec::new(),
+        still_failed: Vec::new(),
+        users: Default::default(),
         earlier: String::new(),
         steps: Vec::new(),
     }
@@ -1130,8 +1145,10 @@ pub fn last_success(f: &Flow) -> Option<&FlowStep> {
 }
 
 /// The last step that shows the app in the wanted state, if it is later than
-/// `t` (any time for a hit without one) and nothing failed after it.
-pub fn success_after(f: &Flow, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
+/// `t` (any time for a hit without one) and nothing failed after it. Only what
+/// counts for the user `event` is about.
+pub fn success_after(f: &Flow, event: usize, t: Option<DateTime<Utc>>) -> Option<&FlowStep> {
+    let f = users::view(f, event);
     if !is_app(f) || !matches!(f.outcome.as_str(), "Installed" | "Detected" | "Uninstalled") {
         return None;
     }
@@ -1150,30 +1167,23 @@ pub fn user_of(a: &AppAttempt) -> &str {
     }
 }
 
-/// The user of the attempt a line is in.
-pub fn user_at(f: &Flow, event: usize) -> &str {
-    let mut all = (f.attempts.iter()).filter(|a| (a.first..=a.last).contains(&event));
-    all.next().map_or("", user_of)
-}
-
 /// Event of the last time the app was in the wanted state, whatever happened
 /// after it: found by a detection, or installed as only the log of its package
 /// tells. The detection before an uninstallation finds the app
-/// without a success, so with one only the attempts count. `user`: what the logs
-/// show for another user does not count; "" if it is not known.
-pub fn last_time_good(f: &Flow, user: &str) -> Option<usize> {
+/// without a success, so with one only the attempts count. `of`: only what counts
+/// for them.
+pub fn last_time_good(f: &Flow, of: Owner) -> Option<usize> {
     if !is_app(f) {
         return None;
     }
     let uninstall = |a: &AppAttempt| a.action.eq_ignore_ascii_case("uninstall");
     let removed = f.attempts.iter().any(uninstall);
-    let other = |of: &str| !user.is_empty() && !of.is_empty() && of != user;
     let found = (f.steps.iter())
         .filter(|s| !removed && s.kind == "detection" && s.status == "Detected")
         .map(|s| s.event)
-        .filter(|&e| !other(user_at(f, e)));
+        .filter(|&e| of.helped_by(users::of_line(f, e)));
     let done = (f.attempts.iter())
-        .filter(|a| !other(user_of(a)))
+        .filter(|a| of.helped_by(users::of_attempt(f, a)))
         .filter(|a| match a.state {
             AttemptState::Succeeded => true,
             AttemptState::Failed => false,
@@ -1269,6 +1279,10 @@ fn history(f: &mut Flow, assigned: Option<&Stage>, names: &BTreeMap<String, Stri
                 "state" if s.status == "ErrorDownloadingContent" => "download failed".into(),
                 _ => continue,
             };
+            // it is not over for the user it was for
+            if !f.users.is_one() && success_after(f, s.event, s.utc).is_none() {
+                continue;
+            }
             let line = format!("{what} at {}", s.time.as_deref().unwrap_or("?"));
             if !failed.contains(&line) {
                 failed.push(line);
@@ -1364,7 +1378,7 @@ pub fn add_remediation_accounts(flows: &mut [Flow], list: &[crate::remediations:
 }
 
 /// Collapse consecutive identical detection/applicability steps (they repeat every sync).
-fn dedupe_steps(f: &mut Flow) {
+pub(crate) fn dedupe_steps(f: &mut Flow) {
     let mut out: Vec<FlowStep> = Vec::with_capacity(f.steps.len());
     let mut repeats = 0usize;
     for s in f.steps.drain(..) {
@@ -1634,6 +1648,8 @@ mod tests {
             history: Vec::new(),
             attempts: Vec::new(),
             relations: Vec::new(),
+            still_failed: Vec::new(),
+            users: Default::default(),
             earlier: String::new(),
             steps: vec![st("1603")],
         };

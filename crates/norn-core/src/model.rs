@@ -527,6 +527,11 @@ pub struct Flow {
     /// Apps it depends on or supersedes, from the last policy in the logs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<AppRelation>,
+    /// Users for whom the last attempt failed, where `outcome` does not say it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub still_failed: Vec<crate::users::StillFailed>,
+    #[serde(skip)]
+    pub users: crate::users::Users,
     /// Attempts that failed before a later success ("" if none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub earlier: String,

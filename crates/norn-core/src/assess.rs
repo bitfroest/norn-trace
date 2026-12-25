@@ -11,6 +11,7 @@ use crate::codes;
 use crate::flows;
 use crate::model::{instant_text, offset_text, Event, Flow, Severity, TzBasis};
 use crate::rules::Rule;
+use crate::users::{self, Owner};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
@@ -286,7 +287,7 @@ fn resolution(
     let e = events.get(i)?;
     if d.app {
         if let Some(f) = flow {
-            if let Some(st) = flows::success_after(f, e.utc) {
+            if let Some(st) = flows::success_after(f, i, e.utc) {
                 return Some((
                     st.event,
                     format!(
@@ -458,10 +459,10 @@ fn earlier_failure(
         return None;
     }
     let flow = flow?;
-    let mut goods: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    let mut goods: BTreeMap<Owner, Option<usize>> = BTreeMap::new();
     for &i in &h.events {
-        let user = flows::user_at(flow, i);
-        let good = *(goods.entry(user)).or_insert_with(|| flows::last_time_good(flow, user));
+        let of = users::of_line(flow, i);
+        let good = *(goods.entry(of)).or_insert_with(|| flows::last_time_good(flow, of));
         let (e, g) = (&events[i], &events[good?]);
         // at the same moment only the order in one file says what came first
         let before = e.utc? < g.utc? || e.utc == g.utc && e.file == g.file && i < good?;
@@ -489,8 +490,15 @@ fn split_resolved(
     let none_at_all = flow.is_none() && ok.by_key.is_empty() && ok.by_file.is_empty();
     let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
     let mut good: Vec<usize> = Vec::new();
-    if app {
-        good.extend(flow.and_then(flows::last_success).map(|s| s.event));
+    // whose the lines are: each user has a last success of its own
+    let mut owners: BTreeMap<Owner, Vec<usize>> = BTreeMap::new();
+    for &i in &h.events {
+        let of = flow.map_or(Owner::Unknown, |f| users::of_line(f, i));
+        owners.entry(of).or_default().push(i);
+    }
+    if let (true, Some(f)) = (app, flow) {
+        let last = |l: &Vec<usize>| flows::last_success(users::view(f, l[0]));
+        good.extend(owners.values().filter_map(last).map(|s| s.event));
     }
     let mut keys: BTreeSet<String> = BTreeSet::new();
     for &i in &h.events {
@@ -507,19 +515,26 @@ fn split_resolved(
     // hits of a detector carry several events per case; the last one decides
     // (a failed MSI action is one line, each a case of its own)
     let per_case = r.is_detector() && r.def.detector.as_deref() != Some(crate::msi::NEWER_VERSION);
-    let judge: Vec<usize> = if per_case {
-        h.events.iter().copied().max().into_iter().collect()
+    // the line that decides, with the lines it decides for
+    let judge: Vec<(usize, Vec<usize>)> = if per_case {
+        let last = |l: Vec<usize>| Some((*l.iter().max()?, l));
+        owners.into_values().filter_map(last).collect()
     } else {
-        h.events.clone()
+        h.events.iter().map(|&i| (i, vec![i])).collect()
+    };
+    let lines = if per_case {
+        (h.events.len() / h.count.max(1)).max(1)
+    } else {
+        1
     };
     let mut open = Vec::new();
     let mut done = Vec::new();
     let mut proof: Option<(usize, String)> = None;
     let earlier = earlier_failure(r, events, flow, local_only, h);
-    for i in judge {
+    for (i, all) in judge {
         match resolution(r, events, flow, &ok, local_only, i).or_else(|| earlier.clone()) {
             Some(p) => {
-                done.push(i);
+                done.extend(all);
                 if proof
                     .as_ref()
                     .is_none_or(|q| events[p.0].utc >= events[q.0].utc)
@@ -527,7 +542,7 @@ fn split_resolved(
                     proof = Some(p);
                 }
             }
-            None => open.push(i),
+            None => open.extend(all),
         }
     }
     let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
@@ -570,11 +585,11 @@ fn split_resolved(
     }
     let mut old = h.clone();
     old.events = done;
-    old.count = old.events.len();
+    old.count = old.events.len().div_ceil(lines);
     mark(&mut old);
     let n = old.count;
     h.events = open;
-    h.count = h.events.len();
+    h.count = h.events.len().div_ceil(lines);
     let t = seen(&h.events).unwrap_or_else(|| "?".into());
     let back = match (last(&h.events), last(&old.events)) {
         (Some(a), Some(b)) => a > b,

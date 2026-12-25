@@ -1305,6 +1305,15 @@ pub fn attempt_text(f: &Flow, i: usize) -> String {
     o
 }
 
+/// The users the outcome of the app does not hold for, one text each.
+fn still_failed_texts(f: &Flow) -> Vec<String> {
+    let text = |x: &crate::users::StillFailed| {
+        let at = x.last_failed.as_deref().unwrap_or("no time");
+        format!("Not over for {}: {} ({at})", x.session, x.outcome)
+    };
+    f.still_failed.iter().map(text).collect()
+}
+
 /// The other apps the policy names, one text each.
 pub fn relation_texts(f: &Flow) -> Vec<String> {
     f.relations
@@ -1338,7 +1347,7 @@ fn md_attempts(o: &mut String, r: &Report) {
             f.id,
             md_text(&f.outcome)
         );
-        for x in relation_texts(f) {
+        for x in still_failed_texts(f).into_iter().chain(relation_texts(f)) {
             let _ = writeln!(o, "  - {}", md_text(&x));
         }
         if let Some(d) = f.history.iter().find(|s| s.name == "Dependency") {
@@ -1655,7 +1664,7 @@ pub fn html(r: &Report) -> String {
             );
         }
         let mut past = String::new();
-        for x in relation_texts(f) {
+        for x in still_failed_texts(f).into_iter().chain(relation_texts(f)) {
             let _ = write!(past, "<div class=\"muted\">{}</div>", esc(&x));
         }
         // the last attempt is open, the ones before it are folded

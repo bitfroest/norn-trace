@@ -271,7 +271,11 @@ fn attempts(a: &Analysis, out: &mut Vec<Happened>) {
             out.push(Happened {
                 kind: Kind::App,
                 event: x.last,
-                key: Some(f.id.clone()),
+                // the success of one user ends no failure of another
+                key: Some(match crate::users::of_attempt(f, x) {
+                    crate::users::Owner::User(user) => format!("{} {user}", f.id),
+                    _ => f.id.clone(),
+                }),
                 subject: Some(a.subject_label(&f.id)),
                 outcome,
                 text: match end {

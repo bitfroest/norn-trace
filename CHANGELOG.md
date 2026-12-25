@@ -171,6 +171,13 @@
 - "Return value 3" of an MSI action was explained as system error 3,
   `ERROR_PATH_NOT_FOUND`. It is the result of the action (failed) and no longer
   looked up; exit codes are explained as before (#115).
+- The success of one user no longer resolves the failure of another one (#140). For
+  an app installed in the session of a user, only a later success of the same user
+  counts; an app installed for the device counts for everyone, as before. If the
+  logs do not name the account, a failure of one user stays open when only another
+  one got the app. An app that is installed for one user and still failed for
+  another one says so next to its outcome (reports and window, JSON:
+  `still_failed` per flow), and the key events do not pair the two.
 - Failed actions in German MSI logs ("Rückgabewert 3") are found (#115).
 
 ## [0.8.0] - 2026-12-24
