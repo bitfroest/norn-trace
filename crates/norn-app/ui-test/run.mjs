@@ -12,6 +12,7 @@ import { delimiter, join } from "node:path";
 
 const APP = join(import.meta.dirname, "..");
 const CSP = JSON.parse(readFileSync(join(APP, "tauri.conf.json"), "utf8")).app.security.csp;
+const PERMISSIONS = JSON.parse(readFileSync(join(APP, "capabilities/default.json"), "utf8")).permissions;
 const MIN_WIDTH = JSON.parse(readFileSync(join(APP, "tauri.conf.json"), "utf8")).app.windows[0].minWidth;
 
 function findChrome() {
@@ -28,7 +29,7 @@ function findChrome() {
 if (process.argv[2] === "--browser") { console.log(findChrome()); process.exit(0); }
 
 // ---------- the mock of the Tauri side; runs in the page before app.js
-function mock() {
+function mock(permissions) {
   const calls = [];
   const held = []; // open file dialogs: { cmd, args, resolve, reject }
   const total = 1000;
@@ -68,7 +69,13 @@ function mock() {
     } },
     event: { listen: (n, f) => { listeners[n] = f; return Promise.resolve(() => {}); } },
   };
-  window.MOCK = { calls, held, cmds, listeners, violations: [], errors: [] };
+  // as the dialog plugin does it: a promise, and only with the permission
+  window.confirm = async (text) => {
+    if (!permissions.includes("dialog:allow-message")) throw "Command plugin:dialog|message not allowed by ACL";
+    MOCK.asked.push(text);
+    return MOCK.answer;
+  };
+  window.MOCK = { asked: [], answer: false, calls, held, cmds, listeners, violations: [], errors: [] };
   document.addEventListener("securitypolicyviolation", (e) => MOCK.violations.push(`${e.violatedDirective} line ${e.lineNumber}`));
   window.addEventListener("error", (e) => MOCK.errors.push(e.message));
   window.addEventListener("unhandledrejection", (e) => MOCK.errors.push("unhandled: " + e.reason));
@@ -221,6 +228,20 @@ const tests = {
     }
     return bad;
   } },
+  "an update is only loaded after a yes": { run: async () => {
+    const bad = [];
+    const loads = () => MOCK.calls.filter((c) => c.cmd === "apply_update").length;
+    MOCK.cmds.check_update = () => ({ current: "1.0.0", latest: "v1.1.0", newer: true });
+    MOCK.cmds.apply_update = () => "Updated.";
+    for (const [answer, want] of [[false, 0], [true, 1]]) {
+      MOCK.answer = answer;
+      byId("update-btn").click(); await tick(60);
+      if (loads() !== want) bad.push(`answer ${answer}: ${loads()} downloads instead of ${want}`);
+    }
+    if (MOCK.asked.length !== 2 || !MOCK.asked[0].includes("v1.1.0")) bad.push("asked: " + JSON.stringify(MOCK.asked));
+    if (statusText() !== "Updated. Please restart norn-trace.") bad.push("status: " + statusText());
+    return bad;
+  } },
   "all fields for text look alike and are readable": { run: async () => {
     const bad = [];
     await load("a.zip");
@@ -306,7 +327,7 @@ class Page {
     };
     await new Promise((ok, no) => { p.ws.onopen = ok; p.ws.onerror = no; });
     await p.send("Page.enable");
-    await p.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${mock})();(${helpers})();` });
+    await p.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${mock})(${JSON.stringify(PERMISSIONS)});(${helpers})();` });
     p.url = url;
     return p;
   }

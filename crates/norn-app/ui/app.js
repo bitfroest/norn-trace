@@ -183,7 +183,8 @@ $("update-btn").onclick = async () => {
   try {
     const u = await invoke("check_update");
     if (!u.newer) { status(`Up to date (${u.current}; latest version ${u.latest}).`); return; }
-    if (!confirm(`Version ${u.latest} is available (installed: ${u.current}). Update now?`)) { status(""); return; }
+    // the dialog plugin replaces confirm(): it returns a promise
+    if (!(await confirm(`Version ${u.latest} is available (installed: ${u.current}). Update now?`))) { status(""); return; }
     status("Downloading update …");
     const msg = await invoke("apply_update");
     status(msg + " Please restart norn-trace.");

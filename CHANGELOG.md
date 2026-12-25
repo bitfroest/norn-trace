@@ -101,6 +101,8 @@
 - In a narrow window the actions of the header go to a second row. Open, Folder, Mask
   and Export were cut off below 1153 px, the window may be 900 px wide. Escape closes
   the menus and gives the focus back to their button (#133).
+- "Check for updates" asks before it loads a new version. The question was blocked
+  without a message and the update started at once (#131).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).
