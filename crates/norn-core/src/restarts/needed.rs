@@ -35,14 +35,14 @@ enum Of {
     Line(usize),
 }
 
-fn toolkit_line(e: &Event) -> bool {
+pub(crate) fn toolkit_line(e: &Event) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     // Always valid: a constant pattern, used by the tests below.
     let re = R.get_or_init(|| Regex::new(r"(?i)\bexit code \[3010\]").unwrap());
     e.source == "psadt" && e.message.contains("3010") && re.is_match(&e.message)
 }
 
-fn installer_line(e: &Event) -> bool {
+pub(crate) fn installer_line(e: &Event) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     // Always valid: a constant pattern, used by the tests below.
     let re = R.get_or_init(|| {

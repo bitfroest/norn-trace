@@ -10,7 +10,8 @@ needs a reason in its pull request.
    failure (a provider, an event ID, a code, a known issue) lives in data:
    `rules/builtin.yaml`, `data/error-codes.yaml`, `data/areas.yaml` (sources
    a package is expected to hold, areas that need them), `data/key-events.yaml`
-   (event-log entries of the short timeline), `data/restarts.yaml` (programs
+   (event-log entries of the short timeline), `data/source-order.yaml` (which
+   source answers a question first), `data/restarts.yaml` (programs
    and reasons of Windows Update in a restart), the ETW schema and map
    tables. Rust code only implements mechanisms that every rule can use.
 2. **Correlation is a rule field, not code.** The mechanisms are:
@@ -79,6 +80,20 @@ needs a reason in its pull request.
      "not detected" that a later check shows as well, or the exit code of a removal
      the package ran before its installation. `check.rs` is something else: it looks for statements of the
      report itself that do not fit.
+   - Which source is followed (`questions.rs`) is data as well:
+     `data/source-order.yaml` has the questions and the order of their sources, each
+     with its reason. `questions/read.rs` reads the last result of each source about
+     one thing and one user, `judge` compares them. Of results about the same moment
+     (the same attempt, or the minutes in the table) the best source counts, else
+     the newer one. A look at the device (`kind: state`) before a change (`change`)
+     is out of date, however close; without a time it never stands against an entry
+     with one. A `weak` source is followed only alone. Clocks that cannot be compared
+     leave the question open. Users of an app are kept apart as in `users.rs`; the
+     agent knows a user by an id and `dsregcmd` by a name, so they count as one only
+     where the package has one of each.
+   - An answer changes no finding, no severity and no state. It names the findings
+     that rest on a source it does not follow. A contradiction whose two sides stand
+     in an answer is marked (`answered_by`) and shown there only.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

@@ -493,10 +493,14 @@ fn run_analyze(
         if more > MAX_LISTED {
             println!("  {} more in the report", more - MAX_LISTED);
         }
-        if !rep.contradictions.is_empty() {
+        for line in norn_core::questions::console(&rep.questions) {
+            println!("{line}");
+        }
+        let open = norn_core::contradict::open(&rep.contradictions);
+        if !open.is_empty() {
             println!("{}:", norn_core::contradict::TITLE);
         }
-        for c in &rep.contradictions {
+        for c in open {
             println!("  {}", c.head());
             for s in &c.sides {
                 println!("      {}: {}", s.says, s.place);

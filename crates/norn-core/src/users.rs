@@ -153,6 +153,16 @@ pub fn of_line(f: &Flow, event: usize) -> Owner<'_> {
     }
 }
 
+/// The flow for each user the logs show, with the session of the user; one with ""
+/// if they show one at most. Lines nobody can be told for are in none of them.
+pub(crate) fn sessions(f: &Flow) -> Vec<(&str, &Flow)> {
+    if f.users.is_one() {
+        return vec![("", f)];
+    }
+    let views = f.users.views.iter().filter(|(name, _)| !name.is_empty());
+    views.map(|(name, view)| (name.as_str(), view)).collect()
+}
+
 /// The part of the flow that says whether what a line reports is over.
 pub fn view(f: &Flow, event: usize) -> &Flow {
     let name = match of_line(f, event) {

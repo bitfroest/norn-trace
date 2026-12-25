@@ -581,6 +581,15 @@ function investigateHtml(g) {
 }
 // both sides with their place, as in the reports (contradict.rs)
 const contradictionHtml = (c) => `<div class="line"><b>${esc(c.what)}${c.subject ? " – " + esc(c.subject) : ""}</b>${c.count > 1 ? ` <span class="muted">${c.count}×, the last one</span>` : ""}${c.sides.map((s) => `<div>${esc(s.says)}: ${esc(s.place)}</div>`).join("")}<div class="muted">${esc(c.text)}</div></div>`;
+// the same lines as in the reports (questions.rs)
+const ANSWERS_LISTED = 20;
+const answerHtml = (a) => `<div class="line">${a.disputed ? `<b>${esc(a.text)}</b>` : esc(a.text)}${a.notes.map((n) => `<div class="muted">${esc(n)}</div>`).join("")}</div>`;
+const questionHtml = (q) => {
+  const more = q.answers.length - ANSWERS_LISTED;
+  const order = q.order.map((s, i) => `<div>${i + 1}. <b>${esc(s.name)}</b>${s.in_package ? "" : " (not in this package)"}: ${esc(s.why)}${s.assumed ? ` <span class="muted">Assumption: ${esc(s.assumed)}</span>` : ""}</div>`).join("");
+  return fold("q:" + q.id, q.answers.some((a) => a.disputed), `<b>${esc(q.question)}</b> <span class="muted">${esc(q.summary)}</span>`,
+    `${fold("qo:" + q.id, false, "Order of the sources", order, "sub")}${q.answers.slice(0, ANSWERS_LISTED).map(answerHtml).join("")}${more > 0 ? `<p class="muted">${more} more in the JSON report.</p>` : ""}`, "card");
+};
 function renderFindings() {
   const out = [];
   const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev || ""}`) : "";
@@ -595,7 +604,10 @@ function renderFindings() {
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   findings("check first");
-  const both = report.contradictions || [];
+  const asked = report.questions || [];
+  out.push(group({ key: "grp:questions", title: "Which source the report follows", note: "several sources can answer the same question; no finding changes because of it", open: asked.some((q) => q.answers.some((a) => a.disputed)), badge: "" }, asked.length, asked.map(questionHtml).join("")));
+  // one that a question answers is shown there
+  const both = (report.contradictions || []).filter((c) => !c.answered_by);
   out.push(group({ key: "grp:contradict", title: "Contradicting evidence", note: "the package says two different things about the same thing; neither side is preferred", open: true, badge: "w" }, both.length, both.map(contradictionHtml).join("")));
   const look = report.needs_investigation || { entries: [] };
   out.push(group({ key: "grp:norule", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));

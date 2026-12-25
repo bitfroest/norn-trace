@@ -261,6 +261,9 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Success and failure of the same thing, a stored state against the logs.
     pub contradictions: Vec<crate::contradict::Contradiction>,
+    /// Questions several sources answer: the order of the sources, which one is
+    /// followed and which one says otherwise.
+    pub questions: Vec<crate::questions::QuestionOut>,
     pub flows: Vec<Flow>,
     pub clusters: Vec<ClusterOut>,
     pub gaps: Vec<Gap>,
@@ -1177,6 +1180,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .map(|(k, n, f, l, ex)| (k, n, f, l, crate::model::cut(&m(&ex), 300)))
             .collect(),
         contradictions: crate::contradict::report(a, masked),
+        questions: crate::questions::report(a, masked),
         restarts: crate::restarts::for_report(&a.restarts, &a.events, &|i| fmt_time(a, i), &m, &mp),
         windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),
     };

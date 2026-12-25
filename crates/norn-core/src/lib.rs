@@ -30,6 +30,7 @@ pub mod msi;
 pub mod parse;
 pub mod pmpc;
 pub mod progress;
+pub mod questions;
 pub mod remediations;
 pub mod render;
 pub mod repeats;

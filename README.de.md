@@ -341,6 +341,18 @@ Der Markdown-Bericht und der Export `--format llm`
   wann, wer sie verlangt hat oder dass es ein Absturz war, und die
   Windows-Updates, die ihn brauchten. Ein Update, das nur um diese Zeit
   installiert wurde, heisst auch nur so.
+- **Which source the report follows** (welcher Quelle der Bericht folgt): Auf
+  dieselbe Frage antworten oft mehrere Quellen, und nicht immer gleich. Ist die App
+  installiert, ging das Update durch, ist der Benutzer bei Entra ID angemeldet,
+  steht ein Neustart aus: Jede Antwort nennt die Quelle, der sie folgt, und die, die
+  etwas anderes sagen, mit Wert, Zeit, Datei und Zeile, dazu die besseren Quellen,
+  die im Paket fehlen. Die Reihenfolge der Quellen und der Grund für jeden Platz
+  stehen in [docs/RULES.md](docs/RULES.md). Sie entscheidet nur bei gleicher Sache,
+  gleichem Benutzer und gleichem Zeitpunkt; liegt mehr dazwischen, zählt das neuere
+  Ergebnis, und ein Stand ohne Zeit kommt nie gegen einen Eintrag mit Zeit an. Kein
+  Befund ändert sich dadurch. Markdown, HTML und das Fenster zeigen 20 Antworten je
+  Frage, die Kommandozeile und die Übergabe 10 von denen mit Widerspruch; im JSON
+  stehen alle (`questions`).
 - **Needs investigation**: höchstens fünf der «Unmatched errors», jeder mit zwei
   voneinander unabhängigen Zeichen, dass sich ein Blick lohnt: in den letzten
   24 Stunden des Pakets noch aktiv, Verbindung zu einer gescheiterten App, einem

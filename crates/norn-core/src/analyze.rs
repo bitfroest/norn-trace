@@ -223,6 +223,8 @@ pub struct Analysis {
     pub judged: Vec<Option<crate::evidence::Judged>>,
     /// What the package says in two ways.
     pub contradictions: Vec<crate::contradict::Found>,
+    /// Questions several sources answer, and which one is followed.
+    pub answers: Vec<crate::questions::Answer>,
 }
 
 impl Analysis {
@@ -942,6 +944,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     crate::attempts::join_stored(&mut fr.flows, &mut apps);
     flows::rate(&mut fr.flows, package_period(&events).1);
     let contradictions = crate::contradict::find(&rules, &events, &fr.flows, &apps, &hits);
+    let answers = crate::questions::answers(&crate::questions::Input {
+        events: &events,
+        flows: &fr.flows,
+        subject: &fr.subject,
+        attempts: &attempts,
+        apps: &apps,
+        dsreg: &dsreg_out,
+        stated: &stated,
+        pending: &restarts.pending,
+        contradictions: &contradictions,
+    });
     phase("states", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);
     // read again later: it may be another text then, and has no address
@@ -996,6 +1009,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         restarts,
         judged,
         contradictions,
+        answers,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

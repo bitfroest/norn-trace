@@ -40,15 +40,76 @@ impl Span {
     }
 }
 
+/// Finds the attempt of a line without a look at each one: an app can have
+/// thousands, and every line of every hit is asked for.
+#[derive(Default)]
+struct Order {
+    /// Where the set of attempts a line is in changes, and from there on the only
+    /// one; none if it is no or more than one. In the order of the lines.
+    only: Vec<(usize, Option<usize>)>,
+    /// How many there are from there on.
+    count: Vec<usize>,
+    /// By the last line: that line, and the attempt that ends there. Of several
+    /// the one that comes last in the list.
+    ends: Vec<(usize, usize)>,
+}
+
+impl Order {
+    fn of(spans: &[Span]) -> Order {
+        let mut marks: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        for (i, s) in spans.iter().enumerate().filter(|(_, s)| s.from <= s.to) {
+            marks.entry(s.from).or_default().0.push(i);
+            marks.entry(s.to + 1).or_default().1.push(i);
+        }
+        let mut out = Order::default();
+        let mut open: BTreeSet<usize> = BTreeSet::new();
+        for (at, (begin, end)) in marks {
+            open.extend(begin);
+            for i in end {
+                open.remove(&i);
+            }
+            let one = open.first().copied().filter(|_| open.len() == 1);
+            out.only.push((at, one));
+            out.count.push(open.len());
+        }
+        out.ends = spans.iter().enumerate().map(|(i, s)| (s.to, i)).collect();
+        out.ends.sort_unstable();
+        out
+    }
+    /// How many attempts the line is in, and which one if it is one.
+    fn at(&self, event: usize) -> (usize, Option<usize>) {
+        match self.only.partition_point(|x| x.0 <= event) {
+            0 => (0, None),
+            n => (self.count[n - 1], self.only[n - 1].1),
+        }
+    }
+    /// The last one that is over before the line.
+    fn before(&self, event: usize) -> Option<usize> {
+        let n = self.ends.partition_point(|x| x.0 < event);
+        Some(self.ends[..n].last()?.1)
+    }
+}
+
 /// The attempts of every app.
 pub struct Attempts {
     spans: HashMap<String, Vec<Span>>,
+    /// The same by app, in the order they are asked for.
+    order: HashMap<String, Order>,
     /// Per line whether it has a time, so that its place in the order means
     /// something.
     timed: Vec<bool>,
 }
 
 impl Attempts {
+    fn new(spans: HashMap<String, Vec<Span>>, timed: Vec<bool>) -> Attempts {
+        let order = |(app, l): (&String, &Vec<Span>)| (app.clone(), Order::of(l));
+        Attempts {
+            order: spans.iter().map(order).collect(),
+            spans,
+            timed,
+        }
+    }
+
     pub fn of(flows: &[Flow], events: &[Event]) -> Attempts {
         let starts = flows::package_starts(events);
         let span = |a: &crate::model::AppAttempt, success: Option<usize>| Span {
@@ -66,34 +127,28 @@ impl Attempts {
             user: flows::user_of(a).to_string(),
         };
         let list = flows.iter().filter(|f| !f.attempts.is_empty());
-        Attempts {
-            timed: events.iter().map(|e| e.utc.is_some()).collect(),
-            spans: list
-                .map(|f| {
-                    let mut good = HashMap::new();
-                    let mut success =
-                        |of| *(good.entry(of)).or_insert_with(|| flows::last_time_good(f, of));
-                    let spans = f.attempts.iter();
-                    let spans = spans.map(|a| span(a, success(users::of_attempt(f, a))));
-                    (f.id.clone(), spans.collect())
-                })
-                .collect(),
-        }
+        let spans: HashMap<String, Vec<Span>> = list
+            .map(|f| {
+                let mut good = HashMap::new();
+                let mut success =
+                    |of| *(good.entry(of)).or_insert_with(|| flows::last_time_good(f, of));
+                let spans = f.attempts.iter();
+                let spans = spans.map(|a| span(a, success(users::of_attempt(f, a))));
+                (f.id.clone(), spans.collect())
+            })
+            .collect();
+        Attempts::new(spans, events.iter().map(|e| e.utc.is_some()).collect())
     }
 
     /// The attempt of the app a line is in; none if it can be more than one.
     pub(crate) fn at(&self, app: &str, event: usize) -> Option<usize> {
-        let spans = self.spans.get(app)?;
-        let mut all = (0..spans.len()).filter(|&i| spans[i].has(event));
-        let one = all.next()?;
-        all.next().is_none().then_some(one)
+        self.order.get(app)?.at(event).1
     }
 
     /// The attempt a line belongs to, also as the report of the agent after it.
     pub(crate) fn operation(&self, app: &str, event: usize) -> Option<usize> {
-        let spans = self.spans.get(app)?;
         self.at(app, event)
-            .or_else(|| self.reported_after(spans, event))
+            .or_else(|| self.reported_after(app, event))
     }
 
     /// The failed attempt a rule of this exactness reports with a line.
@@ -105,7 +160,7 @@ impl Attempts {
             return i.filter(|&i| spans[i].failed);
         }
         i.filter(|&i| spans[i].failed || spans[i].missing)
-            .or_else(|| self.reported_after(spans, event))
+            .or_else(|| self.reported_after(app, event))
     }
 
     /// The last failed attempt a hit reports.
@@ -120,14 +175,12 @@ impl Attempts {
 
     /// The agent reports that the app is not there when the attempt is over: the
     /// last one before the line, unless another one has begun.
-    fn reported_after(&self, spans: &[Span], event: usize) -> Option<usize> {
-        if !*self.timed.get(event)? || spans.iter().any(|s| s.has(event)) {
+    fn reported_after(&self, app: &str, event: usize) -> Option<usize> {
+        let (spans, order) = (self.spans.get(app)?, self.order.get(app)?);
+        if !*self.timed.get(event)? || order.at(event).0 > 0 {
             return None;
         }
-        let ended = (0..spans.len()).filter(|&i| spans[i].to < event);
-        ended
-            .max_by_key(|&i| spans[i].to)
-            .filter(|&i| spans[i].missing)
+        order.before(event).filter(|&i| spans[i].missing)
     }
 }
 
@@ -371,18 +424,19 @@ pub fn part(rules: &[Rule], attempts: &Attempts, hits: &mut Vec<Hit>) {
 /// Say which finding every part belongs to. After the assessment and in the
 /// final order.
 pub fn join(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
-    // the failed attempt of every line
-    let of = |h: &Hit| -> Vec<Option<usize>> {
+    // the failed attempt of every line, once per hit
+    let of = |h: &Hit| -> BTreeSet<Option<usize>> {
         let app = h.subject.as_deref().unwrap_or_default();
         let level = rules[h.rule].def.installation;
         let at = |&e: &usize| attempts.failed_at(app, e, level?);
         h.events.iter().map(at).collect()
     };
+    let mut known: HashMap<usize, BTreeSet<Option<usize>>> = HashMap::new();
     for k in 0..hits.len() {
         let h = &hits[k];
         let Some(rule) = h.under else { continue };
         let own = of(h);
-        let main = hits.iter().position(|m| {
+        let main = hits.iter().enumerate().position(|(n, m)| {
             m.rule == rule
                 && m.under.is_none()
                 && m.subject == h.subject
@@ -390,7 +444,8 @@ pub fn join(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
                 && m.severity(rules) <= h.severity(rules)
                 && (m.standing.is_active() || !h.standing.is_active())
                 // it can have lines outside of a failed attempt as well
-                && own.iter().all(|i| i.is_some() && of(m).contains(i))
+                && !own.contains(&None)
+                && own.is_subset(known.entry(n).or_insert_with(|| of(m)))
         });
         hits[k].belongs_to = main;
     }
@@ -1008,24 +1063,58 @@ mod tests {
         );
     }
 
+    /// An attempt after which the app was not found.
+    fn span(from: usize, to: usize) -> Span {
+        Span {
+            from,
+            to,
+            failed: false,
+            missing: true,
+            code: Some(0),
+            over: false,
+            user: String::new(),
+        }
+    }
+
+    /// Asked by its index, an attempt is the one a look at each of them finds:
+    /// attempts that overlap, hold each other, end together, or are empty.
+    #[test]
+    fn the_index_finds_what_a_look_at_every_attempt_finds() {
+        let mut seed = 7usize;
+        let mut next = |n: usize| {
+            seed = (seed * 1_103_515_245 + 12_345) % (1 << 31);
+            (seed >> 8) % n
+        };
+        for _ in 0..300 {
+            let count = next(8);
+            let spans = (0..count).map(|_| {
+                let from = 1 + next(20);
+                span(from, (from + next(8)).saturating_sub(next(3)))
+            });
+            let spans: Vec<Span> = spans.collect();
+            let a = Attempts::new(HashMap::from([(app(1), spans.clone())]), vec![true; 40]);
+            for line in 0..40 {
+                let all = (0..count).filter(|&i| spans[i].has(line));
+                let all: Vec<usize> = all.collect();
+                let one = (all.len() == 1).then(|| all[0]);
+                assert_eq!(a.at(&app(1), line), one, "{line} {spans:?}");
+                let ended = (0..count).filter(|&i| spans[i].to < line);
+                let last = ended.max_by_key(|&i| spans[i].to);
+                let after = last.filter(|_| all.is_empty());
+                assert_eq!(a.reported_after(&app(1), line), after, "{line} {spans:?}");
+            }
+        }
+        let a = Attempts::new(HashMap::new(), vec![true]);
+        assert_eq!((a.at("x", 0), a.reported_after("x", 0)), (None, None));
+    }
+
     /// A line without a time stands anywhere in the order: "after the attempt"
     /// means nothing for it.
     #[test]
     fn a_report_without_a_time_belongs_to_no_attempt() {
-        let attempts = |timed: bool| Attempts {
-            spans: HashMap::from([(
-                app(1),
-                vec![Span {
-                    from: 0,
-                    to: 1,
-                    failed: false,
-                    missing: true,
-                    code: Some(0),
-                    over: false,
-                    user: String::new(),
-                }],
-            )]),
-            timed: vec![true, true, timed],
+        let attempts = |timed: bool| {
+            let spans = HashMap::from([(app(1), vec![span(0, 1)])]);
+            Attempts::new(spans, vec![true, true, timed])
         };
         let of = |timed| attempts(timed).failed_at(&app(1), 2, Exactness::Detection);
         assert_eq!(of(true), Some(0));

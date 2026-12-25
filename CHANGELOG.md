@@ -3,6 +3,24 @@
 ## [Unreleased]
 
 ### Added
+- **The report says which source it follows where several answer one question**
+  (#47): is the app installed, did the update install, is the user signed in to
+  Entra ID, is a restart still due. The order of the sources is data
+  (`data/source-order.yaml`), each place with its reason and, where there is one,
+  the documentation; what is not documented stands there as an assumption. Each
+  answer names the source it follows and the ones that say otherwise, with value,
+  time, file and line, and the better sources that are missing in the package or
+  have no entry about it. The order decides only for the same thing, the same user
+  and the same moment (the same attempt of an app, or the minutes of the question);
+  further apart, the newer result counts, and a newer result of the same source
+  replaces the older one. A state stored without a time never stands against an
+  entry with one. Where the time zone of one side is not known, no source is
+  followed. The section is in every report, on the command line and in the window,
+  as `questions` in the JSON report. No finding, number or exit code changes; an
+  answer names the findings that rest on a source it does not follow.
+- **A contradiction is shown once** (#47): one that such an answer covers is no
+  longer repeated under "Contradicting evidence". The list `contradictions` in the
+  JSON report still has all of them, with `answered_by` where a question shows it.
 - **Rules can part what they observe from what may have caused it** (#46):
   `observation`, and `hypotheses` with a pattern that confirms or rules each one
   out, its source in the documentation and test lines. A rule with `cause` alone
@@ -246,6 +264,9 @@
   assessment names the action (#115).
 
 ### Fixed
+- **Packages with many attempts of one app are analysed much faster** (#47): for each
+  line of each finding the assessment looked at every attempt again, and it did so
+  anew for each pair of findings. It asks an index now. The findings stay the same.
 - LLM export at its size limit: *Completeness of the package* and *Gaps* stood at the
   end and were cut off. They always stay now; the rows of the timelines around the
   blockers make room and are counted. Gaps that alone would take more than half of it
