@@ -3865,6 +3865,13 @@ fn a_scheduled_task_that_goes_on_at_the_value() {
         );
     }
     stays("schtasks /create /ru bob /rp ^\n /f");
+    // letters of several bytes on both sides of every cut, and the next line stays
+    for mark in ["^", "`"] {
+        let text = |v: &str| {
+            format!("ä{mark}\r\nschtasks /create /tn Grüße{mark}\r\n /ru bob /rp {v}{mark}\r\nü€ goes on\nß")
+        };
+        becomes(&text("Kälte-€7ü"), &text(r));
+    }
 }
 
 /// The mark has to stand at the end of the line, and only so many lines are one.
