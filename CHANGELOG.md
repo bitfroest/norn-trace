@@ -189,6 +189,8 @@
   blockers make room and are counted. Gaps that alone would take more than half of the
   export are listed up to there and counted. The limit holds for the whole text with
   its notes (#142).
+- The example of an entry in *Unmatched errors* is masked before it is shortened, as in
+  *Needs investigation* (#143).
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
