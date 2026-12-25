@@ -209,7 +209,9 @@ norn-trace version
   Analyse entfernt wird. Die Auswertung liest sie von dort, eine nach der
   anderen, statt eine zweite Kopie zu halten. `NORN_TRACE_MEM_LIMIT_MB` ändert
   das Budget. Fehlt dort eine Datei, bevor sie an der Reihe ist, steht sie als
-  Lücke im Bericht.
+  Lücke im Bericht, ebenso eine Datei eines Eingabeordners, die bis dahin eine
+  andere Grösse hat. Unter Linux und macOS kannst nur du den Auslagerungsordner
+  öffnen; unter Windows liegt er im Temp-Ordner deines Profils.
   Auslagerungsordner, die ein Absturz zurückgelassen hat, entfernt der nächste
   Lauf nach einem Tag.
 

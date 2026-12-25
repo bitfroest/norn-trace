@@ -70,7 +70,10 @@
   budget (`NORN_TRACE_MEM_LIMIT_MB`) are read from the spill folder when it is
   their turn, those of a folder and of `--keep-extracted` from where they are; the
   budget covered the Explorer only. A file that cannot be read then is a gap with
-  its reason. The command line still writes nothing of an archive to disk: what is
+  its reason, and so is a file of an input folder that has another size by then.
+  Members whose names differ in case only no longer overwrite each other in the
+  spill folder on Windows, and on Linux and macOS only the user can open that
+  folder. The command line still writes nothing of an archive to disk: what is
   beyond the budget waits compressed in memory. Lines of a log that are not kept
   no longer take room until the end; that was the largest part of all. The members
   of a CAB are taken over one by one, not all of a folder at once.

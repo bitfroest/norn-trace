@@ -42,6 +42,9 @@ pub struct Parsed {
     pub span: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
     /// Bytes of a text file that are no text in any encoding tried.
     pub undecoded: usize,
+    /// Bytes read, where that is another number than when the package was
+    /// listed: the file waited on disk and was changed there.
+    pub resized: Option<u64>,
     /// Events dropped by the keep filter.
     pub filtered: usize,
     /// Decoding status for binary formats (ETL): decoded / partial / WPP gap.
@@ -79,6 +82,10 @@ impl Parsed {
             .or_else(|| undecoded.map(|s| format!("its {} events cannot be decoded", s.events())))
             .or_else(|| (self.corrupt > 0).then(|| "the event log is damaged".into()))
             .or_else(|| (self.undecoded > 0).then(|| "it is no text".into()))
+            .or_else(|| {
+                // one that grew is no reason to say nothing
+                (self.resized == Some(0)).then(|| "it was cut short while the analysis ran".into())
+            })
     }
 }
 

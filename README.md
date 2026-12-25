@@ -206,8 +206,10 @@ norn-trace version
   private spill folder in the temp directory that is removed when the analysis
   is closed. The analysis reads them from there, one after the other, instead of
   holding a second copy. `NORN_TRACE_MEM_LIMIT_MB` changes the budget. A file
-  that is gone from there before its turn is listed as a gap. Spill folders left
-  behind by a crash are removed by the next run after one day.
+  that is gone from there before its turn is listed as a gap, and so is a file of
+  an input folder that has another size by then. On Linux and macOS only you can
+  open the spill folder; on Windows it is in the temp folder of your profile.
+  Spill folders left behind by a crash are removed by the next run after one day.
 
 ## What it reads
 

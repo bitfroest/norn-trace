@@ -413,7 +413,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         pool: &pool,
     };
     crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
-    // where the bytes of a file are that the tree holds, too
+    // Where the bytes of a file are, taken while all of them are there. The tree
+    // keeps its own until the end, so none of its addresses is given out again.
     let held: Vec<_> = (bundle.files.iter().map(|f| f.content.address())).collect();
     let mut held = held.into_iter();
     let parsed = parse_all(&mut bundle.files, &ctx, &opts.progress);
@@ -469,6 +470,28 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 what: f.path.clone(),
                 why: err.clone(),
                 impact: "content is missing from the analysis".into(),
+            });
+        }
+        if let Some(read) = p.resized {
+            let cut = read < f.size;
+            gaps.push(Gap {
+                kind: if cut {
+                    GapKind::Damaged
+                } else {
+                    GapKind::Other
+                },
+                sources: vec![parse::source_name(&f.path, f.kind)],
+                what: f.path.clone(),
+                why: format!(
+                    "{} while the analysis ran: {read} bytes, {} when it began",
+                    if cut { "cut short" } else { "written to" },
+                    f.size
+                ),
+                impact: if cut {
+                    "the part that is gone is missing from the analysis".into()
+                } else {
+                    "the file is analysed as it was when it was read, later than the others".into()
+                },
             });
         }
         if p.undecoded > 0 {
@@ -1165,9 +1188,9 @@ fn registry_facts(
     installed.dedup();
 }
 
-/// Parse all files on a small worker pool; results keep input order.
-/// Parse every file. Its bytes are released then, except those of the notes of
-/// a collector; what the Explorer holds stays in the tree.
+/// Parse all files on a small worker pool; results keep input order. The bytes
+/// of a file are released then, except those of the notes of a collector; what
+/// the Explorer holds stays in the tree.
 fn parse_all(
     files: &mut [crate::input::BundleFile],
     ctx: &parse::Ctx,
@@ -1196,14 +1219,19 @@ fn parse_all(
                     break;
                 }
                 let content = std::mem::take(&mut *contents[i].lock().expect("contents"));
+                let on_disk = content.disk().is_some();
                 let mut p = match content.bytes() {
                     Ok(data) => {
+                        let read = data.len() as u64;
                         drop(content);
                         if crate::collector::is_note(&list[i].path) {
                             let note = input::Content::Mem(data.clone());
                             *contents[i].lock().expect("contents") = note;
                         }
-                        parse::parse_file(&list[i], data, ctx)
+                        parse::Parsed {
+                            resized: (on_disk && read != list[i].size).then_some(read),
+                            ..parse::parse_file(&list[i], data, ctx)
+                        }
                     }
                     // not to be read (--no-etl)
                     Err(_) if matches!(content, input::Content::None) => {

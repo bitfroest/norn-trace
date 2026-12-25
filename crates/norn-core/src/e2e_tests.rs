@@ -5,6 +5,7 @@ use crate::analyze::{self, Options};
 use crate::etw::synth::{self, Builder};
 use crate::etw::Guid;
 use crate::explore;
+use crate::model::GapKind;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -481,6 +482,163 @@ fn a_file_lost_before_it_is_parsed_is_named() {
         assert!(r.summary.not_analysed[0].reason.contains(name));
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// A file of a folder that is read when it is its turn may be another one by
+/// then: what was cut off is a gap that counts, what was added is named (#125).
+#[test]
+fn a_file_that_changes_before_it_is_parsed_is_named() {
+    let line = "2026-12-20 10:00:00 Error x\n";
+    for (now, kind) in [
+        (line.to_string(), GapKind::Damaged),
+        (String::new(), GapKind::Damaged),
+        (line.repeat(9), GapKind::Other),
+    ] {
+        let dir = tmp(&format!("changed-{}", now.len()));
+        let log = dir.join("live.log");
+        std::fs::write(&log, line.repeat(3)).unwrap();
+        let (path, text) = (log.clone(), now.clone());
+        let write = move |p: crate::progress::Step| {
+            if p.phase == "schemas" {
+                std::fs::write(&path, &text).unwrap();
+            }
+        };
+        let a = analyze::run(&Options {
+            inputs: vec![dir.clone()],
+            mem_limit_mb: 0,
+            progress: Some(crate::progress::Progress::new(write)),
+            ..Default::default()
+        })
+        .unwrap();
+        let r = crate::report::build(&a, true);
+        let gap = r.gaps.iter().find(|g| g.what == "live.log").unwrap();
+        assert_eq!(gap.kind, kind, "{gap:?}");
+        let sizes = format!("{} bytes, {} when", now.len(), 3 * line.len());
+        assert!(gap.why.contains(&sizes), "{}", gap.why);
+        assert_eq!(a.events.is_empty(), now.is_empty());
+        assert_eq!(r.summary.analysed, !now.is_empty());
+        if now.is_empty() {
+            let why = &r.summary.not_analysed[0].reason;
+            assert!(why.contains("cut short"), "{why}");
+        } else {
+            let cut = usize::from(kind == GapKind::Damaged);
+            assert_eq!(r.summary.incomplete_files, cut);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Where a file waits for the parsers changes nothing about its secrets: held,
+/// spilled or deflated, neither the report nor the Explorer shows one (#125).
+#[test]
+fn a_secret_is_masked_wherever_the_file_waits() {
+    let dir = tmp("budget-secret");
+    let zpath = dir.join("p.zip");
+    let value = ["Winter", "sonne", "42x"].concat();
+    let log = format!("2026-12-20 10:00:00 Error login failed, password={value}\n");
+    let clean = b"2026-12-20 10:00:01 Error x\n".to_vec();
+    let zip = zip_with(&[
+        ("a.log", clean.clone()),
+        ("b.log", log.into_bytes()),
+        ("c.log", clean),
+    ]);
+    std::fs::write(&zpath, zip).unwrap();
+    for (mem_limit_mb, extract) in [(512, true), (0, true), (512, false), (0, false)] {
+        let a = analyze::run(&Options {
+            inputs: vec![zpath.clone()],
+            mem_limit_mb,
+            extract,
+            ..Default::default()
+        })
+        .unwrap();
+        // only bytes in memory are known to be the ones that were looked at
+        let held = extract && mem_limit_mb > 0;
+        assert_eq!(a.no_secrets, [held, false, held]);
+        let r = crate::report::build(&a, true);
+        assert_eq!(r.secrets.iter().map(|s| s.1).sum::<usize>(), 1);
+        let json = crate::report::to_json(&r);
+        assert!(json.contains("login failed") && !json.contains(&value));
+        if extract {
+            let view = explore::open(&a, 1, true).unwrap();
+            assert!(view.rows[0].text.contains("<redacted:"));
+            assert!(!view.rows[0].text.contains(&value));
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Two members whose names differ in case only are one file on Windows: each
+/// needs a name of its own in the spill folder, as the parsers read it there.
+#[test]
+fn members_that_differ_in_case_do_not_overwrite_each_other() {
+    let dir = tmp("case");
+    let zpath = dir.join("p.zip");
+    let zip = zip_with(&[
+        ("Logs/Tool.log", b"one\n".to_vec()),
+        ("logs/tool.LOG", b"two\n".to_vec()),
+        ("Logs/T\u{dc}R.log", b"three\n".to_vec()),
+        ("Logs/t\u{fc}r.log", b"four\n".to_vec()),
+    ]);
+    std::fs::write(&zpath, zip).unwrap();
+    let limits = crate::input::MemLimits::from_total_mb(0);
+    let b = crate::input::collect_into(&[zpath], true, None, true, limits, None).unwrap();
+    let mut on_disk = std::collections::HashSet::new();
+    for f in &b.files {
+        let p = f.content.disk().unwrap().to_string_lossy().to_lowercase();
+        assert!(on_disk.insert(p), "{}", f.path);
+    }
+    let text = |i: usize| b.files[i].content.bytes().unwrap().to_vec();
+    assert_eq!([text(0), text(1)], [b"one\n", b"two\n"]);
+    assert_eq!(on_disk.len(), 4);
+    drop(b);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The spill folder holds logs of a device: nobody else on the machine reads
+/// it, and it goes with an analysis that fails.
+#[cfg(unix)]
+#[test]
+fn the_spill_folder_is_private_and_goes_after_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = crate::input::WorkDir::temp().unwrap();
+    let mode = std::fs::metadata(&w.path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    drop(w);
+
+    let dir = tmp("spill-error");
+    let zpath = dir.join("p.zip");
+    std::fs::write(&zpath, zip_with(&[("a.log", b"x failed\n".to_vec())])).unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let list = seen.clone();
+    let look = move |p: crate::progress::Step| {
+        if p.phase == "schemas" {
+            let own = format!("norn-trace-{}-", std::process::id());
+            let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+            let mine = all.filter(|d| d.file_name().to_string_lossy().starts_with(&own));
+            let mine = mine.map(|d| d.path().join("p.zip/a.log"));
+            list.lock().unwrap().extend(mine.filter(|p| p.exists()));
+        }
+    };
+    let res = analyze::run(&Options {
+        inputs: vec![zpath],
+        mem_limit_mb: 0,
+        names: vec![dir.join("no-such-names.json")],
+        progress: Some(crate::progress::Progress::new(look)),
+        ..Default::default()
+    });
+    assert!(res.is_err());
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    // others of this name may belong to a test that still runs
+    let left = || seen.iter().filter(|p| p.exists()).count();
+    for _ in 0..100 {
+        if left() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(left(), 0);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A member that cannot be written to disk is parsed all the same.

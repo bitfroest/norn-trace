@@ -5,8 +5,9 @@
 //! folder that is removed with the analysis; with `--keep-extracted DIR` all
 //! members are written to that folder instead. The parsers use the same copy:
 //! what is beyond the budget is read from disk when it is parsed (a spilled or
-//! kept member, a file of an input folder). The command line without `--keep-extracted` writes nothing to
-//! disk: beyond the budget it holds the members of an archive deflated.
+//! kept member, a file of an input folder). The command line without
+//! `--keep-extracted` writes nothing to disk: beyond the budget it holds the
+//! members of an archive deflated.
 
 use crate::model::{Gap, GapKind};
 use crate::text::decode_name;
@@ -158,7 +159,9 @@ pub fn kind_label(k: Option<FileKind>) -> &'static str {
 pub struct WorkDir {
     pub path: std::path::PathBuf,
     pub keep: bool,
-    used: std::collections::HashSet<std::path::PathBuf>,
+    /// Paths given out, in lower case: "A.log" and "a.log" are one file on
+    /// Windows, and the parsers read the members from here.
+    used: std::collections::HashSet<String>,
     pub errors: usize,
     pub first_error: Option<String>,
     pub bytes: u64,
@@ -185,7 +188,7 @@ impl WorkDir {
                 n
             ));
             // create_dir fails if it exists: the directory is always our own
-            if std::fs::create_dir(&p).is_ok() {
+            if create_private_dir(&p).is_ok() {
                 let marker = p.join(MARKER);
                 let _ = std::fs::write(&marker, b"norn-trace spill folder\n");
                 let mut w = WorkDir::new(p, false);
@@ -235,7 +238,8 @@ impl WorkDir {
         }
         let mut cand = p.clone();
         let mut n = 2;
-        while self.used.contains(&cand) {
+        let key = |p: &Path| p.to_string_lossy().to_lowercase();
+        while self.used.contains(&key(&cand)) {
             let name = p
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -243,7 +247,7 @@ impl WorkDir {
             cand = p.with_file_name(format!("{name}~{n}"));
             n += 1;
         }
-        self.used.insert(cand.clone());
+        self.used.insert(key(&cand));
         cand
     }
 
@@ -278,6 +282,16 @@ impl Drop for WorkDir {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
+}
+
+/// Create a folder only this user can open. On Windows the temp folder is
+/// below the profile of the user and hands its permissions down.
+fn create_private_dir(p: &Path) -> std::io::Result<()> {
+    #[allow(unused_mut)]
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(p)
 }
 
 /// Marker file in every temporary folder of norn-trace.
