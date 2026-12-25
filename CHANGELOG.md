@@ -218,6 +218,9 @@
   assessment names the action (#115).
 
 ### Fixed
+- **Packages with many attempts of one app are analysed much faster** (#47): for each
+  line of each finding the assessment looked at every attempt again, and it did so
+  anew for each pair of findings. It asks an index now. The findings stay the same.
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
