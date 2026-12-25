@@ -487,6 +487,26 @@ fn a_wrong_rule_is_refused_with_the_reason() {
             "  subject: x\n  title: \"Something",
             "`subject`",
         ),
+        (
+            "  title: \"Something",
+            "  observation: x\n  title: \"Something",
+            "does not go with `observation`",
+        ),
+        (
+            "  title: \"Something",
+            "  operation: 'a(b)'\n  title: \"Something",
+            "does not go with `operation`",
+        ),
+        (
+            "  title: \"Something",
+            "  contradicted_by: { within: 5 }\n  title: \"Something",
+            "does not go with `contradicted_by`",
+        ),
+        (
+            "  title: \"Something",
+            "  hypotheses: [{ text: H, refs: [x], confirmed_by: { regex: 'y' } }]\n  title: \"Something",
+            "does not go with `hypotheses`",
+        ),
     ] {
         let got = e(from, to);
         assert!(got.contains(why), "{to}: {got}");

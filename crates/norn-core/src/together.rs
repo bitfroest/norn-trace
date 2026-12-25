@@ -239,6 +239,10 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
         ("repeat", def.repeat.is_some()),
         ("installation", def.installation.is_some()),
         ("restart", def.restart),
+        ("observation", def.observation.is_some()),
+        ("hypotheses", !def.hypotheses.is_empty()),
+        ("operation", def.operation.is_some()),
+        ("contradicted_by", def.contradicted_by.is_some()),
     ];
     if let Some((name, _)) = single.iter().find(|x| x.1) {
         return err(format!("does not go with `{name}`"));
