@@ -203,6 +203,9 @@ pub struct Analysis {
     pub spilled: (usize, u64),
     /// Schemas embedded in the ETL files (for decoding single files later).
     pub etl_pool: crate::etw::SchemaPool,
+    /// Source, first and last record of each event log, also of records that are
+    /// not kept.
+    pub log_spans: Vec<(String, DateTime<Utc>, DateTime<Utc>)>,
     /// App deployment state (MDM/IME registry).
     pub apps: Vec<crate::state::AppState>,
     /// OS/patch facts.
@@ -959,6 +962,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         held: bundle.held,
         spilled: bundle.spilled,
         etl_pool: pool,
+        log_spans,
         apps,
         os,
         remediations,

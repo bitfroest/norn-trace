@@ -255,7 +255,7 @@ fn sections(r: &Report, see: &mut dyn FnMut(&str, &Value)) {
         [tool version generated_utc inputs masked masking secrets coords summary findings]
         flows
         [clusters gaps areas device installed sources archives timeline timeline_truncated
-         key_events key_events_left_out unmatched_errors apps os remediations pmpc kbs restarts]
+         key_events key_events_left_out unmatched_errors needs_investigation apps os remediations pmpc kbs restarts]
     );
 }
 

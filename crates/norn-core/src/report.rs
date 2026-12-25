@@ -275,6 +275,9 @@ pub struct Report {
     pub key_events_left_out: usize,
     /// Event-log errors no rule covers (grouped, nearest to a blocker first).
     pub unmatched_errors: crate::handoff::Unmatched,
+    /// The few of them that are worth a look first. No findings: they are in no
+    /// number of the summary.
+    pub needs_investigation: crate::investigate::Investigate,
     /// App deployment state (MDM EnterpriseDesktopAppManagement, IME Win32Apps).
     pub apps: Vec<crate::state::AppState>,
     /// OS/patch level facts.
@@ -942,6 +945,18 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         ));
     }
 
+    let covered: std::collections::HashSet<usize> =
+        (a.hits.iter().flat_map(|h| h.events.iter().copied())).collect();
+    let around = crate::handoff::Around::of(a);
+    let without_rule = crate::handoff::collect(&a.events, &covered, &around);
+    let mut unmatched_errors =
+        crate::handoff::listed(&a.events, &without_rule, &around, masked, &m);
+    // named after a file, like every other source
+    for g in unmatched_errors.groups.iter_mut() {
+        g.source = ms(&g.source);
+    }
+    let needs_investigation = crate::investigate::build(a, &without_rule, &around, masked, &m);
+
     let summary = Summary {
         verdict: m(&verdict),
         analysed,
@@ -1041,25 +1056,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         timeline_truncated: truncated,
         key_events,
         key_events_left_out,
-        unmatched_errors: {
-            let covered: std::collections::HashSet<usize> = a
-                .hits
-                .iter()
-                .flat_map(|h| h.events.iter().copied())
-                .collect();
-            let mut u = crate::handoff::unmatched_errors(
-                &a.events,
-                &covered,
-                &crate::handoff::Around::of(a),
-                masked,
-                &m,
-            );
-            // named after a file, like every other source
-            for g in u.groups.iter_mut() {
-                g.source = ms(&g.source);
-            }
-            u
-        },
+        unmatched_errors,
+        needs_investigation,
         apps: a
             .apps
             .iter()

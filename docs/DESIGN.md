@@ -62,6 +62,19 @@ needs a reason in its pull request.
    entries themselves show: the activity ID of a request, or the same provider
    and code within seconds. More than half of the entries on both sides must have
    their counterpart; in doubt they stay apart, and the entry says what ties it.
+   "Needs investigation" names at most five of the unmatched errors that are
+   worth a look first. Each needs two signs that do not rest on the same thing:
+   still active in the last 24 hours of the package; the app or update it names,
+   or the part of Windows it belongs to, failed; an open finding rests on the
+   same request or provider; repeated. Number and rate are one sign, never two,
+   and with 100 entries or more in the last day being active is no sign of its
+   own. A finding about the same thing is no second connection, a provider that
+   reports about others is none at all, and closeness in time is not used. The
+   order never follows the number. The rate is measured by the time the event log
+   reaches, not by the first and last entry; without it, it is unknown. Which
+   providers belong to what is in `data/investigate.yaml`. The group is no
+   finding: it changes no number, no exit code and not the head of the report,
+   and says of every entry that its effect is unknown.
 7. **Tests are synthetic and cover several scenarios.** Every mechanism is
    tested with invented data and with more than one failure scenario (for the
    handoff: a hotpatch/MSI case, a Win32 1603 install with failed detection,

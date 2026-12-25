@@ -35,6 +35,17 @@
   a time", and those before or after the days shown. The bar says "Lines per day"
   where a hit of the finding is not one line, since the days then do not add up to
   its count. JSON: `untimed_hits`, `later_hits` and `per_day_unit` per finding.
+- **Needs investigation** (#70): at most five of the errors no rule knows, above
+  the full list, which stays as it is. An entry needs two signs that do not rest on
+  the same thing: still active at the end of the package, connected with an app, an
+  update or the sign-in that failed, connected with an open finding, repeated. The
+  number alone is never enough: an error with thousands of entries is only there
+  for another reason and stands last. Entries of one request (same activity ID, or
+  same provider and code within seconds) are one. Each says why it is there, what
+  to check next and that its effect is not known, with provider, event ID, error
+  code, count, rate, first and last time, service or process; what the entries do
+  not give is named. No finding: numbers, head and exit codes are the same. JSON:
+  `needs_investigation`.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state
