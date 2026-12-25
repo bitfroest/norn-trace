@@ -245,6 +245,8 @@ Alle Quellen kommen auf eine gemeinsame UTC-Zeitachse. Den Geräte-Offset nimmt
 es aus Logs, die ihn angeben (PSADT, ConfigMgr-Bias, Suffixe wie `+0100`), oder
 aus dem Log von norn-collect; sonst
 werden Zeiten als «ohne Zeitzonenbezug» markiert und eine Lücke gemeldet.
+Eine Datei, die mitten in ihrem letzten Eintrag endet, ist ebenfalls eine Lücke, mit
+Zeilennummer.
 Rücksprünge von mehr als 90 Minuten innerhalb eines Logs werden als Zeitsprünge
 gemeldet (Dateien, die gar nicht chronologisch sind, werden übersprungen).
 Zeitstempel in der Zukunft werden markiert.

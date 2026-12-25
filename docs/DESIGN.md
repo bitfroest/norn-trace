@@ -203,6 +203,14 @@ needs a reason in its pull request.
 - **Time of an entry.** `TimeBasis::of` turns the zone the timeline settled on
   (`TzBasis`) and a missing time into one word for the JSON report, at evidence and
   timeline rows. It is taken from the event, never read back from the shown time.
+- **End of a file.** `cut_text` and `cut_event_log` look at the form of the last entry
+  only: a CMTrace record without its end, a line that breaks off in the date and time
+  the entries before it have, an MSI line without its closing bracket, an event log
+  shorter than its header says. A missing line break says nothing. The gap is of the
+  kind `cut`. For a single entry it names no source, because a gap with a source
+  lowers the findings that rest on it, and one entry that was just being written is no
+  reason for that. Archives and files that cannot be read have their own gaps
+  (`input.rs`); another gap about the same file wins.
 
 ## App attempts (IME Win32/WinGet apps)
 

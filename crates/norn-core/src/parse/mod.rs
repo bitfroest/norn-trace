@@ -45,6 +45,8 @@ pub struct Parsed {
     /// Bytes read, where that is another number than when the package was
     /// listed: the file waited on disk and was changed there.
     pub resized: Option<u64>,
+    /// The file ends in the middle of an entry.
+    pub cut: Option<crate::certainty::CutEnd>,
     /// Events dropped by the keep filter.
     pub filtered: usize,
     /// Decoding status for binary formats (ETL): decoded / partial / WPP gap.
@@ -265,6 +267,7 @@ fn parse_inner(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx, source: String, p:
     match f.kind {
         FileKind::Evtx => {
             p.kind = "evtx".into();
+            p.cut = crate::certainty::cut_event_log(&data);
             match evtx::parse(&data, &source, &f.path) {
                 Ok(r) => {
                     p.note = format!("{} entries read, {} kept", r.total, r.events.len());
@@ -371,7 +374,9 @@ fn parse_inner(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx, source: String, p:
             } else {
                 source
             };
-            if cmtrace::looks_like(&text) {
+            let records = cmtrace::looks_like(&text);
+            p.cut = crate::certainty::cut_text(&raw, records);
+            if records {
                 p.kind = "cmtrace".into();
                 p.events = cmtrace::parse(&text, &src, &f.path, src == "psadt");
                 if secret {

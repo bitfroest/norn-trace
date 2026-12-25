@@ -9,6 +9,16 @@
   the offset of other sources of the package. `unknown`: the local time of the
   device, the "?" or "local" of the other reports. `no_time`: the entry has none.
   The other fields are as before.
+- **A file that ends in the middle of its last entry is a gap** (#51), with file and
+  line: a CMTrace record without its end, a line that ends in its time, a line of the
+  Windows Installer without its time. An event log that ends before the last block
+  its header names is one, too; it was read without a word before. A missing line
+  break at the end, an empty file or a rotated log is none. There is one gap per file
+  at most, and none where another one says that the file is damaged or was cut by the
+  collector. The gap says that this is normal for a log that was written to while it
+  was copied; it lowers no finding and changes neither the head nor the exit code.
+  Only the lost blocks of an event log count as an incomplete source, as every cut
+  file does: what rests on that log can be rated one level lower.
 - **The report says which source it follows where several answer one question**
   (#47): is the app installed, did the update install, is the user signed in to
   Entra ID, is a restart still due. The order of the sources is data

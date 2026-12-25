@@ -452,7 +452,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             named.extend(bundle.gaps[i.gaps.clone()].iter().map(|g| g.what.clone()));
         }
     }
+    // at most one gap per file: any other says more
+    let mut cut_ends: Vec<Gap> = Vec::new();
     for (f, mut p) in bundle.files.iter().zip(parsed) {
+        let known = gaps.len();
         let at = held.next().flatten();
         if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
             clean.extend(at);
@@ -560,6 +563,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 impact: "at least as many entries are missing from the analysis".into(),
             });
         }
+        if let Some(cut) = p.cut.take().filter(|_| gaps.len() == known) {
+            cut_ends.push(cut.gap(&f.path, parse::source_name(&f.path, f.kind)));
+        }
         sources.push(SourceInfo {
             file: f.path.clone(),
             source: parse::source_name(&f.path, f.kind),
@@ -599,6 +605,16 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             }));
         }
     }
+    // the collector names a file it cut itself, by its path in the package
+    cut_ends.retain(|c| {
+        let same = |g: &&Gap| {
+            let above = c.what.strip_suffix(g.what.as_str());
+            above.is_some_and(|x| x.is_empty() || x.ends_with('/'))
+        };
+        let mut cut = gaps.iter().filter(|g| g.kind == GapKind::Cut);
+        cut.find(same).is_none()
+    });
+    gaps.extend(cut_ends);
     if bundle.skipped > 0 {
         let kinds: Vec<String> = bundle
             .skipped_ext
