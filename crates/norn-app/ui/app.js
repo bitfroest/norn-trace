@@ -588,7 +588,7 @@ function renderFindings() {
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   findings("check first");
   const look = report.needs_investigation || { entries: [] };
-  out.push(group({ key: "grp:investigate", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));
+  out.push(group({ key: "grp:norule", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,
     report.clusters.map((c, k) => fold(`c:${k}`, false, `<b>${c.count}×</b> ${c.example && c.example.source ? srcBadge(c.example.source, false) : `<span class="muted">${esc(c.source)}</span>`} ${withCodes(c.pattern)}`,
       `<div class="muted">${esc(c.first || "?")} – ${esc(c.last || "?")}</div>${c.codes.length ? codesHtml(c.codes) : ""}${evidenceHtml([c.example])}`, "card")).join("")));

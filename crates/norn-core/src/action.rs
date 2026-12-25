@@ -64,7 +64,8 @@ impl Need {
 pub enum Group {
     #[serde(rename = "action required")]
     ActionRequired,
-    /// For repeated errors no rule knows (#70); no finding is in it.
+    /// Nothing is in it: errors no rule knows are no findings and have a group of
+    /// their own outside of the overview (investigate.rs, #70).
     #[serde(rename = "investigation recommended")]
     Investigate,
     /// Not known whether something has to be done: a group of its own, not a

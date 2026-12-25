@@ -15,7 +15,7 @@ use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 const YAML: &str = include_str!("../data/investigate.yaml");
@@ -665,37 +665,32 @@ fn code_text(code: u32) -> String {
 
 /// Pairs of groups most of whose entries share their activity ID.
 fn same_request(events: &[Event], groups: &[Raw]) -> Vec<(usize, usize)> {
-    #[derive(Default)]
-    struct Request {
-        first: Option<chrono::DateTime<chrono::Utc>>,
-        last: Option<chrono::DateTime<chrono::Utc>>,
-        /// Entries per group.
-        entries: BTreeMap<usize, usize>,
-    }
-    let mut requests: HashMap<u128, Request> = HashMap::new();
+    // one small row per entry, sorted: a map of requests would take several
+    // times the room
+    let mut rows: Vec<(u128, DateTime<Utc>, usize)> = Vec::new();
     for (g, group) in groups.iter().enumerate() {
-        for e in group.events.iter().map(|&i| &events[i]) {
-            let (Some(id), Some(t)) = (&e.activity, e.utc) else {
-                continue;
-            };
-            let r = requests.entry(**id).or_default();
-            r.first = Some(r.first.map_or(t, |x| x.min(t)));
-            r.last = Some(r.last.map_or(t, |x| x.max(t)));
-            *r.entries.entry(g).or_default() += 1;
-        }
+        let of = group.events.iter().map(|&i| &events[i]);
+        rows.extend(of.filter_map(|e| Some((*e.activity.as_deref()?, e.utc?, g))));
     }
+    rows.sort_unstable();
     // entries of the first group that have a counterpart in the second one
     let mut shared: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for r in requests.into_values() {
-        let short = match (r.first, r.last) {
-            (Some(a), Some(b)) => b - a <= Duration::minutes(ONE_REQUEST_MINUTES),
-            _ => false,
+    for request in rows.chunk_by(|a, b| a.0 == b.0) {
+        let (Some(first), Some(last)) = (request.first(), request.last()) else {
+            continue;
         };
-        if !short || r.entries.len() > MAX_TIED {
+        if last.1 - first.1 > Duration::minutes(ONE_REQUEST_MINUTES) {
             continue;
         }
-        for (&a, &n) in &r.entries {
-            for &b in r.entries.keys().filter(|&&b| b != a) {
+        let mut entries: BTreeMap<usize, usize> = BTreeMap::new();
+        for row in request {
+            *entries.entry(row.2).or_default() += 1;
+        }
+        if entries.len() > MAX_TIED {
+            continue;
+        }
+        for (&a, &n) in &entries {
+            for &b in entries.keys().filter(|&&b| b != a) {
                 *shared.entry((a, b)).or_default() += n;
             }
         }
