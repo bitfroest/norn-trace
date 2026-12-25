@@ -101,6 +101,16 @@ impl Attempts {
             .or_else(|| self.reported_after(spans, event))
     }
 
+    /// The last failed attempt a hit reports.
+    pub fn last_failed(&self, rules: &[Rule], h: &Hit) -> Option<usize> {
+        let (app, level) = (h.subject.as_deref()?, rules[h.rule].def.installation?);
+        let at = h
+            .events
+            .iter()
+            .filter_map(|&e| self.failed_at(app, e, level));
+        at.max()
+    }
+
     /// The agent reports that the app is not there when the attempt is over: the
     /// last one before the line, unless another one has begun.
     fn reported_after(&self, spans: &[Span], event: usize) -> Option<usize> {
@@ -563,6 +573,71 @@ mod tests {
         let r = rows(all);
         assert_eq!(short(&r)[0], (ACTION, 2, None));
         assert!(r[1..].iter().all(|x| x.main.as_deref() == Some(ACTION)));
+    }
+
+    /// The advice reads the parts, too: where a newer version is there already, no
+    /// finding of this failure asks for a repair (#69).
+    #[test]
+    fn a_newer_version_under_the_exit_code_asks_for_no_repair() {
+        use crate::action::{Effect, Need};
+        const NEWER: &str = "MSI-NEWER-VERSION";
+        // the attempts with a log of the installer, and the action that failed
+        let of = |logs: &[(u32, &str)]| {
+            let mut all = Vec::new();
+            for day in [16, 18, 20] {
+                all.push(agent_start(1, day));
+                all.push(toolkit(1, day, &format!("app_{day}.log"), 1603));
+                all.push(agent_end(day, 1603, "Failed"));
+            }
+            for (day, action) in logs {
+                let mut log = msi(&format!("Logs/app_{day}.log"), *day, "10:02", "");
+                for e in log.iter_mut() {
+                    e.message = e.message.replace("CA_WriteLicense", action);
+                }
+                all.push(log);
+            }
+            let (rules, _, hits) = judged(all.concat(), None);
+            let rated = hits
+                .iter()
+                .filter(|h| rules[h.rule].def.installation.is_some());
+            let list: Vec<_> = rated
+                .map(|h| {
+                    let x = h.rating.clone().unwrap();
+                    let id = rules[h.rule].def.id.clone();
+                    (id, h.belongs_to.is_none(), x.effect, x.need, x.why)
+                })
+                .collect();
+            list
+        };
+        for logs in [
+            vec![(20, "NewerVersionInstalled")],
+            vec![(16, "NewerVersionInstalled")],
+            vec![(16, "CA_WriteLicense"), (18, "NewerVersionInstalled")],
+        ] {
+            let list = of(&logs);
+            let main = list.iter().find(|x| x.1).unwrap();
+            assert_eq!(
+                (main.0.as_str(), main.2, main.3),
+                (CODE, Effect::None, Need::CheckFirst),
+                "{list:?}"
+            );
+            assert!(main.4.contains("newer version"), "{}", main.4);
+            assert!(list.iter().any(|x| x.0 == NEWER && !x.1));
+            assert!(list.iter().all(|x| x.3 == Need::CheckFirst), "{list:?}");
+        }
+        // it is the main finding itself
+        let days = [16, 18, 20].map(|d| (d, "NewerVersionInstalled"));
+        let list = of(&days);
+        assert!(list.iter().any(|x| x.0 == NEWER && x.1), "{list:?}");
+        assert!(list.iter().all(|x| x.3 == Need::CheckFirst), "{list:?}");
+        // the last attempt failed for another reason
+        let list = of(&[(16, "NewerVersionInstalled"), (20, "CA_WriteLicense")]);
+        let main = list.iter().find(|x| x.1).unwrap();
+        assert_eq!((main.2, main.3), (Effect::Blocks, Need::Yes), "{list:?}");
+        assert!(main.4.contains("rolled back"), "{}", main.4);
+        // no log of the installer at all
+        let main = of(&[]).into_iter().find(|x| x.1).unwrap();
+        assert_eq!((main.2, main.3), (Effect::Blocks, Need::Yes));
     }
 
     /// Other codes are other failures, also between two equal ones.

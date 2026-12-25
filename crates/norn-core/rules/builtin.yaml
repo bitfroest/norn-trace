@@ -4,6 +4,9 @@
 
 - id: WIN32-EXIT-1603
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The app is not installed; until the cause in the installer log is removed, the next attempt will most likely fail the same way."
   installation: exit-code
   title: "Installation aborted with exit code 1603 (fatal error)"
   match:
@@ -23,6 +26,9 @@
 
 - id: WIN32-EXIT-1618
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "Intune tries again on its own; this needs you only if the next attempts end the same way."
   installation: exit-code
   title: "Another installation was in progress (1618)"
   match:
@@ -39,6 +45,9 @@
 
 - id: WIN32-EXIT-1638
   severity: blocker
+  effect: limited
+  action: check first
+  action_reason: "A version of the product is on the device already; find out which one is wanted before you remove anything."
   installation: exit-code
   title: "Another version of the product is already installed (1638)"
   match:
@@ -55,6 +64,9 @@
 
 - id: WIN32-EXIT-3010
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The installation succeeded; at most the next restart is missing."
   reason: "Success with a pending restart; only a problem if the restart never happens (see REBOOT-PENDING-3010)."
   title: "Installation succeeded, restart required (3010)"
   match:
@@ -71,6 +83,9 @@
 
 - id: WIN32-EXIT-1641
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The installation succeeded and started the restart itself."
   reason: "The installer initiated a restart itself; expected behavior if intended."
   title: "Installer initiated a restart (1641)"
   match:
@@ -87,6 +102,9 @@
 
 - id: WIN32-EXIT-UNMAPPED
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "Intune counts the installation as failed until the cause is removed or the exit code is listed in the app."
   installation: agent
   title: "Unmapped exit code: Intune treats the installation as failed"
   match:
@@ -102,6 +120,9 @@
 
 - id: PSADT-EXIT-60001
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The deployment script stopped with an error, so the app is not installed."
   installation: toolkit
   title: "PSAppDeployToolkit: error in the deploy script (60001)"
   match:
@@ -117,6 +138,9 @@
 
 - id: PSADT-EXIT-FAILED
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The deployment package ended with an error, so the app is not installed."
   installation: toolkit
   title: "PSAppDeployToolkit reports a failed run"
   match:
@@ -133,6 +157,9 @@
 
 - id: MSI-RETURN-VALUE-3
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "A step of the installer failed and the installation was rolled back."
   installation: action
   title: "MSI action failed (Return value 3)"
   match:
@@ -148,6 +175,9 @@
 
 - id: MSI-NEWER-VERSION
   severity: blocker
+  effect: none
+  action: check first
+  action_reason: "A newer version is on the device already, so nothing has to be repaired there; check only whether the older one should still be assigned."
   installation: action
   detector: msi_newer_version
   title: "Installation stopped: a newer version is already installed"
@@ -159,6 +189,9 @@
 
 - id: INSTALL-NOT-DETECTED
   severity: blocker
+  effect: limited
+  action: "yes"
+  action_reason: "Intune does not find the app after its installation and keeps counting it as failed until the detection rule fits."
   installation: detection
   title: "App not detected after installation (0x87D1041C)"
   match:
@@ -174,6 +207,9 @@
 
 - id: CODE-87D13B9F
   severity: context
+  effect: unknown
+  action: "no"
+  action_reason: "The code has no documented meaning for Windows and asks for nothing by itself."
   reason: "Microsoft documents this code only for iOS/iPadOS (VPP update available); no meaning is documented for Windows apps."
   title: "Code 0x87D13B9F reported"
   match:
@@ -188,6 +224,9 @@
 
 - id: FILE-NOT-FOUND
   severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "The code alone does not show whether anything is missing; the line says which operation it was."
   title: "File not found (0x80070002)"
   match:
     regex: '(?i)(0x80070002|-2147024894)'
@@ -205,6 +244,9 @@
 
 - id: MSI-FILE-NOT-FOUND
   severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "It matters only if the same installation failed; the end of its log tells."
   title: "A step inside an installer did not find a file or command (0x80070002)"
   match:
     regex: '(?i)(0x80070002|-2147024894)'
@@ -223,6 +265,9 @@
 
 - id: NOISE-NGEN-DEPENDENCY
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message of the .NET precompilation."
   reason: "Nothing to do: while precompiling .NET assemblies, ngen names every optional reference it cannot load. The program is installed and compiles the part at run time."
   title: ".NET precompilation: optional assembly not found"
   match:
@@ -238,6 +283,9 @@
 
 - id: NOISE-IME-ETW-PERMISSION
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message at the start of the agent."
   reason: "Nothing to do: at its start the IME clears the permissions of its own trace provider; on a new device there are none yet."
   title: "IME: no permissions on its trace provider to remove"
   match:
@@ -251,6 +299,9 @@
 
 - id: ACCESS-DENIED
   severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "The code alone does not show what was refused; the line says which operation it was."
   title: "Access denied (0x80070005)"
   match:
     regex: '(?i)(0x80070005|-2147024891|access (is )?denied|UnauthorizedAccessException)'
@@ -268,6 +319,9 @@
 
 - id: DISK-FULL
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "Without free space no download and no installation can succeed."
   title: "Not enough disk space"
   match:
     regex: '(?i)(0x80070070|-2147024784|ERROR_DISK_FULL|not enough (disk )?space|insufficient (disk )?space)'
@@ -283,6 +337,9 @@
 
 - id: DOWNLOAD-ERROR
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The content of the app does not reach the device, so it cannot be installed."
   title: "Download of app content failed"
   match:
     regex: '(?i)("NewValue":"ErrorDownloadingContent"|download (failed|error)|failed to download)'
@@ -299,6 +356,9 @@
 
 - id: DOWNLOAD-HASH-MISMATCH
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The content that arrives is not the published one, so the app is not installed."
   title: "Download hash validation failed"
   match:
     regex: '(?i)(hash (validation|verification|check) (fail|did not pass|mismatch)|hash mismatch|hash doesn.?t match|failed to verify (the )?hash)'
@@ -316,6 +376,9 @@
 
 - id: DOWNLOAD-TIMEOUT
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "The agent tries again on its own; this needs you only if it goes on with a working connection."
   title: "Network timeout during download"
   match:
     regex: '(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT|download[^\n]{0,60}(timed out|timeout reached))'
@@ -332,6 +395,9 @@
 
 - id: NETWORK-TIMEOUT
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The service tries again on its own."
   reason: "A service of Windows got no answer in time and tries again on its own. It matters when it goes on, or when other findings show the same connection problem."
   title: "A service did not answer in time (0x80072EE2)"
   match:
@@ -352,6 +418,9 @@
 
 - id: MDM-SYNC-NETWORK
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "Without a connection the device gets no policies; if it was only offline or asleep, nothing has to be done."
   title: "MDM sync: no connection to the Intune service"
   match:
     source: '^evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider'
@@ -370,6 +439,9 @@
 
 - id: INSTALL-TIMEOUT
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The installer was stopped before it was done, so the app is not installed."
   title: "Installer exceeded the time limit"
   match:
     # The installer itself must be what timed out: a phase tag like "[Install] ::"
@@ -387,6 +459,9 @@
 
 - id: PSADT-STEP-TIMEOUT
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "One step took too long; whether it mattered shows in the exit code of the package, which has a finding of its own."
   reason: "One step inside a deployment script took too long; this is not the time limit of the installer. The exit code of the package tells whether it mattered."
   title: "A step of a deployment script timed out"
   match:
@@ -404,6 +479,9 @@
 
 - id: SCRIPT-TIMEOUT
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The script was stopped before it was done, so it has no result."
   title: "Script exceeded the time limit"
   match:
     regex: '(?i)(script|powershell|agent ?executor)[^\n]{0,80}(timed out|time-?out (reached|expired|occurred)|timeout exceeded)'
@@ -419,6 +497,9 @@
 
 - id: SCRIPT-32BIT
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "This is a setting and no error."
   reason: "Not an error, but a common cause of 'registry value not found' or wrong paths."
   title: "Script runs as a 32-bit process on 64-bit Windows"
   match:
@@ -433,6 +514,9 @@
 
 - id: SCRIPT-SIGNATURE-POLICY
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The script does not run at all until it is signed or the policy allows it."
   title: "Script blocked by signature or execution policy"
   match:
     regex: '(?i)(is not digitally signed|running scripts is disabled|execution of scripts is disabled|PSSecurityException|UnauthorizedAccess.*about_Execution_Policies)'
@@ -449,6 +533,9 @@
 
 - id: REQUIREMENT-NOT-MET
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The app is not meant for this device by its own requirement rule."
   reason: "Intended behavior when the requirement is set deliberately; explains the 'Not applicable' status."
   title: "Requirement rule not met: app will not be installed"
   match:
@@ -463,6 +550,9 @@
 
 - id: DETECTION-ERROR
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "The state of the app is not known; the next check often gives a result."
   title: "Detection failed (state could not be determined)"
   match:
     regex: '(?i)Detection for policy with id: [0-9a-f-]{36} resulted in action status: Failed'
@@ -477,6 +567,9 @@
 
 - id: WINGET-ERROR
   severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "The meaning depends on the code; look it up before you change anything."
   title: "WinGet reports an error code"
   match:
     regex: '(?i)(APPINSTALLER_CLI_ERROR_[A-Z_]+|0x8A15[0-9A-F]{4})'
@@ -490,6 +583,9 @@
 
 - id: ENROLL-DEVICE-NOT-SUPPORTED
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The device cannot enroll as long as the restriction applies to it."
   title: "Enrollment rejected: platform/version not supported (0x80180014)"
   match:
     regex: '(?i)(0x80180014|-2145910764|80180014)'
@@ -505,6 +601,9 @@
 
 - id: ENROLL-AUTO-MDM-FAILED
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The device is not managed until the sign-in name or the MDM user scope is corrected."
   title: "Automatic MDM enrollment failed (0x8018002B)"
   match:
     regex: '(?i)(0x8018002B|-2145910741|Auto MDM Enroll: Failed)'
@@ -518,6 +617,9 @@
 
 - id: ENROLL-ALREADY-ENROLLED
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "On a device that is managed as intended this needs nothing; otherwise the old enrollment is in the way."
   title: "Device is already enrolled (0x8018000A / 0x8007064C)"
   match:
     regex: '(?i)(0x8018000A|-2145910774|0x8007064C|-2147023284)'
@@ -532,6 +634,9 @@
 
 - id: ENROLL-USER-LICENSE
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The user cannot enroll a device without a valid license."
   title: "User license blocks enrollment (0x80180018)"
   match:
     regex: '(?i)(0x80180018|-2145910760)'
@@ -545,6 +650,9 @@
 
 - id: ENROLL-MDM-BLOCKED
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The device cannot enroll as long as MDM is blocked on it."
   title: "MDM is blocked on the device (0x80180026)"
   match:
     regex: '(?i)(0x80180026|-2145910746)'
@@ -558,6 +666,9 @@
 
 - id: AUTOPILOT-TPM
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The deployment stops here until the TPM meets the requirements or another mode is used."
   title: "Autopilot: securing hardware failed (0x800705B4)"
   match:
     regex: '(?i)(Securing your hardware \(Failed: 0x800705b4\)|0x800705B4[^\n]{0,80}(TPM|attestation|self-?deploy)|(TPM|attestation)[^\n]{0,80}0x800705B4)'
@@ -571,6 +682,9 @@
 
 - id: ESP-POLICY-PROVIDERS-TIMEOUT
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The setup of the device stopped here, and what kept the provider from reporting has to be removed first."
   rank: 5
   follows:
     rules: [HOTPATCH-MSI-C0000099, MSI-EVENTLOG-ERROR]
@@ -590,6 +704,9 @@
 
 - id: MSI-EVENTLOG-ERROR
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The product is not installed, and no later success is recorded."
   rank: 3
   title: "Windows Installer reports a failed installation (Application log)"
   match:
@@ -609,6 +726,9 @@
 
 - id: ESP-TIMEOUT
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The setup of the device stopped before all apps and policies were there."
   title: "Enrollment Status Page: timeout"
   match:
     regex: '(?i)((enrollment status page|\bESP\b)[^\n]{0,80}(timed? ?out|time-?out (reached|expired|occurred)|exceeded)|EspTimeout)'
@@ -623,6 +743,9 @@
 
 - id: WU-ERROR
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The code matters only next to a failed scan, download or installation, which has a finding of its own."
   reason: "A code of Windows Update in a log line. It matters only if a scan, download or installation failed with the same code; norn-trace compares them."
   title: "Windows Update reports an error code"
   match:
@@ -641,6 +764,9 @@
 
 - id: IME-WEB-ERROR
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The agent repeats such requests on its own."
   reason: "Individual IME web errors are common and are retried; only clusters are noteworthy."
   title: "IME: web request to the Intune service failed"
   match:
@@ -659,6 +785,9 @@
 
 - id: ETL-WU-INSTALL-FAILED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The update is missing on the device, and no later success is recorded."
   title: "Windows Update (ETL): update installation failed"
   match:
     source: '^etl:'
@@ -682,6 +811,9 @@
 
 - id: WU-EVENT-INSTALL-FAILED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The update is missing on the device, and no later success is recorded."
   confidence: confirmed
   title: "Windows Update: installation of an update failed (System log)"
   match:
@@ -701,6 +833,9 @@
 
 - id: WU-EVENT-APP-IN-USE
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "Windows tries again on its own when the app is closed."
   confidence: confirmed
   reason: "A Store app could not be updated because it was open (0x80073D02). Windows tries again later."
   title: "Windows Update: Store app in use, update postponed"
@@ -718,6 +853,9 @@
 
 - id: ETL-WU-SCAN-FAILED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "As long as the scan fails, the device does not learn about new updates."
   title: "Windows Update (ETL): update scan failed"
   match:
     source: '^etl:'
@@ -742,6 +880,9 @@
 
 - id: ETL-WU-DOWNLOAD-FAILED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The update did not reach the device, and no later success is recorded."
   title: "Windows Update (ETL): download failed"
   match:
     source: '^etl:'
@@ -767,6 +908,9 @@
 
 - id: ETL-WU-SERVICE-STOP
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "Windows Update goes on with the work after the next start."
   reason: "0x8024001E means that the service or the device was shutting down while the call ran. Windows Update takes the work up again after the start; it is no fault of the download."
   title: "Windows Update (ETL): call ended because the service or Windows was stopping"
   match:
@@ -789,6 +933,9 @@
 
 - id: NOISE-WU-RESET-BLOCKS
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message before a download."
   reason: "Nothing to do: before a download Windows Update clears the leftover blocks of an earlier one; the folder of a new download does not exist yet."
   title: "Windows Update (ETL): no leftover blocks to clear"
   match:
@@ -804,6 +951,9 @@
 
 - id: ETL-WU-FAILED-CALL
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The call matters only next to a failed scan, download or installation, which has a finding of its own."
   reason: "The Windows Update Agent logs every internal call that returns an error, also the ones it expects and handles itself. Such a line matters only if a scan, download or installation failed with the same code; norn-trace compares them."
   title: "Windows Update (ETL): internal call failed"
   match:
@@ -824,6 +974,9 @@
 
 - id: ETL-USO-ERROR
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "The orchestrator tries again on its own; the findings of Windows Update show whether an update is missing."
   title: "Update Orchestrator (USO): an update action failed"
   match:
     source: '^etl:'
@@ -844,6 +997,9 @@
 
 - id: ETL-USO-INTERNAL
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The call matters only next to a failed update action, which has a finding of its own."
   reason: "FallbackError and ActivityError are the trace of internal calls, also of ones that were handled (0x80240024 means no updates were found). Such a line matters only if an update action failed with the same code; norn-trace compares them."
   title: "Update Orchestrator (USO): internal call returned an error"
   match:
@@ -866,6 +1022,9 @@
 
 - id: ETL-AUTOPILOT-ERROR
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "The setup with Autopilot reported this error next to a failed enrollment or provisioning."
   title: "Autopilot (ETL): error in the ModernDeployment flow"
   match:
     source: '^etl:'
@@ -891,6 +1050,9 @@
 
 - id: ETL-AUTOPILOT-INTERNAL
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "Such calls fail on healthy devices, too; a failed enrollment has a finding of its own."
   reason: "Trace of internal calls (FallbackError, ActivityError) or the TPM check for an optional key type (0x8007029C). They appear on devices that were set up long ago as well and do not show that Autopilot failed; a failed enrollment or provisioning has findings of its own."
   title: "Autopilot (ETL): internal call returned an error"
   match:
@@ -910,6 +1072,9 @@
 
 - id: NOISE-AUTOPILOT-JSON
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message of the Autopilot service."
   reason: "The Autopilot service logs every optional JSON value it does not find as a WIL failure (0x8007000D ERROR_INVALID_DATA from jsonhelpers.cpp/jsonreader.cpp); hundreds of these lines appear on healthy devices."
   title: "Autopilot (ETL): optional JSON value missing (WIL trace)"
   match:
@@ -927,6 +1092,9 @@
 
 - id: ETL-MDM-ERROR
   severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "The code and the policy in the line decide whether something is missing on the device."
   title: "MDM (ETL): DeviceManagement provider reports an error"
   match:
     source: '^etl:'
@@ -948,6 +1116,9 @@
 
 - id: ETL-MDM-USER-TOKEN
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "Without a signed-in user there is no token, and the device syncs without it."
   reason: "The MDM client asked for the token of the signed-in user and got none. Without a signed-in user (0x80070520) this is normal; the device token is separate. It is a hint only when it goes on while a user works."
   title: "MDM (ETL): no Entra user token for the sync"
   match:
@@ -967,6 +1138,9 @@
 
 - id: ETL-CSP-COMMAND-FAILED
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "One setting may not have reached the device; the line says which one and whether this Windows supports it."
   title: "MDM (ETL): CSP command failed (ConfigManager2)"
   match:
     source: '^etl:'
@@ -988,6 +1162,9 @@
 
 - id: ETL-CSP-READ
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The question whether a setting exists changes nothing on the device."
   reason: "Before it writes, the MDM client asks whether a setting exists; \"not found\" is the usual answer for one that is not configured. Only a failed write or command has a finding of its own."
   title: "MDM (ETL): a setting that was read does not exist"
   match:
@@ -1007,6 +1184,9 @@
 
 - id: ETL-EVENTS-LOST
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "This is a gap in the recording and no fault of the device."
   reason: "Lost ETW events leave gaps in the timeline but are not a device error themselves."
   title: "ETL: events lost during recording"
   match:
@@ -1023,6 +1203,9 @@
 
 - id: NOISE-STATE-TRANSITION
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message at the start of the agent."
   reason: "On startup the IME builds its state machine and logs every possible error transition; this is not an error that occurred."
   title: "IME state machine: transition definition"
   match:
@@ -1036,6 +1219,9 @@
 
 - id: NOISE-PROCESS-HANDLE
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message of the agent."
   reason: "The IME itself states that this does not affect the flow."
   title: "IME: process handle invalid (no impact)"
   match:
@@ -1049,6 +1235,9 @@
 
 - id: NOISE-COMGMT
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message on a device without ConfigMgr."
   reason: "Without a ConfigMgr client (Intune-only device), co-management is not available, as expected."
   title: "Co-management not available"
   match:
@@ -1062,6 +1251,9 @@
 
 - id: NOISE-TIME-PARSE
   severity: noise
+  effect: none
+  action: "no"
+  action_reason: "Known harmless message about an empty field."
   reason: "IME parser notice about an empty timestamp field; also occurs in runs with a successful installation."
   title: "IME: empty timestamp could not be parsed"
   match:
@@ -1077,6 +1269,9 @@
 
 - id: REBOOT-PENDING-3010
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The installation takes effect only after a restart, and none is recorded."
   detector: soft_reboot_without_reboot
   needs_sources: [system-log]
   title: "Restart pending after 3010"
@@ -1087,6 +1282,9 @@
 
 - id: HOTPATCH-MSI-C0000099
   severity: blocker
+  effect: blocks
+  action: "yes"
+  action_reason: "Programs that use the 32-bit Windows Installer fail on this device until the workaround or the fix is in place."
   rank: 10
   match:
     regex: '(?is)Hotpatching failed.{0,600}?NtStatus:\s*0xc0000099'
@@ -1108,6 +1306,9 @@
 
 - id: REBOOT-DURING-INSTALL
   severity: blocker
+  effect: blocks
+  action: check first
+  action_reason: "The agent tries again on its own; this needs you only if the app is still missing afterwards."
   detector: reboot_during_install
   needs_sources: [system-log]
   title: "Restart or service restart in the middle of an installation"
@@ -1119,6 +1320,9 @@
 
 - id: SCRIPT-STDERR
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The script reported an error and did not end with exit code 0, so it may not have done its work."
   detector: script_stderr
   title: "Script wrote errors and did not end with exit code 0"
   cause: "AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1. Where a remediation rule names the same script, the error output is evidence there and no finding of its own."
@@ -1128,6 +1332,9 @@
 
 - id: SCRIPT-STDERR-EXIT-0
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The script ended with exit code 0, and the agent takes that as success."
   reason: "Error output alone is no failure: the script ended with exit code 0."
   detector: script_stderr_exit_0
   title: "Script wrote to the error stream and ended with exit code 0"
@@ -1138,6 +1345,9 @@
 
 - id: REMEDIATION-FAILED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The remediation ran and the problem it is meant to solve is still there."
   detector: remediation_failed
   confidence: confirmed
   title: "Remediation did not fix the issue"
@@ -1148,6 +1358,9 @@
 
 - id: REMEDIATION-REPEATED-NONCOMPLIANCE
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "Something sets the state back between the runs, unless the script is meant to run every time."
   detector: remediation_repeated_set_back
   repeat: { count: 3 }
   title: "Remediation succeeds, but is needed again on the next run"
@@ -1158,6 +1371,9 @@
 
 - id: REMEDIATION-REPEATED-EFFECT-UNKNOWN
   severity: warning
+  effect: unknown
+  action: check first
+  action_reason: "The logs do not show whether the remediation has any effect."
   detector: remediation_repeated_unknown
   repeat: { count: 3 }
   confidence: possible
@@ -1169,6 +1385,9 @@
 
 - id: REMEDIATION-SCRIPT-ERROR
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The script does not work as written, so its result says nothing about the device."
   detector: remediation_script_error
   confidence: confirmed
   title: "Remediation script did not run properly"
@@ -1179,6 +1398,9 @@
 
 - id: REMEDIATION-FAILED-BEFORE
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "Only earlier runs failed; the last one has another result."
   reason: "Earlier runs only; the last run with a result has another state."
   detector: remediation_failed_before
   confidence: confirmed
@@ -1190,6 +1412,9 @@
 
 - id: DETECTION-AFTER-SUCCESS
   severity: blocker
+  effect: limited
+  action: "yes"
+  action_reason: "Intune does not find the app after its installation and keeps counting it as failed until the detection rule fits."
   installation: detection
   detector: detection_after_success
   title: "Installer reports success, but detection does not find the app"
@@ -1201,6 +1426,9 @@
 
 - id: APP-REPEATED-INSTALL
   severity: context
+  effect: limited
+  action: check first
+  action_reason: "The app gets installed, but once should be enough; the attempts show what removes it or why it is not found."
   reason: "Installed several times in a short time. That is no error by itself, but worth a look: normally one installation is enough."
   detector: app_repeated_install
   repeat: { count: 5, days: 7 }
@@ -1213,6 +1441,9 @@
 
 - id: APP-REPEATED-INSTALL-NOT-DETECTED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "Intune installs the app again and again until the detection rule fits."
   detector: app_repeated_not_detected
   repeat: { count: 5, days: 7 }
   resolved_by: { app: true }
@@ -1224,6 +1455,9 @@
 
 - id: APP-REPEATED-INSTALL-FAILURE
   severity: warning
+  effect: blocks
+  action: "yes"
+  action_reason: "The app is not installed, and one more attempt will not change that."
   detector: app_repeated_failure
   repeat: { count: 5, days: 7 }
   resolved_by: { app: true }
@@ -1236,6 +1470,9 @@
 
 - id: TIME-JUMP
   severity: warning
+  effect: none
+  action: check first
+  action_reason: "The order of the entries is uncertain here; whether the clock of the device is wrong has to be looked up."
   detector: time_jump
   title: "Time jump in a log source"
   confidence: possible
@@ -1246,6 +1483,9 @@
 
 - id: DSREG-NOT-JOINED
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "It is a fault only if this device is meant to be joined."
   detector: dsreg_not_joined
   title: "Device is neither Entra joined nor Entra hybrid joined"
   cause: "dsregcmd /status reports AzureAdJoined : NO. Without an Entra join, device-based Conditional Access and automatic MDM enrollment do not work."
@@ -1255,6 +1495,9 @@
 
 - id: DSREG-NO-PRT
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "Without the token single sign-on does not work for the user until the next good sign-in."
   detector: dsreg_no_prt
   title: "No Primary Refresh Token (PRT) for the user"
   cause: "dsregcmd /status reports AzureAdPrt : NO. Single sign-on and user-targeted Intune assignments may fail."
@@ -1264,6 +1507,9 @@
 
 - id: DSREG-NO-MDM
   severity: warning
+  effect: limited
+  action: check first
+  action_reason: "It is a fault only if this user or device is meant to be managed."
   detector: dsreg_no_mdm
   title: "No MDM URL in dsregcmd"
   confidence: possible
@@ -1274,6 +1520,9 @@
 
 - id: PMPC-INSTALL-FAILED
   severity: warning
+  effect: limited
+  action: "yes"
+  action_reason: "The installation failed, and the target version was not found again."
   detector: pmpc_install_failed
   confidence: confirmed
   title: "Patch My PC installation failed"
@@ -1284,6 +1533,9 @@
 
 - id: PMPC-INSTALL-FAILED-RESOLVED
   severity: context
+  effect: none
+  action: "no"
+  action_reason: "The app was installed or found again later."
   detector: pmpc_install_failed_resolved
   confidence: confirmed
   reason: "The installation failed once; the app was installed or found again later, so it is no current problem."

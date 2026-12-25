@@ -15,6 +15,11 @@ out = ["# Rules", "",
        "## Format", "", "```yaml",
        "- id: MY-RULE                 # unique; a rule in --rules DIR with the same id replaces the built-in one",
        "  severity: blocker           # blocker | warning | context | noise",
+       "  effect: limited             # none | limited | blocks | unknown: what it does to the device while it is",
+       "                               #   open (default: unknown)",
+       "  action: \"yes\"               # \"yes\" | \"no\" | check first: whether somebody has to do something while it is",
+       "                               #   open; without it: check first, for context and noise no",
+       "  action_reason: \"...\"       # why, in one sentence",
        "  rank: 0                     # optional: higher = listed first within the severity",
        "  subject: '(?i)Process:\\s*(\\S+)' # optional: capture group 1 names the affected thing in the title",
        "  correlate:                  # optional: attach events in a time window around each hit",
@@ -69,6 +74,8 @@ for r in rules:
     out.append("")
     if r.get("reason"):
         out.append(f"- Severity reason: {r['reason']}")
+    need = {True: "yes", False: "no"}.get(r.get("action"), r.get("action"))
+    out.append(f"- Effect: {r.get('effect', 'unknown')}. Action needed: {need or 'not said'}. {r.get('action_reason', '')}".rstrip())
     m = r.get("match") or {}
     if m.get("regex"):
         out.append(f"- Match: `{m['regex']}`")

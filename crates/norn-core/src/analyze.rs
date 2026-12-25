@@ -105,6 +105,8 @@ pub struct Hit {
     pub under: Option<usize>,
     /// The hit it belongs to, see [`crate::installs`].
     pub belongs_to: Option<usize>,
+    /// What it does to the device and whether it needs action.
+    pub rating: Option<crate::action::Rating>,
 }
 
 impl Hit {
@@ -124,6 +126,7 @@ impl Hit {
             also: Vec::new(),
             under: None,
             belongs_to: None,
+            rating: None,
         }
     }
     /// Every line of the finding: counted ones and those taken over.
@@ -837,6 +840,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         )
     });
     crate::installs::join(&rules, &attempts, &mut hits);
+    crate::action::apply(&rules, &attempts, &mut hits);
 
     let noise_hit: std::collections::HashSet<usize> = hits
         .iter()
@@ -1691,6 +1695,7 @@ pub(crate) fn judged(
     assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
     crate::msi::name_actions(&rules, &events, &mut hits);
     crate::installs::join(&rules, &attempts, &mut hits);
+    crate::action::apply(&rules, &attempts, &mut hits);
     (rules, events, hits)
 }
 

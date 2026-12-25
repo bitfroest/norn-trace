@@ -9,6 +9,11 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
 ```yaml
 - id: MY-RULE                 # unique; a rule in --rules DIR with the same id replaces the built-in one
   severity: blocker           # blocker | warning | context | noise
+  effect: limited             # none | limited | blocks | unknown: what it does to the device while it is
+                               #   open (default: unknown)
+  action: "yes"               # "yes" | "no" | check first: whether somebody has to do something while it is
+                               #   open; without it: check first, for context and noise no
+  action_reason: "..."       # why, in one sentence
   rank: 0                     # optional: higher = listed first within the severity
   subject: '(?i)Process:\s*(\S+)' # optional: capture group 1 names the affected thing in the title
   correlate:                  # optional: attach events in a time window around each hit
@@ -66,6 +71,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Autopilot: securing hardware failed (0x800705B4)**
 
+- Effect: blocks. Action needed: yes. The deployment stops here until the TPM meets the requirements or another mode is used.
 - Match: `(?i)(Securing your hardware \(Failed: 0x800705b4\)|0x800705B4[^\n]{0,80}(TPM|attestation|self-?deploy)|(TPM|attestation)[^\n]{0,80}0x800705B4)`
 - Cause: According to Microsoft, the device does not meet the requirements for self-deploying mode (physical TPM 2.0, supported Windows version).
 - Fix: Check TPM version and state (tpm.msc); virtual TPMs and TPM 1.2 do not work with self-deploying mode.
@@ -75,6 +81,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Installer reports success, but detection does not find the app**
 
+- Effect: limited. Action needed: yes. Intune does not find the app after its installation and keeps counting it as failed until the detection rule fits.
 - Failed installation: detection
 - Detector: `detection_after_success`
 - Cause: The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C.
@@ -85,6 +92,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Not enough disk space**
 
+- Effect: blocks. Action needed: yes. Without free space no download and no installation can succeed.
 - Match: `(?i)(0x80070070|-2147024784|ERROR_DISK_FULL|not enough (disk )?space|insufficient (disk )?space)`
 - Cause: ERROR_DISK_FULL: not enough space on the disk for download, extraction or installation.
 - Fix: Check free space on C: (IMECache and content staging need about twice the package size).
@@ -94,6 +102,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Download of app content failed**
 
+- Effect: blocks. Action needed: yes. The content of the app does not reach the device, so it cannot be installed.
 - Match: `(?i)("NewValue":"ErrorDownloadingContent"|download (failed|error)|failed to download)`
 - Not: `(?i)Adding new state transition`
 - Source: `(?i)^(appworkload|intunemanagementextension|appactionprocessor)$`
@@ -105,6 +114,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Download hash validation failed**
 
+- Effect: blocks. Action needed: yes. The content that arrives is not the published one, so the app is not installed.
 - Match: `(?i)(hash (validation|verification|check) (fail|did not pass|mismatch)|hash mismatch|hash doesn.?t match|failed to verify (the )?hash)`
 - Source: `(?i)^(appworkload|intunemanagementextension|appactionprocessor)$`
 - Cause: The downloaded content does not match the expected hash: corrupted or modified download (proxy, SSL inspection, cache).
@@ -115,6 +125,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Automatic MDM enrollment failed (0x8018002B)**
 
+- Effect: blocks. Action needed: yes. The device is not managed until the sign-in name or the MDM user scope is corrected.
 - Match: `(?i)(0x8018002B|-2145910741|Auto MDM Enroll: Failed)`
 - Cause: According to Microsoft: the UPN contains an unverified or non-routable domain (e.g. .local), or the MDM user scope is set to 'None'.
 - Fix: Set the users' UPN suffix to a verified domain; check the MDM user scope in Entra ID (Mobility (MDM and WIP)).
@@ -124,6 +135,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Enrollment rejected: platform/version not supported (0x80180014)**
 
+- Effect: blocks. Action needed: yes. The device cannot enroll as long as the restriction applies to it.
 - Match: `(?i)(0x80180014|-2145910764|80180014)`
 - Cause: MENROLL_E_DEVICENOTSUPPORTED. According to Intune troubleshooting, this usually means Windows (MDM) enrollment is not allowed in the tenant's enrollment restrictions.
 - Fix: Intune admin center: Devices > Enrollment restrictions > Device platform restriction > Platform settings: allow Windows (MDM).
@@ -134,6 +146,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **MDM is blocked on the device (0x80180026)**
 
+- Effect: blocks. Action needed: yes. The device cannot enroll as long as MDM is blocked on it.
 - Match: `(?i)(0x80180026|-2145910746)`
 - Cause: MENROLL_E_DEVICE_MANAGEMENT_BLOCKED: MDM was blocked, possibly by Group Policy.
 - Fix: Check the GPO 'Disable MDM Enrollment' or comparable settings.
@@ -143,6 +156,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **User license blocks enrollment (0x80180018)**
 
+- Effect: blocks. Action needed: yes. The user cannot enroll a device without a valid license.
 - Match: `(?i)(0x80180018|-2145910760)`
 - Cause: MENROLL_E_USERLICENSE: 'The license of user is in bad state blocking enrollment.'
 - Fix: Check the user's Intune license in Entra ID and assign one if missing.
@@ -152,6 +166,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **ESP device preparation: policy providers did not report in time**
 
+- Effect: blocks. Action needed: yes. The setup of the device stopped here, and what kept the provider from reporting has to be removed first.
 - Match: `(?i)(PolicyProvidersInstallation_TimedOut|Timed out waiting for all policy providers)`
 - Cause: During ESP device preparation Windows waits until every policy provider (typically the Intune Management Extension/Sidecar, which installs itself as an MSI) has reported its list of policies. One of them did not report within the time limit (errorCode 2147943860 = 0x800705B4, timeout). This is not an installer timeout: usually the IME could not be installed or started. If the finding title names an earlier root cause (e.g. HOTPATCH-MSI-C0000099 or MSI-EVENTLOG-ERROR), that one came first.
 - Fix: Fix the earlier MSI/IME failure first (see the named root cause; Application log MsiInstaller events, IntuneManagementExtension.log), then reset/retry the device. Check that the IME can be installed (no MSI blocker, network to the Intune endpoints).
@@ -162,6 +177,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Enrollment Status Page: timeout**
 
+- Effect: blocks. Action needed: yes. The setup of the device stopped before all apps and policies were there.
 - Match: `(?i)((enrollment status page|\bESP\b)[^\n]{0,80}(timed? ?out|time-?out (reached|expired|occurred)|exceeded)|EspTimeout)`
 - Not: `(?i)(ESPTimeOutValue|Retrieving the ESP Timeout|ESP Timeout (value|successfully))`
 - Cause: The ESP reached its time limit before all tracked apps/policies had finished.
@@ -172,6 +188,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Autopilot (ETL): error in the ModernDeployment flow**
 
+- Effect: blocks. Action needed: yes. The setup with Autopilot reported this error next to a failed enrollment or provisioning.
 - Match: `(?i)\b(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}`
 - Not: `(?i)(0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp|FallbackError|ActivityError|0x8007029C)`
 - Source: `^etl:`
@@ -184,6 +201,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)**
 
+- Effect: blocks. Action needed: yes. Programs that use the 32-bit Windows Installer fail on this device until the workaround or the fix is in place.
 - Match: `(?is)Hotpatching failed.{0,600}?NtStatus:\s*0xc0000099`
 - Cause: The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error.
 - Fix: Microsoft workaround for KB5132043: set HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix.
@@ -194,6 +212,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **App not detected after installation (0x87D1041C)**
 
+- Effect: limited. Action needed: yes. Intune does not find the app after its installation and keeps counting it as failed until the detection rule fits.
 - Match: `(?i)(0x87D1041C|-2016345060)`
 - Failed installation: detection
 - Cause: Intune: 'The application was not detected after installation completed successfully.' The installer reported success, but the detection rule does not find the app.
@@ -204,6 +223,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Installer exceeded the time limit**
 
+- Effect: blocks. Action needed: yes. The installer was stopped before it was done, so the app is not installed.
 - Match: `(?i)(\binstall(er|ation)?\b[^\n\]\[:]{0,60}\b(timed out|time-?out (reached|expired|occurred))|\binstaller process (has )?timed out|^\[Win32App\][^\n]{0,60}process (has )?timed out)`
 - Not: `(?i)(timeout milliseconds|PolicyProvidersInstallation_TimedOut|waiting for all policy providers|falling back|fallback|retrying)`
 - Cause: The installer ran longer than the allowed installation time (default 60 minutes) and was terminated.
@@ -214,6 +234,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Windows Installer reports a failed installation (Application log)**
 
+- Effect: blocks. Action needed: yes. The product is not installed, and no later success is recorded.
 - Match: `(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)`
 - Not: `(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);`
 - Source: `^evtx:application`
@@ -226,6 +247,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Installation stopped: a newer version is already installed**
 
+- Effect: none. Action needed: check first. A newer version is on the device already, so nothing has to be repaired there; check only whether the older one should still be assigned.
 - Failed installation: action
 - Detector: `msi_newer_version`
 - Cause: The Windows Installer package stopped because it found a newer version of the product. Without the message of the installer this follows from the name of the failed action only, and the vendor chooses that name.
@@ -236,6 +258,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **MSI action failed (Return value 3)**
 
+- Effect: blocks. Action needed: yes. A step of the installer failed and the installation was rolled back.
 - Match: `(?:Return value|Rückgabewert) 3\b`
 - Failed installation: action
 - Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation and quotes the message of the installer right before it, if there is one; else the lines before it show why. The 3 is the result of the action (failed), not an error code.
@@ -246,6 +269,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **PSAppDeployToolkit: error in the deploy script (60001)**
 
+- Effect: blocks. Action needed: yes. The deployment script stopped with an error, so the app is not installed.
 - Match: `(?i)(exit code \[60001\]|lpExitCode[: ]+60001\b|lpExitCode: 60001 of app)`
 - Failed installation: toolkit
 - Cause: PSADT exit code 60001: 'An error occurred in Invoke-AppDeployToolkit.ps1. Check your script syntax use.' The deploy script aborted with an exception.
@@ -256,6 +280,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **PSAppDeployToolkit reports a failed run**
 
+- Effect: blocks. Action needed: yes. The deployment package ended with an error, so the app is not installed.
 - Match: `(?i)\b(installation|uninstallation|repair|deployment|install|uninstall)\s+(failed|completed)(\s+in\s+\[[\d.,]+\]\s+seconds)?\s+with exit code \[(-?[1-9]\d*)\]`
 - Not: `(?i)exit code \[(3010|1641|60001)\]`
 - Failed installation: toolkit
@@ -267,6 +292,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Restart or service restart in the middle of an installation**
 
+- Effect: blocks. Action needed: check first. The agent tries again on its own; this needs you only if the app is still missing afterwards.
 - Detector: `reboot_during_install`
 - Cause: A system boot or IME restart occurred between the start of an installer and its result. The installation result was lost; the IME will retry later.
 - Fix: Check what triggered the restart (event 1074) and whether an installer restarts the device itself (exit 1641); reconcile maintenance windows/restart policies.
@@ -276,6 +302,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Script blocked by signature or execution policy**
 
+- Effect: blocks. Action needed: yes. The script does not run at all until it is signed or the policy allows it.
 - Match: `(?i)(is not digitally signed|running scripts is disabled|execution of scripts is disabled|PSSecurityException|UnauthorizedAccess.*about_Execution_Policies)`
 - Not: `(?i)SOFTWARE RESTRICTION POLICY`
 - Source: `(?i)^(agentexecutor|healthscripts|intunemanagementextension|appworkload|psadt)$`
@@ -287,6 +314,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Script exceeded the time limit**
 
+- Effect: blocks. Action needed: yes. The script was stopped before it was done, so it has no result.
 - Match: `(?i)(script|powershell|agent ?executor)[^\n]{0,80}(timed out|time-?out (reached|expired|occurred)|timeout exceeded)`
 - Not: `(?i)(timeout milliseconds|\.timeout\b|TimeoutFilePath)`
 - Source: `(?i)(agentexecutor|healthscripts|intunemanagementextension|appworkload|sensor)`
@@ -298,6 +326,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Installation aborted with exit code 1603 (fatal error)**
 
+- Effect: blocks. Action needed: yes. The app is not installed; until the cause in the installer log is removed, the next attempt will most likely fail the same way.
 - Match: `(?i)(lpExitCode[: ]+1603\b|error status: 1603\b|exit code \[1603\]|lpExitCode: 1603 of app)`
 - Failed installation: exit-code
 - Cause: Windows Installer reports ERROR_INSTALL_FAILURE: a fatal error occurred during installation. Common causes: missing prerequisite, a running process locking files, missing permissions in SYSTEM context, a failed custom action.
@@ -308,6 +337,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Another version of the product is already installed (1638)**
 
+- Effect: limited. Action needed: check first. A version of the product is on the device already; find out which one is wanted before you remove anything.
 - Match: `(?i)(lpExitCode[: ]+1638\b|error status: 1638\b|exit code \[1638\])`
 - Failed installation: exit-code
 - Cause: ERROR_PRODUCT_VERSION: another version of this product is already installed; a side-by-side or downgrade installation is not possible.
@@ -318,6 +348,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Unmapped exit code: Intune treats the installation as failed**
 
+- Effect: blocks. Action needed: yes. Intune counts the installation as failed until the cause is removed or the exit code is listed in the app.
 - Match: `(?i)Admin did NOT set mapping for lpExitCode: ?(-?\d+)`
 - Failed installation: agent
 - Cause: The installer exited with a code that is not listed in the app's return codes. The IME then sets the status to 'Error' (Setting enforcementState as: Error … without mapping).
@@ -328,6 +359,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Access denied (0x80070005)**
 
+- Effect: unknown. Action needed: check first. The code alone does not show what was refused; the line says which operation it was.
 - Match: `(?i)(0x80070005|-2147024891|access (is )?denied|UnauthorizedAccessException)`
 - Not: `(?i)pending delete until reboot`
 - Source: `(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|msi|registry)$`
@@ -339,6 +371,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **App installation fails again and again with the same error**
 
+- Effect: blocks. Action needed: yes. The app is not installed, and one more attempt will not change that.
 - Detector: `app_repeated_failure`
 - Cause: Every installation of the series ended with the same error. Another attempt alone will not change that.
 - Fix: Look up the exit code in the documentation of the installer and read its log. Until the reason is found, consider taking the assignment back: every attempt downloads and starts the installer again.
@@ -348,6 +381,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **App is installed again and again and never detected afterwards**
 
+- Effect: limited. Action needed: yes. Intune installs the app again and again until the detection rule fits.
 - Detector: `app_repeated_not_detected`
 - Cause: Every installation ended with success, and the detection right after it did not find the app. Intune therefore installs it again. Usually the detection rule does not fit what the installer does.
 - Fix: Compare the detection rule with the result of the installation on the device: path, version, registry view (32/64-bit), user or system context.
@@ -357,6 +391,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Detection failed (state could not be determined)**
 
+- Effect: limited. Action needed: check first. The state of the app is not known; the next check often gives a result.
 - Match: `(?i)Detection for policy with id: [0-9a-f-]{36} resulted in action status: Failed`
 - Cause: The app's detection did not complete; the state remains 'NotComputed'. For WinGet apps the Store/WinGet source is often unreachable.
 - Fix: Check the related WinGet or detection script lines in the timeline; for WinGet, verify that the Store source is reachable.
@@ -366,6 +401,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Network timeout during download**
 
+- Effect: limited. Action needed: check first. The agent tries again on its own; this needs you only if it goes on with a working connection.
 - Match: `(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT|download[^\n]{0,60}(timed out|timeout reached))`
 - Source: `(?i)^(appworkload|intunemanagementextension|appactionprocessor|psadt|etl:windowsupdate|etl:updatesessionorchestration)`
 - Cause: The connection to the download server timed out (WinINet 12002).
@@ -376,6 +412,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **No MDM URL in dsregcmd**
 
+- Effect: limited. Action needed: check first. It is a fault only if this user or device is meant to be managed.
 - Detector: `dsreg_no_mdm`
 - Cause: dsregcmd /status shows no MdmUrl: the tenant does not provide an MDM enrollment URL for this user/device (MDM user scope, license).
 - Fix: Entra ID > Mobility (MDM and WIP) > Microsoft Intune: check the MDM user scope.
@@ -385,6 +422,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **No Primary Refresh Token (PRT) for the user**
 
+- Effect: limited. Action needed: yes. Without the token single sign-on does not work for the user until the next good sign-in.
 - Detector: `dsreg_no_prt`
 - Cause: dsregcmd /status reports AzureAdPrt : NO. Single sign-on and user-targeted Intune assignments may fail.
 - Fix: Have the user sign out and back in; run dsregcmd /status again as the user and read the diagnostic data in the SSO section.
@@ -394,6 +432,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Device is neither Entra joined nor Entra hybrid joined**
 
+- Effect: limited. Action needed: check first. It is a fault only if this device is meant to be joined.
 - Detector: `dsreg_not_joined`
 - Cause: dsregcmd /status reports AzureAdJoined : NO. Without an Entra join, device-based Conditional Access and automatic MDM enrollment do not work.
 - Fix: Check the join status and the events under Microsoft-Windows-User Device Registration.
@@ -403,6 +442,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Device is already enrolled (0x8018000A / 0x8007064C)**
 
+- Effect: limited. Action needed: check first. On a device that is managed as intended this needs nothing; otherwise the old enrollment is in the way.
 - Match: `(?i)(0x8018000A|-2145910774|0x8007064C|-2147023284)`
 - Cause: Another user has already enrolled the device or joined it to Entra ID, or an old enrollment is still present.
 - Fix: Remove the existing account under Settings > Accounts > Access work or school, then enroll again.
@@ -412,6 +452,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **MDM (ETL): CSP command failed (ConfigManager2)**
 
+- Effect: limited. Action needed: check first. One setting may not have reached the device; the line says which one and whether this Windows supports it.
 - Match: `(?i)\bResult=0x[8C][0-9A-F]{7}`
 - Not: `(?i)(ICSPNode_Get|ICSPNode_Move|CmdType=Get\b)`
 - Source: `^etl:`
@@ -424,6 +465,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **MDM (ETL): DeviceManagement provider reports an error**
 
+- Effect: unknown. Action needed: check first. The code and the policy in the line decide whether something is missing on the device.
 - Match: `(?i)\b(hresult|hr|result|error\w*|status)=0x[8C][0-9A-F]{7}`
 - Not: `\[EventID 224\]`
 - Source: `^etl:`
@@ -436,6 +478,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Update Orchestrator (USO): an update action failed**
 
+- Effect: limited. Action needed: check first. The orchestrator tries again on its own; the findings of Windows Update show whether an update is missing.
 - Match: `(?i)\bstate=\w*Failed\b[^\n]*\b(hr|hresult)=0x[8C][0-9A-F]{7}`
 - Source: `^etl:`
 - Cause: The Update Session Orchestrator (UsoSvc) finished an action on an update with an error; the state names the step.
@@ -447,6 +490,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Windows Update (ETL): download failed**
 
+- Effect: limited. Action needed: yes. The update did not reach the device, and no later success is recorded.
 - Match: `(?i)(download\w*[^\n]{0,160}\bfail(ed|ure)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Download\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})`
 - Not: `(\*FAILED\* \[0x|ResetPendingBlocks|0x8024001[Ee])`
 - Source: `^etl:`
@@ -459,6 +503,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Windows Update (ETL): update installation failed**
 
+- Effect: limited. Action needed: yes. The update is missing on the device, and no later success is recorded.
 - Match: `(?i)((install(ation)?|commit)[^\n]{0,160}\bfail(ed|ure|s)?\b[^\n]{0,160}0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· (InstallResult|DriverInstallResult|Commit|Install)\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult|extendedErrorResult|installResult)=0x[8C][0-9A-F]{7})`
 - Not: `\*FAILED\* \[0x`
 - Source: `^etl:`
@@ -471,6 +516,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Windows Update (ETL): update scan failed**
 
+- Effect: limited. Action needed: yes. As long as the scan fails, the device does not learn about new updates.
 - Match: `(?i)(\b(scan|search(ing)?|sync(hroniz\w+)?)\b[^\n]{0,120}\bfail(ed|ure)?\b[^\n]{0,120}0x[8C][0-9A-F]{7}|Exit code = 0x[8C][0-9A-F]{7}|Update\.Orchestrator[^\n]{0,120}· Scan\w*\b[^\n]{0,400}\b(hr|hresult|wilActivity\.hresult)=0x[8C][0-9A-F]{7})`
 - Not: `\*FAILED\* \[0x`
 - Source: `^etl:`
@@ -483,6 +529,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **File not found (0x80070002)**
 
+- Effect: unknown. Action needed: check first. The code alone does not show whether anything is missing; the line says which operation it was.
 - Match: `(?i)(0x80070002|-2147024894)`
 - Not: `(?i)(Failed to load dependency|FileNotFoundException: Could not load file or assembly|ETW provider)`
 - Source: `(?i)^(appworkload|intunemanagementextension|agentexecutor|appactionprocessor|healthscripts|psadt|registry)$`
@@ -494,6 +541,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **MDM sync: no connection to the Intune service**
 
+- Effect: limited. Action needed: check first. Without a connection the device gets no policies; if it was only offline or asleep, nothing has to be done.
 - Match: `(?i)Enterprise-Diagnostics-Provider/Sync[^\n]*HRESULT=0x80072[0-9a-f]{3}`
 - Source: `^evtx:microsoft-windows-devicemanagement-enterprise-diagnostics-provider`
 - Cause: The device did not reach the MDM service: no network, sleep, VPN or proxy at that time. During this time it got no policies and apps.
@@ -504,6 +552,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **A step inside an installer did not find a file or command (0x80070002)**
 
+- Effect: unknown. Action needed: check first. It matters only if the same installation failed; the end of its log tells.
 - Match: `(?i)(0x80070002|-2147024894)`
 - Not: `(?i)(Failed to load dependency|FileNotFoundException: Could not load file or assembly)`
 - Source: `^msi$`
@@ -515,6 +564,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Patch My PC installation failed**
 
+- Effect: limited. Action needed: yes. The installation failed, and the target version was not found again.
 - Detector: `pmpc_install_failed`
 - Cause: The Patch My PC ScriptRunner started the installer and it ended with an error. In the period of the logs no later installation of the app succeeded and the target version was not found again.
 - Fix: Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one. Repeat the installation as SYSTEM and check whether the previous version is still present.
@@ -524,6 +574,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Restart pending after 3010**
 
+- Effect: limited. Action needed: yes. The installation takes effect only after a restart, and none is recorded.
 - Detector: `soft_reboot_without_reboot`
 - Cause: An installation ended with 3010 (restart required), but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts.
 - Fix: Restart the device or check the restart grace period in Intune; also collect the System event log (6005/6006/1074) if it is missing.
@@ -533,6 +584,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Remediation did not fix the issue**
 
+- Effect: limited. Action needed: yes. The remediation ran and the problem it is meant to solve is still there.
 - Detector: `remediation_failed`
 - Cause: In the last run with a result the remediation script ended with an error, or the detection script after it still reports 'not compliant'. The count is the number of such runs in the logs.
 - Fix: Compare the output of the detection before and after the remediation (section Remediations): it names what is still wrong. Test both scripts together locally in the same context (System/User).
@@ -542,6 +594,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Remediation runs again and again, its effect is not in the logs**
 
+- Effect: unknown. Action needed: check first. The logs do not show whether the remediation has any effect.
 - Detector: `remediation_repeated_unknown`
 - Cause: The remediation ended with exit code 0 and the next run found the device not compliant again, several times in a row. The logs do not show enough detections right after it: whether the remediation had no effect or something set the state back later cannot be told.
 - Fix: Run the detection, the remediation and the detection again by hand in the same context (System/User) and compare the output. A script that is meant to run every time (not compliant on purpose) needs nothing.
@@ -551,6 +604,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Remediation succeeds, but is needed again on the next run**
 
+- Effect: limited. Action needed: check first. Something sets the state back between the runs, unless the script is meant to run every time.
 - Detector: `remediation_repeated_set_back`
 - Cause: The remediation ended with exit code 0 and the detection right after it was compliant, yet the next run found the device not compliant again, several times in a row. Either something sets the state back between the runs (a policy, another script, an application, the sign-in), or the detection checks something that does not last. The package does not prove which one.
 - Fix: Compare the output of the detection of two runs that follow each other: what has changed in between? Look for a policy or an app that writes the same setting. A script that is meant to run every time (not compliant on purpose) needs nothing.
@@ -560,6 +614,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Remediation script did not run properly**
 
+- Effect: limited. Action needed: yes. The script does not work as written, so its result says nothing about the device.
 - Detector: `remediation_script_error`
 - Cause: In the last run with a result a script of the remediation has a syntax error, its exit code could not be read, or the run ended with an error and no result. The compliance state in Intune then says nothing about the device: exit 1 of a script that cannot be parsed counts as 'not compliant'.
 - Fix: Open the script named in the evidence line and correct the error; for an unreadable result check whether the script cache (IMECache\HealthScripts) was removed during the run.
@@ -569,6 +624,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Script wrote errors and did not end with exit code 0**
 
+- Effect: limited. Action needed: yes. The script reported an error and did not end with exit code 0, so it may not have done its work.
 - Detector: `script_stderr`
 - Cause: AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1. Where a remediation rule names the same script, the error output is evidence there and no finding of its own.
 - Fix: Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit).
@@ -578,6 +634,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Time jump in a log source**
 
+- Effect: none. Action needed: check first. The order of the entries is uncertain here; whether the clock of the device is wrong has to be looked up.
 - Detector: `time_jump`
 - Cause: Consecutive entries of a source jump back in time by more than 90 minutes (clock correction, wrong time zone, BIOS clock), or entries lie in the future. Sequences around this point are unreliable. Backward jumps of up to 90 minutes (e.g. end of daylight saving time) are not reported.
 - Fix: Check the device's time synchronization (w32time) and time zone.
@@ -587,6 +644,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Another installation was in progress (1618)**
 
+- Effect: limited. Action needed: check first. Intune tries again on its own; this needs you only if the next attempts end the same way.
 - Match: `(?i)(lpExitCode[: ]+1618\b|error status: 1618\b|exit code \[1618\])`
 - Failed installation: exit-code
 - Cause: ERROR_INSTALL_ALREADY_RUNNING: another Windows Installer installation was active (e.g. Windows Update, another app or a user setup).
@@ -597,6 +655,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **WinGet reports an error code**
 
+- Effect: unknown. Action needed: check first. The meaning depends on the code; look it up before you change anything.
 - Match: `(?i)(APPINSTALLER_CLI_ERROR_[A-Z_]+|0x8A15[0-9A-F]{4})`
 - Cause: WinGet (App Installer) returned its own error code; see the code explanation for its meaning.
 - Fix: Read the code explanation; check the WinGet logs (%TEMP%\winget, DiagOutputDir).
@@ -606,6 +665,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 **Windows Update: installation of an update failed (System log)**
 
+- Effect: limited. Action needed: yes. The update is missing on the device, and no later success is recorded.
 - Match: `\[EventID 20\] Microsoft-Windows-WindowsUpdateClient`
 - Not: `(?i)errorCode=0x80073d02`
 - Source: `^evtx:system`
@@ -618,6 +678,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **App is installed again and again**
 
 - Severity reason: Installed several times in a short time. That is no error by itself, but worth a look: normally one installation is enough.
+- Effect: limited. Action needed: check first. The app gets installed, but once should be enough; the attempts show what removes it or why it is not found.
 - Detector: `app_repeated_install`
 - Cause: The installer ran several times within a few days for the same revision and the same session. Usual reasons: the app is removed or replaced in between (an updater, a second assignment, a user), the detection does not always find it, or somebody starts it again in the Company Portal. The package does not prove which one.
 - Fix: Look at the attempts of the app (section Apps): what does the detection before each installation say? Then compare the detection rule with the installed version and check for other assignments of the same product.
@@ -628,6 +689,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Code 0x87D13B9F reported**
 
 - Severity reason: Microsoft documents this code only for iOS/iPadOS (VPP update available); no meaning is documented for Windows apps.
+- Effect: unknown. Action needed: no. The code has no documented meaning for Windows and asks for nothing by itself.
 - Match: `(?i)(0x87D13B9F|-2016330849)`
 - Cause: According to Microsoft's table of app installation errors: 'The VPP App has an update available' (iOS/iPadOS).
 - Fix: On Windows devices, check the affected app's sequence in the timeline; the code alone does not explain a Windows error.
@@ -638,6 +700,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Autopilot (ETL): internal call returned an error**
 
 - Severity reason: Trace of internal calls (FallbackError, ActivityError) or the TPM check for an optional key type (0x8007029C). They appear on devices that were set up long ago as well and do not show that Autopilot failed; a failed enrollment or provisioning has findings of its own.
+- Effect: none. Action needed: no. Such calls fail on healthy devices, too; a failed enrollment has a finding of its own.
 - Match: `(?i)((FallbackError|ActivityError)[^\n]*(hresult|hr|result|error\w*)=0x[8C][0-9A-F]{7}|\b(hresult|hr|result|error\w*)=0x8007029C)`
 - Source: `^etl:`
 - Cause: Internal error path of the setup experience or of the TPM check.
@@ -649,6 +712,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **MDM (ETL): a setting that was read does not exist**
 
 - Severity reason: Before it writes, the MDM client asks whether a setting exists; "not found" is the usual answer for one that is not configured. Only a failed write or command has a finding of its own.
+- Effect: none. Action needed: no. The question whether a setting exists changes nothing on the device.
 - Match: `(?i)(ICSPNode_Get|CmdType=Get\b)[^\n]*\bResult=0x[8C][0-9A-F]{7}`
 - Source: `^etl:`
 - Cause: Read access of the MDM client to a CSP node.
@@ -660,6 +724,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **ETL: events lost during recording**
 
 - Severity reason: Lost ETW events leave gaps in the timeline but are not a device error themselves.
+- Effect: none. Action needed: no. This is a gap in the recording and no fault of the device.
 - Match: `lost during recording: [1-9]`
 - Source: `^etl:`
 - Cause: The ETW session could not write all events to its buffers (buffers full, file size limit reached).
@@ -671,6 +736,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **MDM (ETL): no Entra user token for the sync**
 
 - Severity reason: The MDM client asked for the token of the signed-in user and got none. Without a signed-in user (0x80070520) this is normal; the device token is separate. It is a hint only when it goes on while a user works.
+- Effect: none. Action needed: no. Without a signed-in user there is no token, and the device syncs without it.
 - Match: `\[EventID 224\][^\n]*HRESULT=0x[8C][0-9A-F]{7}`
 - Source: `^etl:`
 - Cause: No user token at that moment: nobody signed in (0x80070520) or the sign-in needs the user (0xCAA10001).
@@ -682,6 +748,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Update Orchestrator (USO): internal call returned an error**
 
 - Severity reason: FallbackError and ActivityError are the trace of internal calls, also of ones that were handled (0x80240024 means no updates were found). Such a line matters only if an update action failed with the same code; norn-trace compares them.
+- Effect: none. Action needed: no. The call matters only next to a failed update action, which has a finding of its own.
 - Match: `(?i)(FallbackError|ActivityError|Error\w*|Fail\w*)\b[^\n]{0,400}\b(wilResult\.hresult|hr|hresult|LastResult)=0x[8C][0-9A-F]{7}`
 - Not: `(?i)\bstate=\w*Failed\b`
 - Source: `^etl:`
@@ -694,6 +761,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Windows Update (ETL): internal call failed**
 
 - Severity reason: The Windows Update Agent logs every internal call that returns an error, also the ones it expects and handles itself. Such a line matters only if a scan, download or installation failed with the same code; norn-trace compares them.
+- Effect: none. Action needed: no. The call matters only next to a failed scan, download or installation, which has a finding of its own.
 - Match: `\*FAILED\* \[0x[8C][0-9A-F]{7}\]`
 - Not: `0x8024001E`
 - Source: `^etl:`
@@ -706,6 +774,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Windows Update (ETL): call ended because the service or Windows was stopping**
 
 - Severity reason: 0x8024001E means that the service or the device was shutting down while the call ran. Windows Update takes the work up again after the start; it is no fault of the download.
+- Effect: none. Action needed: no. Windows Update goes on with the work after the next start.
 - Match: `(?i)0x8024001E`
 - Source: `^etl:`
 - Cause: WU_E_SERVICE_STOP: the operation did not complete because the service or system was being shut down.
@@ -717,6 +786,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **IME: web request to the Intune service failed**
 
 - Severity reason: Individual IME web errors are common and are retried; only clusters are noteworthy.
+- Effect: none. Action needed: no. The agent repeats such requests on its own.
 - Match: `(?i)(Web Exception occurs when sending network request|Non-retriable web exception)`
 - Cause: The Intune Management Extension received an error from the service or could not reach it.
 - Fix: If it recurs, check network/proxy and reachability of the Intune endpoints.
@@ -727,6 +797,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **A service did not answer in time (0x80072EE2)**
 
 - Severity reason: A service of Windows got no answer in time and tries again on its own. It matters when it goes on, or when other findings show the same connection problem.
+- Effect: none. Action needed: no. The service tries again on its own.
 - Match: `(?i)(0x80072EE2|-2147012894|ERROR_INTERNET_TIMEOUT)`
 - Not: `(?i)Enterprise-Diagnostics-Provider/Sync`
 - Source: `^(evtx:|plain|text|defender|mp)`
@@ -739,6 +810,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Earlier Patch My PC installation failed, app found or installed again later**
 
 - Severity reason: The installation failed once; the app was installed or found again later, so it is no current problem.
+- Effect: none. Action needed: no. The app was installed or found again later.
 - Detector: `pmpc_install_failed_resolved`
 - Cause: The Patch My PC ScriptRunner ended an installation with an error; a later check or installation of the same app was successful.
 - Fix: Nothing to do now. If the app was reported missing in that period, compare the times with this run and with the checks after it.
@@ -749,6 +821,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **A step of a deployment script timed out**
 
 - Severity reason: One step inside a deployment script took too long; this is not the time limit of the installer. The exit code of the package tells whether it mattered.
+- Effect: none. Action needed: no. One step took too long; whether it mattered shows in the exit code of the package, which has a finding of its own.
 - Match: `(?i)\b(timed out|time-?out (reached|expired|occurred))\b`
 - Not: `(?i)(\binstall(er|ation)?\b[^\n\]\[:]{0,60}\b(timed out|time-?out (reached|expired|occurred))|installer process (has )?timed out)`
 - Source: `^psadt$`
@@ -761,6 +834,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Remediation failed in earlier runs**
 
 - Severity reason: Earlier runs only; the last run with a result has another state.
+- Effect: none. Action needed: no. Only earlier runs failed; the last one has another result.
 - Detector: `remediation_failed_before`
 - Cause: One or more earlier runs ended with a failed remediation, a script error or a timeout. The section Remediations shows the state of the last run and the history.
 - Fix: No action needed when the last run is compliant and the failure does not come back; otherwise compare the output of the failed runs.
@@ -771,6 +845,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Requirement rule not met: app will not be installed**
 
 - Severity reason: Intended behavior when the requirement is set deliberately; explains the 'Not applicable' status.
+- Effect: none. Action needed: no. The app is not meant for this device by its own requirement rule.
 - Match: `(?i)(result of requirementMet: False|applicability state: NotApplicable|applicability: NotApplicable)`
 - Cause: A requirement rule (script, registry, file, OS, architecture) is not met on this device.
 - Fix: If the app is expected on this device, check its requirement rules against the device.
@@ -781,6 +856,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Script runs as a 32-bit process on 64-bit Windows**
 
 - Severity reason: Not an error, but a common cause of 'registry value not found' or wrong paths.
+- Effect: none. Action needed: no. This is a setting and no error.
 - Match: `(?i)(runAs32BitOn64\s*=\s*True|RunAs32Bit:\s*1\b)`
 - Cause: The script runs in 32-bit PowerShell: access to HKLM\SOFTWARE is redirected to WOW6432Node and access to System32 to SysWOW64.
 - Fix: Set 'Run script as 32-bit process on 64-bit clients' to 'No' in the script or detection settings, or address paths via Sysnative/registry views.
@@ -791,6 +867,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Script wrote to the error stream and ended with exit code 0**
 
 - Severity reason: Error output alone is no failure: the script ended with exit code 0.
+- Effect: none. Action needed: no. The script ended with exit code 0, and the agent takes that as success.
 - Detector: `script_stderr_exit_0`
 - Cause: The script produced error output (stderr), but its exit code is 0. The IME takes the exit code as the result.
 - Fix: Read the error text in the evidence line: check that the script really reached its result and does not report 0 after an exception.
@@ -801,6 +878,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Installer initiated a restart (1641)**
 
 - Severity reason: The installer initiated a restart itself; expected behavior if intended.
+- Effect: none. Action needed: no. The installation succeeded and started the restart itself.
 - Match: `(?i)(lpExitCode[: ]+1641\b|error status: 1641\b|exit code \[1641\])`
 - Cause: ERROR_SUCCESS_REBOOT_INITIATED: the installer initiated a restart.
 - Fix: If unexpected: add REBOOT=ReallySuppress or /norestart to the install command and control restart behavior through Intune.
@@ -811,6 +889,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Installation succeeded, restart required (3010)**
 
 - Severity reason: Success with a pending restart; only a problem if the restart never happens (see REBOOT-PENDING-3010).
+- Effect: none. Action needed: no. The installation succeeded; at most the next restart is missing.
 - Match: `(?i)(lpExitCode[: ]+3010\b|error status: 3010\b|exit code \[3010\])`
 - Cause: ERROR_SUCCESS_REBOOT_REQUIRED: the installation succeeded but only takes effect after a restart.
 - Fix: If the restart is still pending, restart the device. Otherwise nothing to do; to change the behaviour check the app's restart settings in Intune (Device restart behavior; return code 3010 = Soft reboot).
@@ -821,6 +900,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Windows Update reports an error code**
 
 - Severity reason: A code of Windows Update in a log line. It matters only if a scan, download or installation failed with the same code; norn-trace compares them.
+- Effect: none. Action needed: no. The code matters only next to a failed scan, download or installation, which has a finding of its own.
 - Match: `(?i)\b0x8024[0-9A-F]{4}\b`
 - Not: `(?i)(0x8024001E|\*FAILED\* \[0x|\[EventID 20\] Microsoft-Windows-WindowsUpdateClient)`
 - Cause: Windows Update Agent code; its text stands below.
@@ -832,6 +912,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Windows Update: Store app in use, update postponed**
 
 - Severity reason: A Store app could not be updated because it was open (0x80073D02). Windows tries again later.
+- Effect: none. Action needed: no. Windows tries again on its own when the app is closed.
 - Match: `(?i)\[EventID 20\] Microsoft-Windows-WindowsUpdateClient[^\n]*errorCode=0x80073d02`
 - Source: `^evtx:system`
 - Cause: ERROR_PACKAGES_IN_USE: files of the app were in use.
@@ -843,6 +924,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Autopilot (ETL): optional JSON value missing (WIL trace)**
 
 - Severity reason: The Autopilot service logs every optional JSON value it does not find as a WIL failure (0x8007000D ERROR_INVALID_DATA from jsonhelpers.cpp/jsonreader.cpp); hundreds of these lines appear on healthy devices.
+- Effect: none. Action needed: no. Known harmless message of the Autopilot service.
 - Match: `(?i)0x8007000D[^\n]{0,40}File=[^\n]{0,200}\\json(helpers|reader)\.cpp`
 - Source: `^etl:`
 - Cause: Internal WIL trace of the Autopilot JSON helpers.
@@ -853,6 +935,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Co-management not available**
 
 - Severity reason: Without a ConfigMgr client (Intune-only device), co-management is not available, as expected.
+- Effect: none. Action needed: no. Known harmless message on a device without ConfigMgr.
 - Match: `co-mgt features is not available`
 - Cause: The IME checks whether a ConfigMgr client (co-management) is present.
 - Fix: No action needed unless the device is supposed to be co-managed.
@@ -862,6 +945,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **IME: no permissions on its trace provider to remove**
 
 - Severity reason: Nothing to do: at its start the IME clears the permissions of its own trace provider; on a new device there are none yet.
+- Effect: none. Action needed: no. Known harmless message at the start of the agent.
 - Match: `Unable to remove all permissions from ETW provider`
 - Cause: Start of the IME telemetry.
 - Fix: No action needed.
@@ -871,6 +955,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **.NET precompilation: optional assembly not found**
 
 - Severity reason: Nothing to do: while precompiling .NET assemblies, ngen names every optional reference it cannot load. The program is installed and compiles the part at run time.
+- Effect: none. Action needed: no. Known harmless message of the .NET precompilation.
 - Match: `(?i)(Failed to load dependency \S+ of assembly|FileNotFoundException: Could not load file or assembly)`
 - Source: `^msi$`
 - Cause: Output of the .NET native image generator (ngen) inside an installer.
@@ -881,6 +966,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **IME: process handle invalid (no impact)**
 
 - Severity reason: The IME itself states that this does not affect the flow.
+- Effect: none. Action needed: no. Known harmless message of the agent.
 - Match: `The process Handle is not valid and it does not impact the scenario`
 - Cause: IME notice when the Agent Executor process exits.
 - Fix: No action needed.
@@ -890,6 +976,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **IME state machine: transition definition**
 
 - Severity reason: On startup the IME builds its state machine and logs every possible error transition; this is not an error that occurred.
+- Effect: none. Action needed: no. Known harmless message at the start of the agent.
 - Match: `^Adding new state transition - From:`
 - Cause: Logged while the state machine is being built.
 - Fix: No action needed.
@@ -899,6 +986,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **IME: empty timestamp could not be parsed**
 
 - Severity reason: IME parser notice about an empty timestamp field; also occurs in runs with a successful installation.
+- Effect: none. Action needed: no. Known harmless message about an empty field.
 - Match: `\[Win32App\] Failed to parse (downloadStartTimeUTC|appResultCreatedTimeUTC) with`
 - Cause: An optional time field in the app report is empty.
 - Fix: No action needed.
@@ -908,6 +996,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 **Windows Update (ETL): no leftover blocks to clear**
 
 - Severity reason: Nothing to do: before a download Windows Update clears the leftover blocks of an earlier one; the folder of a new download does not exist yet.
+- Effect: none. Action needed: no. Known harmless message before a download.
 - Match: `(?i)ResetPendingBlocks[^\n]*0x80070002`
 - Source: `^etl:`
 - Cause: Housekeeping of the download folder.

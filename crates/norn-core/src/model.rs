@@ -281,6 +281,14 @@ pub struct Finding {
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,
+    /// What it does to the device: none, limited, blocks or unknown.
+    pub effect: crate::action::Effect,
+    /// Whether somebody has to do something: yes, no or check first.
+    pub action: crate::action::Need,
+    /// Why, in one sentence.
+    pub action_reason: String,
+    /// Group of the overview, from `action` and `standing`.
+    pub group: crate::action::Group,
     /// The main finding of the same failed installation; none if this is a main
     /// finding itself.
     #[serde(skip_serializing_if = "Option::is_none")]

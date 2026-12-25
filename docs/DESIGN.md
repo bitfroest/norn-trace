@@ -33,6 +33,14 @@ needs a reason in its pull request.
    ones last), by whether they name an app or update that failed in the package,
    and by whether their component gave the evidence of an open finding. Never by
    a hard-coded provider or event ID.
+   Severity does not say what to do, so a finding has two more values
+   (`action.rs`): its effect on the device and whether it needs action, with one
+   sentence why. They follow from the rule and the state of the finding and are no
+   score. The order of the tests: resolved, noise, cannot be answered, background,
+   historical, without a time, then what the rule says. A rule without the fields
+   is not guessed from its severity. For one failed installation the most exact
+   finding about the last attempts decides, also for the findings above and below
+   it.
 5. **Nothing disappears silently.** Every limit (groups, rows, bytes) reports
    what it left out; unreadable input becomes a gap with its reason. An input
    of which nothing could be read stands in the head as well (`report.rs`, one

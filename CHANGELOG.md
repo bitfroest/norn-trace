@@ -3,6 +3,18 @@
 ## [Unreleased]
 
 ### Added
+- **What a finding does and whether it needs action** (#69), next to its severity:
+  `effect` on the device (none, limited, blocks) and `action` (yes, no, check
+  first) with the reason in one sentence. Both follow from the rule and the state
+  of the finding, there is no score. What is resolved or historical needs no
+  action; what the entries cannot tell stays unknown. A script with an error is
+  "limited, yes" and no blocker. Of the findings of one failed installation the most
+  exact one decides: "exit code 1603" does not ask for a repair where the log of
+  the installer names a newer version. Severities, numbers and exit codes are the
+  same as before. JSON: `effect`, `action`, `action_reason` and `group` per finding.
+- Rules say it with `effect:`, `action:` and `action_reason:`; all built-in rules do.
+  Rules of your own without them load as before. Their effect is unknown and their
+  action "check first", for the severities context and noise "no" (#69).
 - **Key events** (#71): a short timeline of what happened on the device:
   restarts, app attempts with their result, remediation runs that changed
   something, MDM syncs, update installations, first and last hit of each finding.

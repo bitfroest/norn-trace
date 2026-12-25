@@ -1,0 +1,344 @@
+//! What a finding does to the device and whether somebody has to do something,
+//! apart from its severity: a script with an error stops nothing, and still
+//! somebody has to correct it. There is no score. Both values follow from the
+//! rule (`effect`, `action`) and from the state of the finding; what is over
+//! needs no action, and what cannot be told stays unknown.
+
+use crate::analyze::Hit;
+use crate::assess::Standing;
+use crate::installs::Attempts;
+use crate::model::Severity;
+use crate::rules::Rule;
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+
+/// What it does to the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    None,
+    /// Something does not work as it should, the rest goes on.
+    Limited,
+    /// An app, a script or the enrollment does not get through.
+    Blocks,
+    #[default]
+    Unknown,
+}
+
+impl Effect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effect::None => "none",
+            Effect::Limited => "limited",
+            Effect::Blocks => "blocks",
+            Effect::Unknown => "unknown",
+        }
+    }
+}
+
+/// Whether somebody has to do something. In the order of the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub enum Need {
+    #[serde(rename = "yes")]
+    Yes,
+    /// Whether anything has to be done shows only after a look at it.
+    #[default]
+    #[serde(rename = "check first", alias = "check-first")]
+    CheckFirst,
+    #[serde(rename = "no")]
+    No,
+}
+
+impl Need {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Need::Yes => "yes",
+            Need::CheckFirst => "check first",
+            Need::No => "no",
+        }
+    }
+}
+
+/// Group of the overview, from the need and the state. In the order of the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum Group {
+    #[serde(rename = "action required")]
+    ActionRequired,
+    /// For repeated errors no rule knows (#70); no finding is in it.
+    #[serde(rename = "investigation recommended")]
+    Investigate,
+    /// Not known whether something has to be done: a group of its own, not a
+    /// part of another one.
+    #[serde(rename = "check first")]
+    CheckFirst,
+    #[serde(rename = "historical")]
+    Historical,
+    #[serde(rename = "resolved")]
+    Resolved,
+    #[serde(rename = "informational")]
+    Informational,
+    /// Known harmless messages; not in the overview.
+    #[serde(rename = "noise")]
+    Noise,
+}
+
+impl Group {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Group::ActionRequired => "action required",
+            Group::Investigate => "investigation recommended",
+            Group::CheckFirst => "check first",
+            Group::Historical => "historical",
+            Group::Resolved => "resolved",
+            Group::Informational => "informational",
+            Group::Noise => "noise",
+        }
+    }
+}
+
+/// Both values of a finding and the reason for them in one sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rating {
+    pub effect: Effect,
+    pub need: Need,
+    pub why: String,
+    pub group: Group,
+}
+
+/// What the rule says, whatever the state is. A rule without the fields says
+/// nothing about it: that is told and not guessed from its severity. Only what a
+/// rule calls context or noise needs nothing, it has to give a reason for that.
+fn by_rule(r: &Rule) -> (Effect, Need, String) {
+    let d = &r.def;
+    let calm = matches!(d.severity, Severity::Context | Severity::Noise);
+    let need = d.action.unwrap_or(match calm {
+        true => Need::No,
+        false => Need::CheckFirst,
+    });
+    let why = match () {
+        _ if !d.action_reason.is_empty() => d.action_reason.clone(),
+        _ if d.action.is_none() && calm => d.reason.clone(),
+        _ if d.action.is_none() => "The rule does not say whether something has to be done.".into(),
+        _ => match need {
+            Need::Yes => "The rule asks for it.".into(),
+            Need::CheckFirst => "The rule asks for a look at it first.".into(),
+            Need::No => "The rule says that nothing has to be done.".into(),
+        },
+    };
+    (d.effect.unwrap_or_default(), need, why)
+}
+
+/// The rating of one hit by its rule and its own state.
+pub fn rate(r: &Rule, h: &Hit) -> Rating {
+    let (effect, need, why) = by_rule(r);
+    let rating = |effect, need, why: &str, group| Rating {
+        effect,
+        need,
+        why: why.to_string(),
+        group,
+    };
+    let lowered = h.rated.filter(|s| *s > r.def.severity);
+    match () {
+        _ if h.standing == Standing::Resolved => rating(
+            Effect::None,
+            Need::No,
+            "A later success is recorded.",
+            Group::Resolved,
+        ),
+        _ if h.rated.unwrap_or(r.def.severity) == Severity::Noise => match need {
+            Need::No => rating(effect, need, &why, Group::Noise),
+            _ => rating(
+                Effect::None,
+                Need::No,
+                "Known harmless in this package.",
+                Group::Noise,
+            ),
+        },
+        _ if !h.unsure.is_empty() => rating(
+            Effect::Unknown,
+            Need::CheckFirst,
+            &h.unsure,
+            Group::CheckFirst,
+        ),
+        // rated as background here: the operation it is a part of did not fail
+        _ if lowered == Some(Severity::Context) => rating(
+            Effect::None,
+            Need::No,
+            "Nothing in the package shows that it led to a failure.",
+            Group::Informational,
+        ),
+        _ if need == Need::No => rating(effect, need, &why, Group::Informational),
+        _ if h.standing == Standing::Historical => rating(
+            effect,
+            Need::No,
+            "Last seen well before the end of the package; it matters again only if it comes back.",
+            Group::Historical,
+        ),
+        _ if h.standing == Standing::Unknown => rating(
+            Effect::Unknown,
+            Need::CheckFirst,
+            "The entries carry no time, so whether it still applies cannot be told.",
+            Group::CheckFirst,
+        ),
+        _ if need == Need::Yes => rating(effect, need, &why, Group::ActionRequired),
+        _ => rating(effect, need, &why, Group::CheckFirst),
+    }
+}
+
+/// Rate every hit. One failed installation gets one answer: of the findings under
+/// the main one, the most exact about its last attempts decides. "Exit code 1603"
+/// must not ask for a repair where the log of the installer says that a newer
+/// version is there. After [`crate::installs::join`].
+pub fn apply(rules: &[Rule], attempts: &Attempts, hits: &mut [Hit]) {
+    let own: Vec<Rating> = hits.iter().map(|h| rate(&rules[h.rule], h)).collect();
+    let exactness = |h: &Hit| rules[h.rule].def.installation;
+    let mut rated = own.clone();
+    for k in (0..hits.len()).filter(|&k| own[k].need == Need::Yes) {
+        let cause = (0..hits.len())
+            .filter(|&p| hits[p].belongs_to == Some(k) && own[p].group != Group::Resolved)
+            .filter(|&p| exactness(&hits[p]) < exactness(&hits[k]))
+            .max_by_key(|&p| {
+                let last = attempts.last_failed(rules, &hits[p]);
+                (last, Reverse(exactness(&hits[p])), Reverse(own[p].need))
+            });
+        if let Some(p) = cause {
+            rated[k] = own[p].clone();
+        }
+    }
+    for k in 0..hits.len() {
+        // what stands under it does not ask for more
+        let main = hits[k]
+            .belongs_to
+            .filter(|&m| rated[k].need < rated[m].need);
+        hits[k].rating = Some(rated[main.unwrap_or(k)].clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{load, parse_rules};
+
+    fn rule(yaml: &str) -> Rule {
+        let text = format!(
+            "- id: X-1\n  title: t\n  match: {{ regex: x }}\n  tests: {{ match: [x] }}\n  {yaml}\n"
+        );
+        parse_rules(&text).unwrap().remove(0)
+    }
+    fn hit() -> Hit {
+        Hit::new(0, None, vec![0], 1)
+    }
+    fn words(r: &Rule, h: &Hit) -> (&'static str, &'static str, &'static str) {
+        let x = rate(r, h);
+        assert!(!x.why.is_empty());
+        (x.effect.as_str(), x.need.as_str(), x.group.as_str())
+    }
+
+    /// Every built-in rule says both, with one sentence, and it fits its severity.
+    #[test]
+    fn every_built_in_rule_says_what_it_does_and_what_to_do() {
+        let rules = load(None).unwrap();
+        assert!(rules.len() >= 84);
+        for r in &rules {
+            let d = &r.def;
+            let (Some(effect), Some(need)) = (d.effect, d.action) else {
+                panic!("{}: effect or action is missing", d.id);
+            };
+            let why = &d.action_reason;
+            let ends = why.matches(". ").count() == 0 && why.ends_with('.');
+            assert!(ends && why.len() > 20, "{}: one sentence: {why:?}", d.id);
+            match d.severity {
+                Severity::Blocker => assert_ne!(need, Need::No, "{}", d.id),
+                Severity::Warning => assert_ne!(need, Need::No, "{}", d.id),
+                Severity::Context => assert_ne!(need, Need::Yes, "{}", d.id),
+                Severity::Noise => assert_eq!((effect, need), (Effect::None, Need::No)),
+            }
+            if need == Need::Yes {
+                assert!(
+                    matches!(effect, Effect::Limited | Effect::Blocks),
+                    "{}",
+                    d.id
+                );
+            }
+        }
+        // an error in a script stops nothing, and somebody has to correct it
+        for id in [
+            "REMEDIATION-SCRIPT-ERROR",
+            "SCRIPT-STDERR",
+            "REMEDIATION-FAILED",
+        ] {
+            let r = rules.iter().find(|r| r.def.id == id).unwrap();
+            assert_eq!(r.def.severity, Severity::Warning);
+            assert_eq!(words(r, &hit()), ("limited", "yes", "action required"));
+        }
+    }
+
+    #[test]
+    fn the_state_decides_with_the_rule() {
+        let r = rule("severity: blocker\n  effect: blocks\n  action: yes\n  action_reason: Do it.");
+        let with = |f: &dyn Fn(&mut Hit)| {
+            let mut h = hit();
+            f(&mut h);
+            words(&r, &h)
+        };
+        assert_eq!(with(&|_| ()), ("blocks", "yes", "action required"));
+        assert_eq!(rate(&r, &hit()).why, "Do it.");
+        let of = |s: Standing| with(&|h| h.standing = s);
+        assert_eq!(
+            of(Standing::Recurring),
+            ("blocks", "yes", "action required")
+        );
+        assert_eq!(of(Standing::Historical), ("blocks", "no", "historical"));
+        assert_eq!(of(Standing::Resolved), ("none", "no", "resolved"));
+        // unknown stays unknown
+        assert_eq!(
+            of(Standing::Unknown),
+            ("unknown", "check first", "check first")
+        );
+        let unsure = |h: &mut Hit| h.unsure = "Asked as SYSTEM.".into();
+        assert_eq!(with(&unsure), ("unknown", "check first", "check first"));
+        // rated lower in this package
+        let lower = |s| with(&move |h: &mut Hit| h.rated = Some(s));
+        assert_eq!(
+            lower(Severity::Warning),
+            ("blocks", "yes", "action required")
+        );
+        assert_eq!(lower(Severity::Context), ("none", "no", "informational"));
+        assert_eq!(lower(Severity::Noise), ("none", "no", "noise"));
+    }
+
+    /// Background stays background, however old it is.
+    #[test]
+    fn what_needs_nothing_is_informational() {
+        let r = rule("severity: context\n  reason: r\n  effect: limited\n  action: no\n  action_reason: Fine.");
+        for s in [Standing::Active, Standing::Historical, Standing::Unknown] {
+            let mut h = hit();
+            h.standing = s;
+            assert_eq!(words(&r, &h), ("limited", "no", "informational"), "{s:?}");
+        }
+    }
+
+    /// A rule of the user without the new fields still loads; it is not guessed
+    /// what it means.
+    #[test]
+    fn a_rule_without_the_fields_is_not_guessed() {
+        for severity in ["blocker", "warning"] {
+            let r = rule(&format!("severity: {severity}"));
+            assert_eq!(words(&r, &hit()), ("unknown", "check first", "check first"));
+            assert!(rate(&r, &hit()).why.contains("does not say"));
+        }
+        let r = rule("severity: context\n  reason: Only a hint.");
+        assert_eq!(words(&r, &hit()), ("unknown", "no", "informational"));
+        assert_eq!(rate(&r, &hit()).why, "Only a hint.");
+        let r = rule("severity: noise\n  reason: Harmless.");
+        assert_eq!(words(&r, &hit()), ("unknown", "no", "noise"));
+        // both ways of writing it, no reason needed
+        for text in ["check first", "check-first"] {
+            let r = rule(&format!("severity: context\n  reason: r\n  action: {text}"));
+            assert_eq!(rate(&r, &hit()).need, Need::CheckFirst);
+        }
+        let wrong =
+            "- id: X\n  title: t\n  severity: blocker\n  action: maybe\n  match: { regex: x }\n";
+        assert!(parse_rules(wrong).is_err());
+    }
+}

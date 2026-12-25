@@ -562,6 +562,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
         let (confidence, confidence_reason) =
             crate::assess::with_gaps(crate::assess::confidence(r, h), &gaps);
+        let rating = h.rating.clone();
+        let rating = rating.unwrap_or_else(|| crate::action::rate(r, h));
         let sources = origins(a, &lines, masked);
         let hits: Vec<&Event> = h.events.iter().filter_map(|&i| a.events.get(i)).collect();
         let (per_day, earlier_hits) = calendar.count(&hits, &read);
@@ -600,6 +602,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             } else {
                 m(&h.note)
             },
+            effect: rating.effect,
+            action: rating.need,
+            action_reason: m(&rating.why),
+            group: rating.group,
             belongs_to: h.belongs_to.map(|i| BelongsTo {
                 finding: i,
                 rule_id: a.rule(&a.hits[i]).def.id.clone(),

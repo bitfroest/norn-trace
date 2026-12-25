@@ -146,6 +146,14 @@ pub struct RuleDef {
     pub needs_sources: Vec<String>,
     /// From how many repetitions on the detectors for series report one.
     pub repeat: Option<Repeat>,
+    /// What it does to the device while it is open (default: unknown).
+    pub effect: Option<crate::action::Effect>,
+    /// Whether somebody has to do something while it is open. Without it the
+    /// report says that it is not known, see [`crate::action`].
+    pub action: Option<crate::action::Need>,
+    /// Why, in one sentence.
+    #[serde(default)]
+    pub action_reason: String,
     /// The rule reports that an installation failed, and how exactly it says
     /// why: of the findings of one attempt the most exact is the main one.
     pub installation: Option<Exactness>,

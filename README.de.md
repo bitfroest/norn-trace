@@ -291,7 +291,9 @@ App-Namen maskiert.
 
 83 YAML-Regeln (25 Blocker, 29 Warnungen, 21 Kontext, 8 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
-Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen.
+Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen. `effect` und
+`action` sagen, was der Befund am Gerät bewirkt und ob jemand handeln muss; eigene
+Regeln ohne diese Felder laden weiter, der Bericht nennt es dann unbekannt.
 Zeilenregeln bringen ihre eigenen Testzeilen mit; Detektorregeln (Neustart
 ausstehend nach 3010, Neustart während der Installation, nach Erfolg nicht
 erkannt, immer wieder installierte Apps, bei jedem Lauf wieder nötige

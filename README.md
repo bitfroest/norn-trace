@@ -297,7 +297,9 @@ like app names.
 
 83 YAML rules (25 blocker, 29 warning, 21 context, 8 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
-a reason, title, cause, fix and references. Line rules carry their own test
+a reason, title, cause, fix and references. `effect` and `action` say what it does
+to the device and whether somebody has to do something; a rule of your own
+without them loads as well, the report then says that it is not known. Line rules carry their own test
 lines; detector rules (reboot pending after 3010, reboot during install, not
 detected after success, apps installed again and again, remediations needed
 again on every run, time jump, dsregcmd not joined / no PRT / no MDM) are
