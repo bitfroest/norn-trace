@@ -76,7 +76,8 @@ fn pats() -> &'static Patterns {
         )
         .unwrap(),
         // "net use X: \\\\srv\\share /user:CONTOSO\\kim", "/u:kim@contoso", in quotes too
-        switch_user: Regex::new(r#"(?i)(?:^|[\s"'`(\[{,;=>|&])/(?:user|u):"#).unwrap(),
+        // the command may go on in the next line there
+        switch_user: Regex::new(r#"(?i)(?:^|[\s"'`(\[{,;=>|&])/(?:user|u):(?:[\^`]\r?\n[ \t]*){0,8}"#).unwrap(),
         id_guid: Regex::new(&format!(
             r#"(?i)(?:tenant ?id|aadtenantid|tenant|device ?id|aaddeviceid|intunedeviceid|entdmid|account ?id|user ?id|userid|for user|user with id|user|enrollment ?id|object ?id|session id|accountid|deviceid)["'\s:=\[{{]{{0,8}}(?:is\s+|=\s*)?\{{?({GUID})"#
         ))
@@ -739,14 +740,20 @@ fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
             to -= 1;
         }
         let value = &s[start..to];
-        let line = &value[..value.find(['\r', '\n']).unwrap_or(value.len())];
+        let mut line = &value[..value.find(['\r', '\n']).unwrap_or(value.len())];
         let quoted = quote.and_then(|q| line.find(q));
+        // the mark at the end of the line is the one of the shell
+        if quoted.is_none() && crate::secrets::ends_line(&s[start + line.len()..]) {
+            line = line.strip_suffix(['^', '`']).unwrap_or(line);
+        }
         let value = match quoted {
             Some(end) => line[..end].trim_end_matches('\\'),
             None => bare_account(line),
         };
         let lead = value.len() - value.trim_start().len();
-        if let Some(mut u) = switch_account(value.trim()) {
+        // a mark of the shell with a blank behind it is no account
+        let account = Some(value.trim()).filter(|v| !matches!(*v, "^" | "`"));
+        if let Some(mut u) = account.and_then(switch_account) {
             u.start += start + lead;
             u.end += start + lead;
             found.push(u);
@@ -2652,6 +2659,31 @@ mod tests {
     }
 
     #[test]
+    fn a_user_switch_whose_account_stands_on_the_next_line() {
+        for (before, after) in [
+            (
+                "net use X: \\\\srv\\share /user:^\r\n  ",
+                "^\r\n /persistent:no",
+            ),
+            ("tool /u:`\n", " `\n /quiet"),
+            ("tool /user:^\n ^\n\"", "\" /quiet"),
+            ("tool /user:", "^\n/quiet"),
+        ] {
+            let text = |name: &str| format!("{before}{name}{after}");
+            let line = text("wwolfgang");
+            let m = Masker::build([line.as_str(), "seen: wwolfgang"], &[]);
+            let shown = m.mask(&line);
+            assert!(!shown.contains("wwolfgang"), "{shown}");
+            assert!(shown.ends_with(&format!(">{after}")), "{shown}");
+            assert_eq!(m.mask("seen: wwolfgang"), "seen: <user-1>", "{line}");
+        }
+        // only the end of a line, or code in Markdown
+        for text in ["tool /user:\nquite", "tool /user:^ \nquite"] {
+            assert_eq!(Masker::build([text], &[]).mask(text), text);
+        }
+    }
+
+    #[test]
     fn a_user_switch_without_an_account_stays() {
         let texts = [
             "gpresult /scope user /user and gpupdate /target:user /force",
@@ -2848,35 +2880,46 @@ mod tests {
         assert_eq!(m.mask("the install failed"), "the install failed");
     }
 
+    /// One line of 16 000 of these switches takes about as long as eight lines of
+    /// 2000; read to its end for every switch it takes up to eight times as long. Both
+    /// sides are the same amount of work, so a busy machine slows both down, and what
+    /// it adds goes away with the best of several rounds. Only a factor that stays
+    /// through them fails: three at least, no more once they took half a minute.
+    fn takes_linear_time(switch: &str) {
+        const N: usize = 2_000;
+        let (short, long) = (switch.repeat(N), switch.repeat(8 * N));
+        let time = |text: &str, n: usize, times: usize| {
+            let t0 = std::time::Instant::now();
+            for _ in 0..times {
+                assert_eq!(switch_users(text).len(), n);
+            }
+            t0.elapsed()
+        };
+        let (mut eight, mut one) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        let began = std::time::Instant::now();
+        for round in 1..=8 {
+            eight = eight.min(time(&short, N, 8));
+            one = one.min(time(&long, 8 * N, 1));
+            // not before the short side had its chance as well
+            if round >= 3 && one * 2 < eight * 5 {
+                return;
+            }
+            if round >= 3 && began.elapsed().as_secs() >= 30 {
+                break;
+            }
+        }
+        panic!("eight short lines {eight:?}, one long line {one:?}");
+    }
+
     #[test]
     fn accounts_of_scheduled_tasks_on_a_long_line_take_linear_time() {
-        let time = |n: usize| {
-            let text = r"/tn a /ru CONTOSO\kim /rp none ".repeat(n);
-            let runs = (0..3).map(|_| {
-                let t0 = std::time::Instant::now();
-                assert_eq!(switch_users(&text).len(), n);
-                t0.elapsed()
-            });
-            runs.min().unwrap()
-        };
-        let (short, long) = (time(2_000), time(16_000));
-        assert!(long < short * 20, "{short:?} -> {long:?}");
+        takes_linear_time(r"/tn a /ru CONTOSO\kim /rp none ");
     }
 
     /// A long line is not read to its end for every switch on it.
     #[test]
     fn user_switches_on_a_long_line_take_linear_time() {
-        let time = |n: usize| {
-            let text = r"/user:CONTOSO\kim password=none ".repeat(n);
-            let runs = (0..3).map(|_| {
-                let t0 = std::time::Instant::now();
-                assert_eq!(switch_users(&text).len(), n);
-                t0.elapsed()
-            });
-            runs.min().unwrap()
-        };
-        let (short, long) = (time(2_000), time(16_000));
-        assert!(long < short * 20, "{short:?} -> {long:?}");
+        takes_linear_time(r"/user:CONTOSO\kim password=none ");
     }
 
     #[test]

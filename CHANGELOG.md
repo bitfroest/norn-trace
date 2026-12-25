@@ -52,7 +52,8 @@
   it, and what a rule finds near or before its lines (`correlate`, `follows`, `needs`).
   Only where the time zone of one of the two is known and that of the other is not, and
   they are no more than 14 hours apart, the most a zone can be off. Nothing is said for
-  two lines of one file, for two local times, or where another entry settles the order.
+  two lines of one file, for two local times, or where another entry settles the order:
+  a later success, a failure that is certainly behind every success, or a second start.
   The JSON report has the sentence, the number of pairs and the two entries as
   `uncertain_order` of the finding. Severity, state, confidence, numbers and exit code
   stay as they are.
@@ -158,7 +159,7 @@
   update or the sign-in that failed, connected with an open finding, repeated. The
   number alone is never enough: an error with thousands of entries is only there
   for another reason and stands last. Entries of one request (same activity ID, or
-  same provider and code within seconds) are one; one event ID with many codes does
+  same provider and code within seconds, or always one right behind the other) are one; one event ID with many codes does
   not take the places of the others. Each says why it is there, what
   to check next and that its effect is not known, with provider, event ID, error
   code, count, rate, first and last time, service or process; what the entries do
@@ -179,8 +180,9 @@
   not established. No finding from one of them alone, from the token of the device,
   while nobody was signed in, without a network, or where the user or the time is not
   known. Nothing but errors of the connection, each time for no longer than an hour, is
-  context. Who signs in within two minutes after a failed PRT counts for it, too: two
-  possible users are none.
+  context, also when only one component is left without them. A sync that merely asks
+  for the user (0xCAA10001, 0xCAA2000C) is no failure. Who signs in within two minutes
+  after a failed PRT counts for it, too: two possible users are none.
 - **Network, proxy, DNS and certificates** stand in the same finding (#42) when
   something ties them to the sign-in: the same error code, the name of a sign-in
   server, or the same order three times within five minutes. The line of the group
@@ -321,6 +323,8 @@
   assessment names the action (#115).
 
 ### Fixed
+- A restart during an installation names the line of that restart (#51). Where another
+  entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each
   line of each finding the assessment looked at every attempt again, and it did so
   anew for each pair of findings. It asks an index now. The findings stay the same.
@@ -333,6 +337,11 @@
   example of an entry in *Unmatched errors*, the evidence, the timeline, the rows around
   a blocker, the examples of KB numbers, the errors of Patch My PC runs and the rows of
   the lists in the window (#143).
+- The same for texts that were shortened while the package was read (#146): outputs,
+  errors, registry values and script lines of remediations, the message of the
+  installer in an assessment, the text around a hit of the search at both ends, and
+  messages over 4000 characters in the view of the event logs. A name at such an end
+  lost its last letters and stayed.
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
@@ -363,10 +372,17 @@
   when the line shows the command by another of its switches; built-in accounts and
   ordinary words stay readable. A command written over several lines is read as one,
   also when the password or the account stands on a line below its switch (#141).
+- The same holds for every other command whose value is removed (#144): a switch
+  named like a secret, `ConvertTo-SecureString`, `net use`, `net user`, `-p` next to
+  `-u`, and an account behind `/user:`. A list of arguments goes on behind a comma, and
+  the element behind a switch in quotes is its value. A value that a caret joins with
+  the next line is removed on both. A name in Markdown code at the
+  end of a line, an entry of a log and the next switch are no value.
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).
 - UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed
-  as a whole, not only up to that letter (#141).
+  as a whole, not only up to that letter (#141). The same for characters outside
+  Latin-1, such as Greek, Chinese or an emoji (#145).
 - "Secrets removed" no longer counts the placeholders norn-collect has set
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as

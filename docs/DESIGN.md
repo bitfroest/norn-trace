@@ -41,7 +41,9 @@ needs a reason in its pull request.
      attempt at the lock screen without a sign-in after it cannot be told from one of
      the user who is signed in; the finding says so.
      `passing`: codes that go away by themselves; if there is nothing else and it was
-     over within the window each time, the finding is context.
+     over within the window each time, the finding is context. A group with nothing
+     but such codes does not make up the number of groups either: if too few are left
+     without it, the finding is context and says so.
      Groups with `supporting` are about the device (network, proxy, DNS,
      certificates). Standing close is not enough for them: `linked_by` and `names`
      say what ties an entry to the others (the same error code, a name in the text, a
@@ -156,7 +158,8 @@ needs a reason in its pull request.
    Groups of them are tied to one entry (`investigate.rs`) only by what the
    entries themselves show: the activity ID of a request, or the same provider
    and code within seconds. More than half of the entries on both sides must have
-   their counterpart; in doubt they stay apart, and the entry says what ties it.
+   their counterpart. Without either, two event IDs of a provider are tied when each
+   entry of both is the next record to one of the other, at least three times; in doubt they stay apart, and the entry says what ties it.
    "Needs investigation" names at most five of the unmatched errors that are
    worth a look first. Each needs two signs that do not rest on the same thing:
    still active in the last 24 hours of the package; the app or update it names,
@@ -188,6 +191,12 @@ needs a reason in its pull request.
      `message` cannot show a secret.
    - Names (`mask.rs`) are replaced when a text is shown. `Masker::mask` runs
      the secret scan once more, so a text that came another way is covered.
+   - What reads a file does not know the names yet and must not cut a text that is
+     shown: `later::cut_later` marks where it ends, and `later::finish` cuts it there
+     behind the masking. Four times the length and 256 characters are kept (messages
+     of the event logs: the length and 256, there may be a million of them). Where
+     the text was longer, the last 256 characters are never shown: they may end in a
+     part of a name.
    - The account behind `/user:` or `/u:` is replaced before the addresses and
      the known names, which would take only a part of it. A plain word there
      counts as an account unless it is a path, a variable, a number or one of a
@@ -200,8 +209,30 @@ needs a reason in its pull request.
      switch of the command, `*` and a variable are no password. Lines that a shell
      reads as one command count as one line, up to 8 above and 8 below; the same
      holds for the account behind `/ru`.
+   - All commands go on in the same way (`GOES_ON` in `secrets/forms.rs`): behind a
+     caret or a backtick at the very end of a line, up to 8 lines between a switch and
+     its value. A backtick that closes code in Markdown is told by the odd number of
+     them before it. Behind such a mark only an entry of a log (a date, a time) is not
+     the value; without one the line below `password:` is read as before. In a list
+     of arguments (`'-Password', 'x'`) the next element is the value when it stands in
+     quotes, also on the line below. The mark behind a value stays, or the lines
+     below it would no longer belong to the command. A caret right behind a value
+     without quotes joins it with the next line when that begins with neither a blank
+     nor a switch: the rest is replaced as well (`mask_glued`).
+   - Not covered: the backslash a Unix shell goes on behind, a value in quotes that is
+     split over two lines by its command, and `net` given as a list of arguments
+     (`'net', 'user', …`). Two routes in a list (`"/token", "Name"`) look like a
+     switch with its value: the second is replaced.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
+   - UTF-16 in an ANSI text (`secrets/wide.rs`) begins with a Latin character and
+     needs 8 of them. Others count while Latin ones follow, at most 64 in a row, or
+     8 before there are 8 Latin ones: binary data has NULs, too, and each is tried.
+     The rest of a file counts as well when it ends in such characters.
+     Two bytes that hold the end of a line of 8-bit text end it: that text is read as
+     it stands. Big endian text is found from its second byte on: its Latin letters
+     read the same, any other letter only counts as one that belongs to the text. Not
+     covered there: a value whose first letter is not Latin, it hides the name.
    - A value that is text only after decoding is scanned then: ETW values
      stay whole (up to 64 KB each) until the event is rendered and are cut to
      600 characters after the scan; registry strings written as bytes
@@ -282,6 +313,24 @@ needs a reason in its pull request.
   without a zone are both the local time of the device and count as comparable, as in
   `evidence::clock`: a package without any zone would otherwise doubt every finding. The
   sentence changes nothing else: the finding keeps severity, state and confidence.
+- **What settles an order.** The sentence is for a statement that could be wrong, not for
+  every pair that is open. One certain pair is enough for "resolved", "restarted" and
+  "near a failure". "Still open" is certain as soon as a failure of the same thing on
+  another clock is behind every success. A restart during an installation is certain if
+  any start in that time is, for example the one the agent logs on its own clock.
+- **Two decisions.** (1) Two local times in two files are compared without a word. A tool
+  that writes UTC without saying so would be put in a wrong order there; this is the
+  price, because nothing in such a line tells it from local time and a warning that
+  stands at every finding is read by nobody. The report says once that the zone is not
+  known (gap "Time zone of the logs" or "of the text logs"). (2) Lost blocks of an event log name their source, so
+  what rests on that log can lose one level of confidence. Whole blocks hold many
+  events, and a success or a restart may be among them; a single entry that was being
+  written is not in the same class. The header of a log in use is behind what is in the
+  file, so a copy of it is longer than its header says, not shorter.
+- **Remediations and Patch My PC.** Their runs come from one log or from logs with a
+  common clock, so the sentence is rare there; it is asked for all the same, because the
+  result can stand in another log. A Patch My PC failure that is resolved without a line
+  that proves it (`back_event`) has no pair and says nothing about its order.
 
 ## App attempts (IME Win32/WinGet apps)
 

@@ -1483,7 +1483,7 @@ fn registry_subject(e: &Event) -> Option<String> {
 }
 
 /// Findings of the remediations and of the script error streams.
-fn remediation_hits(
+pub(crate) fn remediation_hits(
     rules: &[Rule],
     events: &[Event],
     list: &[crate::remediations::Remediation],
@@ -1567,7 +1567,7 @@ fn rule_index(rules: &[Rule], detector: &str) -> Option<usize> {
 
 /// Failed Patch My PC installations: a warning, or context when a later
 /// installation succeeded or the app was found again.
-fn pmpc_failures(
+pub(crate) fn pmpc_failures(
     rules: &[Rule],
     events: &[Event],
     p: &crate::pmpc::Pmpc,
@@ -1621,18 +1621,18 @@ fn detectors(
     ds: Option<&dsreg::DsregState>,
     hits: &mut Vec<Hit>,
 ) {
-    let boots: Vec<DateTime<Utc>> = events
-        .iter()
-        .filter(|e| boot_marker(e))
-        .filter_map(|e| e.utc)
+    let boots = events.iter().filter(|e| boot_marker(e)).map(|e| e.idx);
+    let restarts: Vec<Timed> = (fr.agent_starts.iter().copied().chain(boots))
+        .filter_map(|i| Some((events.get(i)?.utc?, i)))
         .collect();
-    let restarts: Vec<DateTime<Utc>> = fr
-        .agent_starts
-        .iter()
-        .filter_map(|i| events.get(*i).and_then(|e| e.utc))
-        .chain(boots.iter().copied())
-        .collect();
-    let mut add = |det: &str, subject: Option<String>, ev: Vec<usize>| {
+    // a restart in that time whose order with each of these entries is certain
+    let sure = |ends: &[usize], from: DateTime<Utc>, to: Option<DateTime<Utc>>| {
+        let told = |r: &Event| !ends.iter().any(|&e| certainty::open_order(&events[e], r));
+        let mut within = (restarts.iter()).filter(|r| r.0 > from && to.is_none_or(|t| r.0 < t));
+        within.any(|r| told(&events[r.1]))
+    };
+    // `sure`: another entry settles the order of these
+    let mut add = |det: &str, subject: Option<String>, ev: Vec<usize>, sure: bool| {
         if let Some(ri) = rule_index(rules, det) {
             let pairs: Vec<_> = ev.windows(2).map(|x| (x[0], x[1])).collect();
             let same = |h: &Hit| h.rule == ri && h.subject == subject;
@@ -1647,7 +1647,7 @@ fn detectors(
                     hits.len() - 1
                 }
             };
-            for p in pairs {
+            for p in pairs.into_iter().filter(|_| !sure) {
                 certainty::rest_on(events, &mut hits[at], &[p]);
             }
         }
@@ -1672,12 +1672,12 @@ fn detectors(
                 }
                 "installer-done" | "exit-code" => {
                     if let (Some((ev0, t0)), Some(t1)) = (open_install.take(), s.utc) {
-                        if let Some(r) = restarts.iter().find(|r| **r > t0 && **r < t1) {
-                            let ri = events.iter().position(|e| e.utc == Some(*r)).unwrap_or(ev0);
+                        if let Some(r) = restarts.iter().find(|r| r.0 > t0 && r.0 < t1) {
                             add(
                                 "reboot_during_install",
                                 Some(f.id.clone()),
-                                vec![ev0, ri, s.event],
+                                vec![ev0, r.1, s.event],
+                                sure(&[ev0, s.event], t0, Some(t1)),
                             );
                         }
                     }
@@ -1694,6 +1694,7 @@ fn detectors(
                                 "detection_after_success",
                                 Some(f.id.clone()),
                                 vec![ok, s.event],
+                                false,
                             );
                         }
                     }
@@ -1703,9 +1704,14 @@ fn detectors(
         }
         // installer started but never finished, and a restart followed
         if let Some((ev0, t0)) = open_install {
-            if let Some(r) = restarts.iter().find(|r| **r > t0) {
-                let ri = events.iter().position(|e| e.utc == Some(*r)).unwrap_or(ev0);
-                add("reboot_during_install", Some(f.id.clone()), vec![ev0, ri]);
+            if let Some(r) = restarts.iter().find(|r| r.0 > t0) {
+                let sure = sure(&[ev0], t0, None);
+                add(
+                    "reboot_during_install",
+                    Some(f.id.clone()),
+                    vec![ev0, r.1],
+                    sure,
+                );
             }
         }
     }
@@ -1734,19 +1740,19 @@ fn detectors(
         if ruled_out(j.from.and_utc()) && ruled_out(j.to.and_utc()) {
             disorder.extend(ev);
         } else {
-            add("time_jump", None, ev.into_iter().collect());
+            add("time_jump", None, ev.into_iter().collect(), true);
         }
     }
     if let Some(d) = ds {
         let no = |k: &str| d.get(k).is_some_and(|v| v.eq_ignore_ascii_case("NO"));
         if no("AzureAdJoined") {
-            add("dsreg_not_joined", None, vec![]);
+            add("dsreg_not_joined", None, vec![], true);
         }
         if no("AzureAdPrt") {
-            add("dsreg_no_prt", None, vec![]);
+            add("dsreg_no_prt", None, vec![], true);
         }
         if d.get("AzureAdJoined").is_some() && d.get("MdmUrl").is_none_or(|v| v.is_empty()) {
-            add("dsreg_no_mdm", None, vec![]);
+            add("dsreg_no_mdm", None, vec![], true);
         }
     }
     let mut soften = |det: &str, note: String, unsure: String| {

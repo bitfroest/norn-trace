@@ -349,6 +349,14 @@ fn resolution(
         .map(|x| (*x, "the same log ends with success".to_string()))
 }
 
+/// What a success has to name to be one of this line.
+fn success_key(r: &Rule, e: &Event) -> Option<String> {
+    match &r.success_key_re {
+        Some(k) => key_of(k, &e.message),
+        None => Some(String::new()),
+    }
+}
+
 /// The successes of the same thing as line `i` that carry a time, out of `by`: all
 /// of them or the last ones.
 fn same_successes<'a>(
@@ -358,10 +366,7 @@ fn same_successes<'a>(
     by: &'a HashMap<String, Vec<usize>>,
     i: usize,
 ) -> impl Iterator<Item = usize> + 'a {
-    let key = match &r.success_key_re {
-        Some(k) => key_of(k, &events[i].message),
-        None => Some(String::new()),
-    };
+    let key = success_key(r, &events[i]);
     let by_key = key.and_then(|k| by.get(&k)).into_iter().flatten();
     let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
     let of_app = (flow.filter(|_| app)).and_then(|f| flows::last_success(users::view(f, i)));
@@ -475,18 +480,22 @@ fn needs(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
         let own = times(&hits[k]);
         let all = || own.iter().flat_map(|t| failed.iter().map(move |f| (t, f)));
         let pair = |(t, f): (&(usize, _), &(usize, _))| (t.0, f.0);
-        let near: Vec<(usize, usize)> = all()
-            .filter(|(t, f)| (f.1 - t.1).num_minutes().abs() <= n.within)
-            .map(pair)
-            .collect();
-        if near.is_empty() {
-            let open = |p: &(usize, usize)| certainty::open_order(&events[p.0], &events[p.1]);
-            let others: Vec<_> = all().map(pair).filter(open).collect();
-            certainty::doubt(events, &mut hits[k], &others);
+        let near = || {
+            all()
+                .filter(|(t, f)| (f.1 - t.1).num_minutes().abs() <= n.within)
+                .map(pair)
+        };
+        // thousands of lines on both sides are millions of pairs: they are never held
+        let open = |p: &(usize, usize)| certainty::open_order(&events[p.0], &events[p.1]);
+        let closest = |p: &(usize, usize)| certainty::apart(events, *p);
+        if near().next().is_none() {
+            let others = all().map(pair).filter(open).min_by_key(closest);
+            certainty::doubt(events, &mut hits[k], others.as_slice());
             hits[k].rated = Some(Severity::Context);
             push_note(&mut hits[k], &n.without);
-        } else {
-            certainty::rest_on(events, &mut hits[k], &near);
+        } else if near().all(|p| open(&p)) {
+            let near = near().min_by_key(closest);
+            certainty::rest_on(events, &mut hits[k], near.as_slice());
         }
     }
 }
@@ -606,13 +615,28 @@ fn split_resolved(
             None => open.extend(all),
         }
     }
-    // no later success: one that seems to be earlier could be it
+    // no later success: one that seems to be earlier could be it, unless a failure of
+    // the same thing on another clock is certainly behind all of them
     if let Some(&i) = open.iter().max_by_key(|&&i| events[i].utc) {
-        let pairs: Vec<_> = same_successes(r, events, flow, &ok.by_key, i)
-            .filter(|&x| !later(i, x))
-            .map(|x| (i, x))
-            .collect();
-        certainty::doubt(events, h, &pairs);
+        let pairs = |i: usize| -> Vec<(usize, usize)> {
+            same_successes(r, events, flow, &ok.by_key, i)
+                .filter(|&x| !later(i, x))
+                .map(|x| (i, x))
+                .collect()
+        };
+        let unsure = |p: &(usize, usize)| certainty::open_order(&events[p.0], &events[p.1]);
+        let own = pairs(i);
+        if own.iter().any(unsure) {
+            let (zone, key) = (events[i].tz == TzBasis::Unknown, success_key(r, &events[i]));
+            let other = open.iter().copied().filter(|&k| {
+                let e = &events[k];
+                e.utc.is_some() && (e.tz == TzBasis::Unknown) != zone && success_key(r, e) == key
+            });
+            let last = other.max_by_key(|&k| events[k].utc);
+            if last.is_none_or(|k| pairs(k).iter().any(unsure)) {
+                certainty::doubt(events, h, &own);
+            }
+        }
     }
     let last = |v: &[usize]| v.iter().filter_map(|&i| events[i].utc).max();
     let seen = |v: &[usize]| {

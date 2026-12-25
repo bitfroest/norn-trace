@@ -694,7 +694,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         let uncertain_order = crate::certainty::uncertain_order(a, h, masked);
         let mut assessment = match h.note.is_empty() {
             true => r.def.reason.clone(),
-            false => m(&h.note),
+            false => crate::later::finish(&m(&h.note)),
         };
         if let Some(x) = &uncertain_order {
             let blank = if assessment.is_empty() { "" } else { " " };
@@ -1130,6 +1130,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .remediations
             .iter()
             .map(|x| {
+                // its texts were kept longer until the names in them are masked
+                let m = |s: &str| crate::later::finish(&m(s));
                 let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
                 let mut r = crate::remediations::Remediation {
                     name: mo(&x.name),

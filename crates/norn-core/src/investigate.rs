@@ -672,6 +672,9 @@ pub struct Tied {
     pub by: String,
 }
 
+/// Two event IDs that stand right behind each other so often, and never alone.
+const NEXT_TIMES: usize = 3;
+
 /// Put groups together whose entries belong to the same operations. Both sides
 /// must agree: more than half of the entries of each group have their
 /// counterpart in the other one. In doubt they stay apart.
@@ -687,6 +690,10 @@ pub fn tie(events: &[Event], groups: &[Raw]) -> Vec<Tied> {
                 code_text(code)
             )
         });
+    }
+    for pair in right_behind(events, groups) {
+        by.entry(pair)
+            .or_insert_with(|| "same provider, always one right behind the other".into());
     }
     // the lowest position stands for all that are tied to it
     let mut root: Vec<usize> = (0..groups.len()).collect();
@@ -814,6 +821,52 @@ fn same_code(events: &[Event], groups: &[Raw]) -> Vec<((usize, usize), u32)> {
     out
 }
 
+/// Pairs of groups of one provider that carry no ID of a request: each entry of
+/// the one has an entry of the other as the next or the last record of the same
+/// log, within a second. One entry without it, and they stay apart.
+fn right_behind(events: &[Event], groups: &[Raw]) -> Vec<(usize, usize)> {
+    let logs = |g: &Raw| {
+        g.events
+            .iter()
+            .all(|&i| events[i].source.starts_with("evtx:"))
+    };
+    // record -> group and position
+    let mut at: BTreeMap<(&str, usize), (usize, usize)> = BTreeMap::new();
+    for (g, group) in groups.iter().enumerate() {
+        // a flood has everything next to it
+        if (NEXT_TIMES..FLOOD).contains(&group.events.len()) && logs(group) {
+            let place = |i: usize| (&*events[i].file, events[i].line);
+            at.extend(group.events.iter().map(|&i| (place(i), (g, i))));
+        }
+    }
+    let mut near: BTreeMap<(usize, usize), HashSet<(&str, usize)>> = BTreeMap::new();
+    for (&(file, line), &(a, i)) in &at {
+        let next = (file, line + 1);
+        let Some(&(b, k)) = at.get(&next) else {
+            continue;
+        };
+        let close = (events[i].utc.zip(events[k].utc))
+            .is_some_and(|(t, u)| (u - t).abs() <= Duration::seconds(1));
+        if a != b && close && groups[a].provider == groups[b].provider {
+            let l = near.entry((a.min(b), a.max(b))).or_default();
+            l.extend([(file, line), next]);
+        }
+    }
+    let one_code = |g: usize| groups[g].events.iter().find_map(|&i| code_of(&events[i]));
+    (near.into_iter())
+        .filter(|&((a, b), ref lines)| {
+            let (x, y) = (&groups[a], &groups[b]);
+            let other = |p: Option<&str>, q: Option<&str>| p.is_some() && q.is_some() && p != q;
+            let codes = (one_code(a), one_code(b));
+            x.event_id != y.event_id
+                && lines.len() == x.events.len() + y.events.len()
+                && !other(process_of(&x.detail), process_of(&y.detail))
+                && !matches!(codes, (Some(p), Some(q)) if p != q)
+        })
+        .map(|(pair, _)| pair)
+        .collect()
+}
+
 /// The detail of a group is a process or a code.
 fn process_of(detail: &str) -> Option<&str> {
     let code = detail.starts_with("0x") || detail.bytes().all(|b| b.is_ascii_digit());
@@ -937,6 +990,60 @@ mod tests {
         assert_eq!(run(1, "Fabrikam", ", 0x80070005").len(), 2);
         assert_eq!(run(1, RM, ", 0x80070002").len(), 2);
         assert_eq!(run(1, RM, "").len(), 2);
+    }
+
+    /// WinRM 142 and 161 as a real log has them: no ID of the request, and only one
+    /// of them names a code.
+    #[test]
+    fn what_is_always_right_behind_the_other_is_one_entry() {
+        let run = |times: i64, gap: i64, second: &str, change: &dyn Fn(&mut Event, i64)| {
+            let mut l = Log::default();
+            for n in 0..times {
+                for (k, text) in ["[EventID 161] x: cannot connect", second]
+                    .iter()
+                    .enumerate()
+                {
+                    let e = l.add(RM, n * 600 + k as i64 * gap, text);
+                    e.line = (n * 10) as usize + k + 1;
+                    if k == 1 {
+                        change(e, n);
+                    }
+                }
+            }
+            tied(&l.done())
+        };
+        let code = "[EventID 142] x: errorCode=2150858770";
+        let as_is = |_: &mut Event, _: i64| {};
+        let one = run(3, 1, code, &as_is);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert_eq!(one[0].1, "same provider, always one right behind the other");
+        // too few, too late, once with a record between them, once alone in another file
+        assert_eq!(run(2, 1, code, &as_is).len(), 2);
+        assert_eq!(run(3, 2, code, &as_is).len(), 2);
+        assert_eq!(
+            run(4, 1, code, &|e, n| e.line += usize::from(n == 3)).len(),
+            2
+        );
+        let other = |e: &mut Event, n: i64| {
+            if n == 3 {
+                e.file = "Other.evtx".into();
+            }
+        };
+        assert_eq!(run(4, 1, code, &other).len(), 2);
+        // another provider
+        assert_eq!(
+            run(3, 1, code, &|e, _| e.component = "Fabrikam".into()).len(),
+            2
+        );
+        // two codes are two errors
+        let mut l = Log::default();
+        for n in 0..3 {
+            for (k, code) in ["0x80070005", "0x80070002"].iter().enumerate() {
+                let text = format!("[EventID {}] x failed, {code}", k + 1);
+                l.add(RM, n * 600, &text).line = (n * 10) as usize + k + 1;
+            }
+        }
+        assert_eq!(tied(&l.done()).len(), 2);
     }
 
     /// Two processes with the same error at the same time are two things.

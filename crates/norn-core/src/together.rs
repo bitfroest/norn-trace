@@ -868,6 +868,34 @@ impl Together {
         (over && lines.iter().all(only)).then_some(p.text.trim())
     }
 
+    /// The sentence for a finding of which too few groups are left without those
+    /// whose entries passed by themselves: one group alone is none. If each of them
+    /// passed, but not all of it together, it took longer than that and stays.
+    fn too_few_left(&self, lines: &[Line], events: &[Event]) -> Option<String> {
+        let mut passed = Vec::new();
+        let mut left = 0;
+        for (g, group) in self.groups.iter().enumerate() {
+            let own: Vec<Line> = lines.iter().filter(|l| l.group == g).cloned().collect();
+            match self.passes(&own, events) {
+                _ if own.is_empty() => {}
+                Some(_) => passed.push(group.def.name.as_str()),
+                None => left += 1,
+            }
+        }
+        if passed.is_empty() || left == 0 || left >= self.at_least {
+            return None;
+        }
+        let left = match left {
+            1 => "one component is".to_string(),
+            n => format!("{n} components are"),
+        };
+        Some(format!(
+            "{}: nothing but errors that pass by themselves, each time over within {} minutes; without them {left} left, too little for a warning.",
+            passed.join(", "),
+            self.within.num_minutes()
+        ))
+    }
+
     fn components(&self, lines: &[Line], why: &BTreeMap<usize, String>) -> Vec<Component> {
         let of = |g: usize| lines.iter().filter(move |l| l.group == g);
         (0..self.groups.len())
@@ -1020,6 +1048,9 @@ pub fn hits(
                 h.note
                     .push_str(" There are not two components of the sign-in among them.");
             } else if let Some(text) = t.passes(&mine, events) {
+                h.rated = Some(Severity::Context);
+                h.note = format!("{} {text}", h.note);
+            } else if let Some(text) = t.too_few_left(&mine, events) {
                 h.rated = Some(Severity::Context);
                 h.note = format!("{} {text}", h.note);
             }

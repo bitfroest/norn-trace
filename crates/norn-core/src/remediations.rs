@@ -33,6 +33,7 @@
 //! when one carries it, otherwise from a names file (`--names`). Without a name
 //! the file of the transcript a script writes tells what it is about.
 
+use crate::later::{cut_later, finish};
 use crate::model::{Account, Event, ExecContext, Level};
 use crate::parse::reg::RegValue;
 use chrono::{DateTime, Utc};
@@ -273,7 +274,8 @@ impl Remediation {
             ),
             permission: "DeviceManagementScripts.Read.All".into(),
             facts: facts.join(" · "),
-            output: lines.map(str::trim).find(|l| !l.is_empty()).map(clip),
+            // of a report: its texts are masked
+            output: (lines.map(str::trim).find(|l| !l.is_empty())).map(|l| finish(&clip(l))),
         })
     }
 }
@@ -389,23 +391,17 @@ fn is_hs(e: &Event) -> bool {
     e.source == "healthscripts" || e.message.trim_start().starts_with("[HS]")
 }
 
+/// The names in it are not known yet: the report cuts it, see [`crate::later`].
 fn clip(s: &str) -> String {
     clip_to(s, MAX_OUTPUT)
 }
 
 fn clip_to(s: &str, max: usize) -> String {
-    let t = s.trim();
-    if t.chars().count() <= max {
-        t.to_string()
-    } else {
-        let mut o = crate::model::cut(t, max);
-        o.push_str(" …");
-        o
-    }
+    cut_later(s.trim(), max, " …")
 }
 
 fn error_line(s: &str) -> String {
-    crate::model::cut(s.lines().next().unwrap_or(""), 300)
+    cut_later(s.lines().next().unwrap_or(""), 300, "")
 }
 
 fn is_timeout(line: &str) -> bool {
@@ -1153,7 +1149,7 @@ pub fn build(
                         format!("{}{}{}", &c[1], if sub.is_empty() { "" } else { "\\" }, sub);
                     rem.registry.push((
                         format!("{label} · {}", v.name),
-                        crate::model::cut(&v.value, 200),
+                        cut_later(&v.value, 200, ""),
                     ));
                 }
             }
@@ -1214,7 +1210,7 @@ fn script_file(path: &str, ver: &str, file: &str, data: &[u8]) -> ScriptFile {
         head: text
             .lines()
             .take(SCRIPT_HEAD_LINES)
-            .map(|l| crate::model::cut(l.trim_end(), 200))
+            .map(|l| cut_later(l.trim_end(), 200, ""))
             .collect(),
     }
 }
@@ -1300,7 +1296,7 @@ fn registry_result(rem: &mut Remediation, j: &serde_json::Value) {
     let n = |k: &str| find_key(j, k).and_then(int_of);
     if rem.name.is_none() {
         if let Some(nm) = t("PolicyName").or_else(|| t("DisplayName")) {
-            rem.name = Some(nm);
+            rem.name = Some(finish(&nm));
             rem.name_source = Some("registry".into());
         }
     }
@@ -1359,15 +1355,9 @@ impl Run {
 /// Message of a syntax error: the line before `CategoryInfo`.
 fn syntax_message(t: &str) -> String {
     let lines: Vec<&str> = t.lines().map(|l| l.trim()).collect();
-    lines
-        .iter()
-        .position(|l| l.contains("CategoryInfo"))
-        .and_then(|i| i.checked_sub(1))
-        .map(|i| lines[i])
-        .unwrap_or_default()
-        .chars()
-        .take(200)
-        .collect()
+    let at = lines.iter().position(|l| l.contains("CategoryInfo"));
+    let line = at.and_then(|i| i.checked_sub(1)).map(|i| lines[i]);
+    cut_later(line.unwrap_or_default(), 200, "")
 }
 
 /// Name of the transcript a script writes (`Start-Transcript` prints its path),
@@ -1383,7 +1373,7 @@ fn transcript_name(output: &str) -> Option<String> {
             Regex::new(r"[-_. ]*(?:\d{4}[-_.]?\d{2}[-_.]?\d{2}|\d{2}[-_.]\d{2}[-_.]\d{4})(?:[-_T. ]?\d+)*$").unwrap(),
         )
     });
-    path.captures_iter(output).find_map(|c| {
+    path.captures_iter(&finish(output)).find_map(|c| {
         let name = time.replace(c[1].trim(), "").into_owned();
         let lower = name.to_ascii_lowercase();
         let own = lower.starts_with("powershell_transcript") || lower == "transcript";
@@ -2598,6 +2588,42 @@ mod tests {
             "Output of the remediation: \"output 21\". Output of the detection on the next run: \"output 30\".",
         ] {
             assert!(note.contains(part), "{part}: {note}");
+        }
+    }
+
+    /// Failures that a later good run ends: with its result on another clock the order
+    /// is told as open, in both kinds of findings.
+    #[test]
+    fn a_good_run_on_another_clock() {
+        use crate::analyze::Hit;
+        type Add = fn(&[crate::rules::Rule], &[Event], &[Remediation], &mut Vec<Hit>);
+        let single: Add = crate::analyze::remediation_hits;
+        let series: Add = |r, e, l, h| crate::repeats::remediation_hits(r, e, l, false, h);
+        let rules = crate::rules::load(None).unwrap();
+        for (runs, rule, add) in [
+            ("fc", "remediation_failed_before", single),
+            ("rrrrc", "remediation_repeated_set_back", series),
+        ] {
+            let mut g = Log::new("healthscripts");
+            hourly(&mut g, runs);
+            let mut ev = g.events();
+            crate::timeline::resolve_utc(&mut ev, None, &[]);
+            let list = build(&ev, &[], &[], &BTreeMap::new());
+            let found = |ev: &[Event]| {
+                let mut hits = Vec::new();
+                add(&rules, ev, &list, &mut hits);
+                hits.retain(|h| rules[h.rule].def.detector.as_deref() == Some(rule));
+                assert_eq!(hits.len(), 1, "{rule}");
+                hits.remove(0)
+            };
+            let h = found(&ev);
+            let good = h.proof.unwrap();
+            assert_eq!(h.open_order, [], "{rule}: one file");
+            ev[good].file = "Other.log".into();
+            assert_eq!(found(&ev).open_order, [], "{rule}: one clock");
+            ev[good].tz = crate::model::TzBasis::Explicit;
+            let failed = *h.events.last().unwrap();
+            assert_eq!(found(&ev).open_order, [(failed, good)], "{rule}");
         }
     }
 

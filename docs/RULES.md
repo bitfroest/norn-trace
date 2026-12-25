@@ -77,7 +77,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
       field: UserSid           #   the field that names the user by SID
     only_while: []             # optional: a list of the same form; an entry does not count while the thing is
                                #   known to be missing (nobody signed in rules an entry out by itself)
-    passing:                   # optional: nothing but these codes, each time over within one window, is context
+    passing:                   # optional: nothing but these codes, each time over within one window, is context;
+                               #   so is a finding that has too few groups left without those
       codes: [0x80072EE7]
       text: "..."             #   the sentence for it
     linked_by:                 # needed with a supporting group: what ties it to the others, besides `names`
@@ -158,7 +159,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Observation: The exit code counts as success, and the detection afterwards does not find the app
 - Cause: The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C.
 - Hypothesis: A detection rule for a file or folder did not find what it asks for under its path
-  - Confirmed by: `Checked under path: .*applicationDetected: False`, source `^(appworkload|intunemanagementextension)$`
+  - Confirmed by: `(?i)Checked under path: .*applicationDetected: False`, source `^(appworkload|intunemanagementextension)$`
   - Documented: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune>
 - Fix: Check the detection rule against the actual installation result (version, path, 32/64-bit, user context).
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>

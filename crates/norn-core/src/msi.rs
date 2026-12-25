@@ -392,7 +392,7 @@ pub fn name_actions(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
             messages.truncate(MAX_MESSAGES);
             let mut said: Vec<String> = (messages.iter())
                 .map(|&(text, i)| {
-                    let text = crate::model::cut(text, MESSAGE_CHARS);
+                    let text = crate::later::cut_later(text, MESSAGE_CHARS, "");
                     format!("\"{text}\" (line {})", events[i].line)
                 })
                 .collect();
