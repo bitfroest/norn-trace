@@ -6099,15 +6099,15 @@ fn every_section_of_a_report_stands_once() {
         for c in h2.captures_iter(&text) {
             assert!(seen.insert(c[0].to_string()), "{name}: {} twice", &c[0]);
         }
-        // the sample fills the LLM export up to its size limit, what comes last is
-        // cut; it says so where it begins and where it ends
-        let least = if name == "llm" { 2 } else { 3 };
-        assert!(seen.len() >= least, "{name}: {seen:?}");
+        assert!(seen.len() >= 3, "{name}: {seen:?}");
+        // the sample fills the LLM export up to its size limit: the head says what
+        // is cut, the completeness and the gaps stay (#142)
         if name == "llm" {
-            assert!(!text.contains("## Gaps"));
+            assert!(text.len() <= 190_000, "{}", text.len());
             let head = text.split("\n## ").next().unwrap();
             assert!(head.contains("- Cut at the size limit: "), "{head}");
-            assert!(text.ends_with("[cut at the size limit of the LLM export]\n"));
+            let end = &text[text.find("## Completeness of the package").unwrap()..];
+            assert!(end.contains("## Gaps") && !end.contains("size limit"));
         }
     }
     drop(a);

@@ -349,7 +349,8 @@ at most ~190 KB) contain:
   KB numbers mentioned in the package.
 
 The `llm` export adds a short header for an assistant and every event of all
-sources within ±15 minutes of each blocker.
+sources within ±15 minutes of each blocker. At its size limit the rows of these
+timelines are cut first, and counted; completeness and gaps stay.
 
 ## Error codes
 

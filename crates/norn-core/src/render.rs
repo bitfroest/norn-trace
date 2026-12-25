@@ -1086,7 +1086,8 @@ fn md_state(o: &mut String, r: &Report) {
 
 /// Markdown for handing the package over to an LLM (`--format llm`): rule
 /// findings, unmatched errors, app state, OS/patch level and a compact
-/// timeline around each blocker. Size-limited, masked like the report.
+/// timeline around each blocker. Size-limited, masked like the report: the rows
+/// of the timelines make room for what stands behind them (completeness, gaps).
 pub fn llm(r: &Report) -> String {
     const LIMIT: usize = 190_000;
     let mut o = String::new();
@@ -1140,55 +1141,134 @@ pub fn llm(r: &Report) -> String {
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
-    if !r.windows.is_empty() {
-        let _ = writeln!(
-            o,
-            "## Timeline around each blocker (±15 min, all sources, {})\n",
-            if s.local_time { "local time" } else { "UTC" }
+    let (tail, gaps) = llm_tail(r, LIMIT / 2);
+    let (rows, _) = llm_windows(r, usize::MAX);
+    if o.len() + rows.len() + tail.len() <= LIMIT && gaps == 0 {
+        return o + &rows + &tail;
+    }
+    let mut room = LIMIT.saturating_sub(tail.len() + LLM_NOTES);
+    let mut cut = Vec::new();
+    if o.len() > room {
+        while !o.is_char_boundary(room) {
+            room -= 1;
+        }
+        // whole lines: a placeholder or a table row is not cut in two
+        o.truncate(o[..room].rfind('\n').map_or(0, |n| n + 1));
+        if o.lines().filter(|l| l.starts_with("```")).count() % 2 == 1 {
+            o.push_str("```\n");
+        }
+        o.push_str("\n[cut at the size limit of the LLM export]\n\n");
+        cut.push("the end of the sections before the completeness".to_string());
+    }
+    let (rows, left) = llm_windows(r, room.saturating_sub(o.len()));
+    if left > 0 {
+        cut.push(format!("{left} rows of the timelines around the blockers"));
+    }
+    if gaps > 0 {
+        cut.push(format!("{gaps} gaps"));
+    }
+    // whoever reads the head must know what is missing
+    let note = format!(
+        "- Cut at the size limit: {} not shown. The Markdown report has all sections and gaps, the rows are in the logs of the package.\n- Result: ",
+        cut.join(", ")
+    );
+    o.replacen("- Result: ", &note, 1) + &rows + &tail
+}
+
+/// Room for the notes on what the size limit cut off.
+const LLM_NOTES: usize = 1_000;
+
+/// The timelines around the blockers in at most `room` bytes (apart from the title
+/// and the last note), and how many of their rows are missing for it. The first
+/// blockers come first.
+fn llm_windows(r: &Report, room: usize) -> (String, usize) {
+    let mut o = String::new();
+    if r.windows.is_empty() {
+        return (o, 0);
+    }
+    let _ = writeln!(
+        o,
+        "## Timeline around each blocker (±15 min, all sources, {})\n",
+        if r.summary.local_time {
+            "local time"
+        } else {
+            "UTC"
+        }
+    );
+    let mut left = 0;
+    for (i, w) in r.windows.iter().enumerate() {
+        let head = format!(
+            "### {}\n\n{} to {}\n\n```text\n",
+            md_text(&w.title),
+            w.from,
+            w.to
         );
-        for w in &r.windows {
+        // with the end of the block and the count of the rows
+        let mut used = o.len() + head.len() + 80;
+        let fits = |row: &&String| {
+            used = used.saturating_add(row.len() + 1);
+            used <= room
+        };
+        let shown = w.rows.iter().take_while(fits).count();
+        if shown == 0 && !w.rows.is_empty() {
+            let rest = &r.windows[i..];
+            let rows: usize = rest.iter().map(|w| w.rows.len()).sum();
             let _ = writeln!(
                 o,
-                "### {}\n\n{} to {}\n\n```text",
-                md_text(&w.title),
-                w.from,
-                w.to
+                "({} more timelines with {rows} rows not shown: size limit)\n",
+                rest.len()
             );
-            for row in &w.rows {
-                let _ = writeln!(o, "{row}");
-            }
-            let _ = writeln!(o, "```");
-            if w.omitted > 0 {
-                let _ = writeln!(o, "\n({} more rows in this window not shown)", w.omitted);
-            }
-            let _ = writeln!(o);
-            if o.len() > LIMIT {
-                break;
-            }
+            return (o, left + rows);
         }
+        o.push_str(&head);
+        for row in &w.rows[..shown] {
+            let _ = writeln!(o, "{row}");
+        }
+        let _ = writeln!(o, "```");
+        let cut = w.rows.len() - shown;
+        left += cut;
+        if w.omitted + cut > 0 {
+            let _ = writeln!(
+                o,
+                "\n({} more rows in this window not shown)",
+                w.omitted + cut
+            );
+        }
+        let _ = writeln!(o);
     }
+    (o, left)
+}
+
+/// Completeness and gaps, and how many gaps are only counted: a package with
+/// very many of them must leave room for the findings.
+fn llm_tail(r: &Report, room: usize) -> (String, usize) {
+    let mut o = String::new();
     md_areas(&mut o, r);
-    if !r.gaps.is_empty() {
-        let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
-        for (kind, list) in gaps_by_kind(&r.gaps) {
-            let _ = writeln!(o, "{}:", kind.label());
-            for g in list {
-                let _ = writeln!(o, "- {}: {}", md_text(&g.what), md_text(&g.why));
+    if r.gaps.is_empty() {
+        return (o, 0);
+    }
+    let _ = writeln!(o, "## Gaps (what norn-trace could not read)\n");
+    let mut listed = 0;
+    'all: for (kind, list) in gaps_by_kind(&r.gaps) {
+        let mut label = format!("{}:\n", kind.label());
+        for g in list {
+            let line = format!("{label}- {}: {}\n", md_text(&g.what), md_text(&g.why));
+            if o.len() + line.len() > room {
+                break 'all;
             }
+            o.push_str(&line);
+            label.clear();
+            listed += 1;
         }
     }
-    if o.len() > LIMIT {
-        let mut end = LIMIT;
-        while !o.is_char_boundary(end) {
-            end -= 1;
-        }
-        o = crate::model::cut(&o, o[..end].chars().count());
-        // whoever reads the head must know that the end is missing
-        let note = "- Cut at the size limit: the end is missing, also the list of what could not be read. The Markdown report has all of it.\n- Result: ";
-        o = o.replacen("- Result: ", note, 1);
-        o.push_str("\n\n[cut at the size limit of the LLM export]\n");
+    let rest = r.gaps.len() - listed;
+    if rest > 0 {
+        let _ = writeln!(
+            o,
+            "- … {rest} more, all of them are in the Markdown report."
+        );
     }
-    o
+    (o, rest)
 }
 
 fn app_status(a: &crate::state::AppState) -> String {
@@ -2355,6 +2435,9 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     }
     let _ = write!(o, "</div>");
 }
+
+#[cfg(test)]
+mod llm_tests;
 
 #[cfg(test)]
 mod chip_tests {

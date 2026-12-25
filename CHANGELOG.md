@@ -152,7 +152,7 @@
   among them. The severity stands at each finding, the filters of the HTML report
   are the same. The command line lists the findings that need action next to the
   blockers. Rules of severity context that ask for a look are in the LLM export.
-  An LLM export that is cut at its size limit says so at its beginning as well.
+  An LLM export that is cut at its size limit says at its beginning what is missing.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,
@@ -184,6 +184,11 @@
   assessment names the action (#115).
 
 ### Fixed
+- LLM export at its size limit: *Completeness of the package* and *Gaps* stood at the
+  end and were cut off. They always stay now; the rows of the timelines around the
+  blockers make room and are counted. Gaps that alone would take more than half of the
+  export are listed up to there and counted. The limit holds for the whole text with
+  its notes (#142).
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was
