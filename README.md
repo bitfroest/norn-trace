@@ -300,7 +300,7 @@ like app names.
 
 ## Rules
 
-84 YAML rules (26 blocker, 29 warning, 21 context, 8 noise) are embedded;
+85 YAML rules (26 blocker, 30 warning, 21 context, 8 noise) are embedded;
 `--rules DIR` adds or replaces rules (same `id`). Each rule has a severity with
 a reason, title, cause, fix and references. `effect` and `action` say what it does
 to the device and whether somebody has to do something; a rule of your own
@@ -316,6 +316,10 @@ source from a time window around each hit into the finding (`correlate`) and
 mark themselves as a probable consequence of an earlier rule (`follows`). A rule
 of the kind `together` lists groups of evidence that count only when several of
 them stand within a time window for the same user; it never claims a cause. The
+built-in one (`SIGN-IN-USER`) points out a possible sign-in problem when at least
+two of the token broker, the user token of the MDM sync and the Primary Refresh
+Token fail for one user within an hour. It needs the System log to know who was
+signed in. The
 design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step

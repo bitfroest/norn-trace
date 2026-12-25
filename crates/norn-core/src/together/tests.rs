@@ -366,7 +366,7 @@ fn a_wrong_rule_is_refused_with_the_reason() {
         ("within: 60", "within: 0", "within has to be"),
         ("within: 60", "within: 2000", "within has to be"),
         ("name: \"Beta\"", "name: \"Alpha\"", "there twice"),
-        ("rules: [ONE]", "rules: []", "either rules or match"),
+        ("rules: [ONE]", "rules: []", "needs rules or match"),
         ("rules: [ONE]", "rules: [TWO]", "unknown rule TWO"),
         ("rules: [ONE]", "rules: [JOINT]", "such a rule itself"),
         (
@@ -379,6 +379,11 @@ fn a_wrong_rule_is_refused_with_the_reason() {
         ("within: 60", "whithin: 60", "whithin"),
         ("end: [2]", "end: [1]", "both begin and end"),
         ("begin: [1]", "begin: []", "needs name"),
+        (
+            "    groups:\n",
+            "    passing: { codes: [], text: x }\n    groups:\n",
+            "passing needs",
+        ),
         ("field: Guid", "field: 'G-u'", "is no name"),
         (
             "  title: \"Something",

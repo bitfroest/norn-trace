@@ -11,6 +11,12 @@
   count, the finding says how many. The single findings stay and are not counted
   twice. A faulty rule is refused with the reason. JSON: `components` per finding,
   only where there are any; `belongs_to` also names such a finding.
+- **Possible sign-in problem of the user** (#42), rule SIGN-IN-USER: the Web Account
+  Manager, the user token of the MDM sync and the Primary Refresh Token; at least two
+  of them fail for the same user within an hour. A warning at most, the root cause is
+  not established. No finding from one of them alone, from the token of the device,
+  while nobody was signed in, without a network, or where the user or the time is not
+  known. Nothing but errors of the connection within one hour is context.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

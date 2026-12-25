@@ -2,7 +2,7 @@
 
 Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`. This page lists the rule texts as they ship.
 
-84 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
+85 built-in rules. Every rule carries its own test cases (`tests.match` / `tests.no_match`), checked by `cargo test` and by `norn-trace rules`.
 
 ## Format
 
@@ -73,9 +73,12 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
       field: UserSid           #   the field that names the user by SID
     only_while: []             # optional: a list of the same form; an entry does not count while the thing is
                                #   known to be missing (nobody signed in rules an entry out by itself)
+    passing:                   # optional: nothing but these codes within one window is context
+      codes: [0x80072EE7]
+      text: "..."             #   the sentence for it
     groups:                    # one line per group in the finding
       - name: "..."
-        rules: [OTHER-RULE]    #   the hits of these rules, unless resolved, noise or unsure; or:
+        rules: [OTHER-RULE]    #   the hits of these rules, unless resolved, noise or unsure; and/or:
         match: { regex: '...', source: '...' } # the same fields as `match` above
         codes: [0x80070005]    #   optional, with match: only entries with one of these codes
         before_sign_in: 2      #   optional: an entry up to so many minutes before a sign-in is about this user
@@ -652,6 +655,23 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Cause: AgentExecutor.log shows error output of the script and an exit code other than 0 (or none). The error text can be the reason for the exit code; a detection script that only reports 'not compliant' also ends with exit 1. Where a remediation rule names the same script, the error output is evidence there and no finding of its own.
 - Fix: Read the error text in the evidence line; test the script locally in the same context (SYSTEM/user, 32/64-bit).
 - Ref: <https://learn.microsoft.com/en-us/intune/intune-service/apps/intune-management-extension>
+
+### SIGN-IN-USER — warning
+
+**Possible sign-in problem of the user**
+
+- Effect: unknown. Action needed: check first. Several components had trouble with the sign-in of the same user; whether the user is affected, the entries do not show.
+- Together: at least 2 of these groups within 60 minutes for the same user
+  - Web Account Manager (token broker): match `^\[EventID 109[78]\] Microsoft-Windows-AAD\b`; source `^(evtx|etl):`; codes 0xCAA20003, 0xCAA20004, 0xCAA82EE2, 0xCAA82EE7, 0xCAA82EFD, 0xCAA82EFE, 0xCAA82F8F, 0xCAA90006, 0xCAA90014
+  - MDM sync: token of the user: match `(?i)^(\[EventID 212\] \S+-Enterprise-Diagnostics-Provider\b[^\n]*\bHRESULT1=0x[8C][0-9A-F]{7}\b|\[EventID 224\] \S+-Enterprise-Diagnostics-Provider\b[^\n]*\bHexInt2=0x0+;[^\n]*\bHRESULT=0x[8C][0-9A-F]{7}\b)`; source `^(evtx|etl):`
+  - Primary Refresh Token: rules DSREG-NO-PRT; match `^\[EventID (1081|1084|1086|1088|1160)\] Microsoft-Windows-AAD\b`; source `^(evtx|etl):`
+  - Entries without a network connection do not count
+- Cause: Not established: several components of Windows failed to get a token for the same user within an hour. Each entry alone is often harmless, and that they stand together does not show that one led to the other.
+- Fix: Ask the user whether apps ask for the sign-in again and again or cannot sign in. Run dsregcmd /status as this user and read the section SSO State; look up the user and the times in the sign-in logs of Entra ID. If the user is not affected, there is nothing to do.
+- Ref: <https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-primary-refresh-token>
+- Ref: <https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token>
+- Ref: <https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-hybrid-join-windows-current>
+- Ref: <https://learn.microsoft.com/en-us/troubleshoot/microsoftteams/teams-sign-in/resolve-sign-in-errors>
 
 ### TIME-JUMP — warning
 

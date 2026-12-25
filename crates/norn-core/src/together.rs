@@ -39,6 +39,17 @@ pub struct Def {
     #[serde(default)]
     pub only_while: Vec<StateDef>,
     pub groups: Vec<GroupDef>,
+    /// What passes by itself is no warning.
+    pub passing: Option<PassingDef>,
+}
+
+/// If every entry has only such codes and all of them stand in one window, the
+/// finding is context, with `text`.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PassingDef {
+    pub codes: Vec<u32>,
+    pub text: String,
 }
 
 /// Something that comes and goes, by the entries of an event log that say so: a
@@ -93,6 +104,7 @@ pub struct Together {
     user: Option<State>,
     only_while: Vec<State>,
     groups: Vec<Group>,
+    passing: Option<PassingDef>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,8 +239,8 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
         if g.name.trim().is_empty() || !names.insert(&g.name) {
             return err(format!("group name `{}` is empty or there twice", g.name));
         }
-        if g.rules.is_empty() == g.matcher.is_none() {
-            return err(format!("group `{}` needs either rules or match", g.name));
+        if g.rules.is_empty() && g.matcher.is_none() {
+            return err(format!("group `{}` needs rules or match", g.name));
         }
         if g.matcher.is_none() && !g.codes.is_empty() {
             return err(format!("group `{}`: codes without match", g.name));
@@ -253,6 +265,9 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
             pattern,
         });
     }
+    if (t.passing.iter()).any(|p| p.codes.is_empty() || p.text.trim().is_empty()) {
+        return err("passing needs codes and text".into());
+    }
     let state = |d: &StateDef| State::compile(d);
     let fail = |e| format!("rule {}: together: {e}", def.id);
     Ok(Some(Together {
@@ -261,6 +276,7 @@ pub fn compile(def: &RuleDef) -> Result<Option<Together>, String> {
         user: t.user.as_ref().map(state).transpose().map_err(fail)?,
         only_while: (t.only_while.iter().map(state).collect::<Result<_, _>>()).map_err(fail)?,
         groups,
+        passing: t.passing.clone(),
     }))
 }
 
@@ -684,6 +700,17 @@ impl Together {
         out
     }
 
+    /// The sentence for what passes by itself, if `lines` are nothing else.
+    fn passes(&self, lines: &[Line], events: &[Event]) -> Option<&str> {
+        let p = self.passing.as_ref()?;
+        let (first, last) = (lines.first()?, lines.last()?);
+        let only = |l: &Line| {
+            let codes = crate::codes::extract_codes(&events[l.event].message);
+            !codes.is_empty() && codes.iter().all(|c| p.codes.contains(c))
+        };
+        (last.at - first.at <= self.within && lines.iter().all(only)).then_some(p.text.trim())
+    }
+
     fn components(&self, lines: &[Line]) -> Vec<Component> {
         let of = |g: usize| lines.iter().filter(move |l| l.group == g);
         (0..self.groups.len())
@@ -764,6 +791,10 @@ pub fn hits(
             let times: Vec<DateTime<Utc>> = close.iter().map(|l| l.at).collect();
             h.standing = assess::standing_of(&times, end);
             h.components = components;
+            if let Some(text) = t.passes(&close, events) {
+                h.rated = Some(Severity::Context);
+                h.note = format!("{} {text}", h.note);
+            }
             new.push(h);
         }
     }
@@ -838,5 +869,7 @@ pub fn lines(
     h.components.iter().map(one).collect()
 }
 
+#[cfg(test)]
+mod sign_in;
 #[cfg(test)]
 mod tests;

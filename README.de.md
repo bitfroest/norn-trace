@@ -296,7 +296,7 @@ App-Namen maskiert.
 
 ## Regeln
 
-84 YAML-Regeln (26 Blocker, 29 Warnungen, 21 Kontext, 8 Rauschen) sind eingebaut;
+85 YAML-Regeln (26 Blocker, 30 Warnungen, 21 Kontext, 8 Rauschen) sind eingebaut;
 `--rules DIR` ergänzt oder ersetzt Regeln (gleiche `id`). Jede Regel hat einen
 Schweregrad mit Begründung, Titel, Ursache, Behebung und Referenzen. `effect` und
 `action` sagen, was der Befund am Gerät bewirkt und ob jemand handeln muss; eigene
@@ -314,6 +314,10 @@ aus allen Quellen an den Befund hängen (`correlate`) und sich als
 wahrscheinliche Folge einer früheren Regel kennzeichnen (`follows`). Eine Regel der
 Art `together` nennt Gruppen von Belegen, die nur zählen, wenn mehrere davon beim
 selben Benutzer in einem Zeitfenster zusammenstehen; eine Ursache behauptet sie nie. Die
+eingebaute (`SIGN-IN-USER`) weist auf ein mögliches Anmeldeproblem hin, wenn beim
+selben Benutzer innert einer Stunde mindestens zwei von Token-Broker, Benutzer-Token
+des MDM-Syncs und Primary Refresh Token scheitern. Wer angemeldet war, sagt ihr das
+System-Protokoll. Die
 Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt

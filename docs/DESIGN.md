@@ -34,6 +34,11 @@ needs a reason in its pull request.
      entries stay and are not counted once more (`belongs_to`). Both fields are
      taken while the file is read; only blocks that can hold them are decoded a
      second time, the events are not kept twice.
+     `passing`: codes that go away by themselves; if there is nothing else within
+     one window, the finding is context.
+     What counts as a failed sign-in is in the rule `SIGN-IN-USER`. The result of
+     dsregcmd states no time and the name of its user, not the SID, so it never
+     counts; the finding only names it.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with
