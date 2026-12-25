@@ -464,6 +464,23 @@ fn a_restart_that_took_place_is_not_asked_for() {
     asked(&of(None), AGAIN, MISSING);
 }
 
+#[test]
+fn the_system_event_log_answers_only_for_the_time_it_covers() {
+    const LOOK: &str = "Look at the System event log";
+    let rule = "- { id: T-LOG, severity: warning, title: T, cause: C, fix: [{ step: Look at the System event log, effort: low, risk: none, answered_by: { fact: system-log } }, { step: S, effort: low, risk: none }], match: { regex: 'lpExitCode 1603' }, tests: { match: ['lpExitCode 1603'] } }";
+    // the log goes from 08:00 to 18:00
+    let of = |hour: u32| {
+        let mut a = analyse(rule, &[vec![(LOG, run(APP, 20, hour, &[]))]]);
+        started(&mut a, 8);
+        let r = crate::report::build(&a, true);
+        rows(&serde_json::to_value(&r).unwrap(), "T-LOG")
+    };
+    let list = of(10);
+    assert!(with(&list, LOOK).is_none());
+    assert_eq!(with(&list, "covers the time").unwrap().0, ANSWERED);
+    asked(&of(20), LOOK, "does not cover the time of the last entry.");
+}
+
 // ---- the list itself
 
 const STEPS: &str = r"
@@ -523,6 +540,9 @@ fn proven_steps_come_first_then_the_fix_then_effort_and_risk() {
     assert_eq!(of(&["WHY"]), list(&all));
     // ruled out: nothing to remove
     assert_eq!(of(&["NOT-SO"]), list(&rest));
+    // the log says both: no more than an assumption
+    let both = of(&["WHY", "NOT-SO"]);
+    assert!(both.contains(&("remove H".into(), 3)), "{both:?}");
 }
 
 #[test]
