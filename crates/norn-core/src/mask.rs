@@ -2880,35 +2880,42 @@ mod tests {
         assert_eq!(m.mask("the install failed"), "the install failed");
     }
 
+    /// One line of 16 000 of these switches takes about as long as eight lines of
+    /// 2000; read to its end for every switch it takes up to eight times as long. Both
+    /// sides are the same amount of work, so a busy machine slows both down, and what
+    /// it adds goes away with the best of several rounds. Only a factor that stays
+    /// through all of them fails.
+    fn takes_linear_time(switch: &str) {
+        const N: usize = 2_000;
+        let (short, long) = (switch.repeat(N), switch.repeat(8 * N));
+        let time = |text: &str, n: usize, times: usize| {
+            let t0 = std::time::Instant::now();
+            for _ in 0..times {
+                assert_eq!(switch_users(text).len(), n);
+            }
+            t0.elapsed()
+        };
+        let (mut eight, mut one) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for round in 1..=8 {
+            eight = eight.min(time(&short, N, 8));
+            one = one.min(time(&long, 8 * N, 1));
+            // not before the short side had its chance as well
+            if round >= 3 && one * 2 < eight * 5 {
+                return;
+            }
+        }
+        panic!("eight short lines {eight:?}, one long line {one:?}");
+    }
+
     #[test]
     fn accounts_of_scheduled_tasks_on_a_long_line_take_linear_time() {
-        let time = |n: usize| {
-            let text = r"/tn a /ru CONTOSO\kim /rp none ".repeat(n);
-            let runs = (0..3).map(|_| {
-                let t0 = std::time::Instant::now();
-                assert_eq!(switch_users(&text).len(), n);
-                t0.elapsed()
-            });
-            runs.min().unwrap()
-        };
-        let (short, long) = (time(2_000), time(16_000));
-        assert!(long < short * 20, "{short:?} -> {long:?}");
+        takes_linear_time(r"/tn a /ru CONTOSO\kim /rp none ");
     }
 
     /// A long line is not read to its end for every switch on it.
     #[test]
     fn user_switches_on_a_long_line_take_linear_time() {
-        let time = |n: usize| {
-            let text = r"/user:CONTOSO\kim password=none ".repeat(n);
-            let runs = (0..3).map(|_| {
-                let t0 = std::time::Instant::now();
-                assert_eq!(switch_users(&text).len(), n);
-                t0.elapsed()
-            });
-            runs.min().unwrap()
-        };
-        let (short, long) = (time(2_000), time(16_000));
-        assert!(long < short * 20, "{short:?} -> {long:?}");
+        takes_linear_time(r"/user:CONTOSO\kim password=none ");
     }
 
     #[test]
