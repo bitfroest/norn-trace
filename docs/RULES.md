@@ -137,7 +137,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Observation: The exit code counts as success, and the detection afterwards does not find the app
 - Cause: The exit code was treated as success, but the subsequent detection reports 'NotDetected'. Intune then shows 0x87D1041C.
 - Hypothesis: A detection rule for a file or folder did not find what it asks for under its path
-  - Confirmed by: `Checked under path: .*applicationDetected: False`, source `^(appworkload|intunemanagementextension)$`
+  - Confirmed by: `(?i)Checked under path: .*applicationDetected: False`, source `^(appworkload|intunemanagementextension)$`
   - Documented: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune>
 - Fix: Check the detection rule against the actual installation result (version, path, 32/64-bit, user context).
 - Ref: <https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes>

@@ -1648,11 +1648,11 @@
     - text: "A detection rule for a file or folder did not find what it asks for under its path"
       refs:
         - https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/develop-deliver-working-win32-app-via-intune
-      confirmed_by: { source: '^(appworkload|intunemanagementextension)$', regex: 'Checked under path: .*applicationDetected: False' }
+      confirmed_by: { source: '^(appworkload|intunemanagementextension)$', regex: '(?i)Checked under path: .*applicationDetected: False' }
       before: 0
       tests:
         source: 'appworkload'
-        confirms: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: False.']
+        confirms: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: False.', '[Win32App] Checked under Path: C:\Contoso, filePath:C:\Contoso\a.exe, agent was checking under expanded: C:\Contoso\a.exe, applicationDetected: False']
         neither: ['Checked under path: C:\Temp, file Path: C:\Temp\7zip, agent was checking under expanded: C:\Temp\7zip, applicationDetected: True.']
   fix: "Check the detection rule against the actual installation result (version, path, 32/64-bit, user context)."
   refs:
