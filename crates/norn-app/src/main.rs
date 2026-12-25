@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 
 /// Longest text sent for one log row; the full record comes with `event_detail`.
 const ROW_TEXT: usize = 600;
@@ -71,21 +71,36 @@ fn hello(state: State<'_, AppState>) -> Hello {
     }
 }
 
+/// Show a file dialog and wait for the answer on a thread that may block.
+/// Never on the main thread: the window would not answer until the dialog is
+/// closed. A command that asks with it therefore has to be `async`.
+async fn file_dialog(
+    app: &tauri::AppHandle,
+    ask: impl FnOnce(FileDialogBuilder<tauri::Wry>) -> Option<FilePath> + Send + 'static,
+) -> Result<Option<PathBuf>, String> {
+    let dialog = app.dialog().file();
+    tauri::async_runtime::spawn_blocking(move || ask(dialog))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|p| p.into_path().map_err(|e| e.to_string()))
+        .transpose()
+}
+
 #[tauri::command]
-fn pick_input(app: tauri::AppHandle, folder: bool) -> Option<String> {
-    let d = app.dialog().file();
-    let picked = if folder {
-        d.blocking_pick_folder()
-    } else {
-        d.add_filter(
-            "Intune diagnostics / logs",
-            &["zip", "cab", "log", "txt", "evtx", "reg", "xml"],
-        )
-        .blocking_pick_file()
-    };
-    picked
-        .and_then(|p| p.into_path().ok())
-        .map(|p| p.display().to_string())
+async fn pick_input(app: tauri::AppHandle, folder: bool) -> Result<Option<String>, String> {
+    let picked = file_dialog(&app, move |d| {
+        if folder {
+            d.blocking_pick_folder()
+        } else {
+            d.add_filter(
+                "Intune diagnostics / logs",
+                &["zip", "cab", "log", "txt", "evtx", "reg", "xml"],
+            )
+            .blocking_pick_file()
+        }
+    })
+    .await?;
+    Ok(picked.map(|p| p.display().to_string()))
 }
 
 #[derive(Deserialize)]
@@ -147,14 +162,13 @@ async fn open_paths(app: tauri::AppHandle, args: OpenArgs) -> Result<serde_json:
 /// deviceHealthScripts) and apply it to the open package and every package
 /// opened later in this session. Returns the report, or null when cancelled.
 #[tauri::command]
-fn load_names(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    let Some(path) = app
-        .dialog()
-        .file()
-        .add_filter("Names (CSV/JSON)", &["csv", "json", "txt", "tsv"])
-        .blocking_pick_file()
-        .and_then(|p| p.into_path().ok())
-    else {
+async fn load_names(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let picked = file_dialog(&app, |d| {
+        d.add_filter("Names (CSV/JSON)", &["csv", "json", "txt", "tsv"])
+            .blocking_pick_file()
+    })
+    .await?;
+    let Some(path) = picked else {
         return Ok(serde_json::Value::Null);
     };
     let names = norn_core::remediations::load_names(&path)?;
@@ -747,33 +761,66 @@ fn lookup_code(code: String) -> Vec<norn_core::model::CodeInfo> {
         .unwrap_or_default()
 }
 
-#[tauri::command]
-fn export(app: tauri::AppHandle, format: String) -> Result<Option<String>, String> {
-    let (body, ext, stem) = {
-        let state = app.state::<AppState>();
-        let s = lock(&state);
-        let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
-        let r = report::build(a, s.masked);
-        let stem = report::file_stem(&r);
-        match format.as_str() {
-            "html" => (render::html(&r), "html", stem),
-            "md" => (render::markdown(&r), "md", stem),
-            "json" => (report::to_json(&r), "json", stem),
-            other => return Err(format!("unknown format {other}")),
-        }
+/// A report ready to be saved.
+#[derive(Debug)]
+struct Export {
+    body: String,
+    ext: &'static str,
+    file_name: String,
+}
+
+fn render_export(s: &Session, format: &str, masked: bool) -> Result<Export, String> {
+    let a = s.analysis.as_ref().ok_or("Nothing opened yet")?;
+    let r = report::build(a, masked);
+    let (body, ext) = match format {
+        "html" => (render::html(&r), "html"),
+        "md" => (render::markdown(&r), "md"),
+        "json" => (report::to_json(&r), "json"),
+        other => return Err(format!("unknown format {other}")),
     };
-    let Some(path) = app
-        .dialog()
-        .file()
-        .set_file_name(format!("{stem}.{ext}"))
-        .add_filter(ext, &[ext])
-        .blocking_save_file()
-    else {
+    Ok(Export {
+        body,
+        ext,
+        file_name: format!("{}.{ext}", report::file_stem(&r)),
+    })
+}
+
+fn save_export(path: &std::path::Path, body: &str) -> Result<String, String> {
+    std::fs::write(path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+/// Save the report where the user says. It is complete before the dialog
+/// opens: the file holds the package of the click, `masked` as the window
+/// showed it then, whatever is opened or switched while the dialog waits.
+/// Closing the window closes the dialog, too, and writes nothing. Returns the
+/// path, or null when cancelled.
+#[tauri::command]
+async fn export(
+    app: tauri::AppHandle,
+    format: String,
+    masked: bool,
+) -> Result<Option<String>, String> {
+    let app2 = app.clone();
+    let x = tauri::async_runtime::spawn_blocking(move || {
+        render_export(&lock(&app2.state::<AppState>()), &format, masked)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let (file_name, ext) = (x.file_name, x.ext);
+    let picked = file_dialog(&app, move |d| {
+        d.set_file_name(file_name)
+            .add_filter(ext, &[ext])
+            .blocking_save_file()
+    })
+    .await?;
+    let Some(path) = picked else {
         return Ok(None);
     };
-    let path = path.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Some(path.display().to_string()))
+    tauri::async_runtime::spawn_blocking(move || save_export(&path, &x.body))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Some)
 }
 
 #[derive(Serialize)]
@@ -898,5 +945,75 @@ mod tests {
         assert_eq!(cut("a\nb", 10), "a");
         let s = "ä".repeat(10);
         assert!(cut(&s, 5).ends_with('…'));
+    }
+
+    /// A command that is not `async` runs on the main thread; one that waits
+    /// for a file dialog there stops the window (#131).
+    #[test]
+    fn file_dialogs_never_wait_on_the_main_thread() {
+        let code = include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or_default();
+        let mut asking = 0;
+        for part in code.split("#[tauri::command]").skip(1) {
+            // up to the end of the function
+            let body = part.split("\n}\n").next().unwrap_or_default();
+            let blocking = body.matches(".blocking_").count();
+            if blocking == 0 {
+                continue;
+            }
+            asking += blocking;
+            let name = body.trim_start().lines().next().unwrap_or_default();
+            assert!(name.starts_with("async fn "), "{name}");
+            assert!(body.contains("file_dialog(&app, "), "{name}");
+            assert!(!body.contains(".dialog()"), "{name}");
+        }
+        assert_eq!(asking, 4, "Open, Folder, names file, Export");
+        assert_eq!(code.matches(".blocking_").count(), asking);
+    }
+
+    #[test]
+    fn an_export_is_masked_as_asked_and_errors_name_the_file() {
+        let dir = std::env::temp_dir().join(format!("norn-app-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let log = dir.join("sample.log");
+        std::fs::write(&log, "2026-01-02 03:04:05 error 0x80070005\n").expect("log");
+        let opts = analyze::Options {
+            inputs: vec![log],
+            ..Default::default()
+        };
+        let mut s = Session {
+            // the setting of the window is not asked, the one of the click counts
+            masked: true,
+            ..Default::default()
+        };
+        assert!(render_export(&s, "json", true).is_err(), "nothing opened");
+        s.analysis = Some(analyze::run(&opts).expect("analysis"));
+        for masked in [true, false] {
+            let x = render_export(&s, "json", masked).expect("json");
+            let v: serde_json::Value = serde_json::from_str(&x.body).expect("valid JSON");
+            assert_eq!(v["masked"], masked);
+            assert!(x.file_name.ends_with(".json"), "{}", x.file_name);
+        }
+        assert!(render_export(&s, "html", true)
+            .expect("html")
+            .body
+            .contains("<html"));
+        assert!(render_export(&s, "md", true).expect("md").ext == "md");
+        assert!(render_export(&s, "pdf", true).unwrap_err().contains("pdf"));
+
+        let file = dir.join("out.json");
+        assert_eq!(
+            save_export(&file, "{}"),
+            Ok(file.display().to_string()),
+            "saved"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("file"), "{}");
+        let none = dir.join("no-folder").join("out.json");
+        let err = save_export(&none, "{}").unwrap_err();
+        assert!(err.starts_with(&none.display().to_string()), "{err}");
+        s.analysis = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

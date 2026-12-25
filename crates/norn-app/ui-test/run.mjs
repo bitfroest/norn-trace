@@ -153,6 +153,74 @@ const tests = {
     await tick(100);
     return MOCK.violations;
   } },
+  "one file dialog at a time, the window goes on": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const n = (cmd) => MOCK.calls.filter((c) => c.cmd === cmd).length;
+    await load("a.zip");
+    // second click, also on the other buttons with a dialog
+    await exportAs("html");
+    eq("dialogs", MOCK.held.length, 1);
+    await exportAs("html"); await exportAs("json");
+    byId("open-file").click(); byId("open-folder").click(); byId("names-btn").click();
+    await tick();
+    eq("dialogs after more clicks", MOCK.held.length, 1);
+    eq("hint", statusText(), "A file dialog is already open. Finish or cancel it first.");
+    eq("hint is shown", byId("status").hidden, false);
+    eq("hint is no error", byId("status").classList.contains("error"), false);
+    // another package while the dialog is open
+    MOCK.listeners["tauri://drag-drop"]({ payload: { paths: ["b.zip"] } });
+    await tick(100);
+    eq("package", report.summary.verdict, "b.zip");
+    // cancel: no message of its own, the next dialog opens
+    const before = statusText();
+    MOCK.held.pop().resolve(null); await tick();
+    eq("status after cancel", statusText(), before);
+    await exportAs("md");
+    eq("dialogs after cancel", MOCK.held.length, 1);
+    eq("format", MOCK.held[0].args.format, "md");
+    // error while writing: shown, and the next try is possible
+    MOCK.held.pop().reject("C:\\x.md: Access is denied."); await tick();
+    eq("status after an error", statusText(), "Export failed: C:\\x.md: Access is denied.");
+    eq("marked as error", byId("status").classList.contains("error"), true);
+    await exportAs("json");
+    MOCK.held.pop().resolve("C:\\x.json"); await tick();
+    eq("status after saving", statusText(), "Exported: C:\\x.json");
+    // the hint goes when the dialog is closed
+    await exportAs("html"); await exportAs("html");
+    MOCK.held.pop().resolve(null); await tick();
+    eq("hint after the dialog", statusText(), "");
+    // the other dialogs take part
+    for (const [id, cmd] of [["open-file", "pick_input"], ["open-folder", "pick_input"], ["names-btn", "load_names"]]) {
+      const was = n(cmd);
+      byId(id).click(); await tick();
+      await exportAs("html");
+      eq(id + " opens", n(cmd), was + 1);
+      eq(id + ": dialogs", MOCK.held.length, 1);
+      MOCK.held.pop().resolve(null); await tick();
+    }
+    // Open reports a failure and opens what was picked
+    byId("open-file").click(); await tick();
+    MOCK.held.pop().reject("no dialog"); await tick();
+    eq("failed Open", statusText(), "Open: no dialog");
+    byId("open-folder").click(); await tick();
+    eq("folder", MOCK.held[0].args.folder, true);
+    MOCK.held.pop().resolve("c-folder"); await tick(100);
+    eq("picked", report.summary.verdict, "c-folder");
+    return bad;
+  } },
+  "an export is masked as shown at the click": { run: async () => {
+    const bad = [];
+    await load("a.zip");
+    for (const want of [true, false]) {
+      if (byId("mask").checked !== want) { byId("mask").click(); await tick(100); }
+      await exportAs("html");
+      const got = MOCK.held.pop();
+      if (got.args.masked !== want) bad.push(`Mask ${want}: sent ${got.args.masked}`);
+      got.resolve(null); await tick();
+    }
+    return bad;
+  } },
 };
 
 // ---------- Chrome over the DevTools protocol

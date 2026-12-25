@@ -97,9 +97,26 @@ async function openPaths(paths) {
     document.body.style.cursor = "";
   }
 }
+// One file dialog at a time (Open, Folder, Export, names file). The window goes
+// on while it is open, so a second click has to be answered here. Null: canceled
+// or another dialog is open.
+const DIALOG_OPEN = "A file dialog is already open. Finish or cancel it first.";
+let dialogOpen = false;
+async function fileDialog(cmd, args) {
+  if (dialogOpen) { status(DIALOG_OPEN); return null; }
+  dialogOpen = true;
+  try {
+    return await invoke(cmd, args);
+  } finally {
+    dialogOpen = false;
+    if ($("status").textContent === DIALOG_OPEN) status("");
+  }
+}
 async function pick(folder) {
-  const p = await invoke("pick_input", { folder });
-  if (p) openPaths([p]);
+  try {
+    const p = await fileDialog("pick_input", { folder });
+    if (p) openPaths([p]);
+  } catch (e) { status("Open: " + e, true); }
 }
 $("open-file").onclick = () => pick(false);
 $("open-file2").onclick = () => pick(false);
@@ -142,7 +159,8 @@ document.addEventListener("click", () => { $("export-menu").hidden = true; $("mo
 for (const b of document.querySelectorAll("#export-menu button")) {
   b.onclick = async () => {
     try {
-      const p = await invoke("export", { format: b.dataset.fmt });
+      // masked as shown now: Mask may change while the dialog is open
+      const p = await fileDialog("export", { format: b.dataset.fmt, masked: report.masked });
       if (p) status("Exported: " + p);
     } catch (e) { status("Export failed: " + e, true); }
   };
@@ -701,7 +719,7 @@ document.addEventListener("click", (e) => {
 $("names-btn").onclick = async () => {
   $("more-menu").hidden = true;
   try {
-    const r = await invoke("load_names");
+    const r = await fileDialog("load_names");
     if (r == null) return;
     const n = r.names_loaded;
     if (r.summary) { report = r; renderAll(); }

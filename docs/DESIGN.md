@@ -304,3 +304,10 @@ data, no per-file code). Locations: Patch My PC, "Log Reference Guide"
   attribute in HTML that `app.js` writes is dropped without a message in the
   window: use a class, or `element.style` for values that are computed.
   `scripts/check.sh ui` refuses the attribute.
+- A command that is not `async` runs on the main thread, and the window does not
+  answer until it returns. File dialogs are asked for with `file_dialog`, from
+  `async` commands only. The frontend allows one at a time and says so on a second
+  click; everything else stays usable meanwhile, also opening another package.
+  `export` renders the report before it asks for the file name, so the file holds
+  what was open at the click. Canceling changes nothing, a failed write is shown
+  with the path, closing the window closes the dialog and writes nothing.
