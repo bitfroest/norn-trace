@@ -80,6 +80,9 @@
   another one for what its detection found (DETECTION-AFTER-SUCCESS). The one that
   knows all attempts is the main one, the other stands under it; where only one of
   them hits, it stands alone. Rules can say so with `installation: detection`.
+- MSI-RETURN-VALUE-3 quotes the message of the installer right before the failed
+  action ("Error 1920. Service ... failed to start."), with its line as evidence.
+  A message that is about another action or installation is not quoted (#135).
 - MSI-RETURN-VALUE-3 counts failed installations, not lines: the first action
   that fails counts, `ExecuteAction` and `INSTALL` behind it are evidence. The
   assessment names the action (#115).

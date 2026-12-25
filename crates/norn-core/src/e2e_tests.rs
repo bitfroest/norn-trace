@@ -1461,6 +1461,54 @@ fn overview_and_flows_name_the_same_last_failure() {
     }
 }
 
+/// The message of the installer that the finding quotes is masked like every
+/// other line, and its line stands in the evidence (#135).
+#[test]
+fn the_quoted_message_of_the_installer_is_masked() {
+    let device = "Device Name: PC-4711\r\n| Device State |\r\n AzureAdJoined : YES\r\n Device Name : PC-4711\r\n";
+    let word = ["Zk7v", "Q2pLm9"].concat();
+    let log = format!("=== Verbose logging started: 12/16/2026  7:33:30  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\Windows\\system32\\msiexec.exe ===\r\nError 1722. A program run as part of the setup did not finish. Action CA_Run, location: C:\\Users\\kim.example\\a.exe, command: --host PC-4711 --password={word}\r\nAction ended 7:33:32: CA_Run. Return value 3.\r\nAction ended 7:33:32: INSTALL. Return value 3.\r\n");
+    let input = tmp("quoted-message").join("d.zip");
+    let files = [
+        ("Logs/a.log", log.into_bytes()),
+        ("dsregcmd_status.txt", device.as_bytes().to_vec()),
+    ];
+    std::fs::write(&input, zip_with(&files)).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    for masked in [true, false] {
+        let r = checked_report(&a, masked);
+        let f = (r.findings.iter())
+            .find(|f| f.rule_id == "MSI-RETURN-VALUE-3")
+            .unwrap();
+        assert!(
+            f.assessment.contains("\"Error 1722. A program run"),
+            "{}",
+            f.assessment
+        );
+        let line = f
+            .evidence
+            .iter()
+            .find(|e| e.text.starts_with("Error 1722."));
+        assert_eq!(line.map(|e| e.line), Some(2));
+        for text in [
+            crate::report::to_json(&r),
+            crate::render::html(&r),
+            crate::render::markdown(&r),
+            crate::render::llm(&r),
+        ] {
+            assert!(text.contains("Error 1722."));
+            assert_eq!(text.contains("kim.example"), !masked);
+            assert_eq!(text.contains("PC-4711"), !masked);
+            assert!(!masked || !text.contains(&word));
+        }
+        assert!(!f.assessment.contains(&word), "{}", f.assessment);
+    }
+}
+
 /// A package nothing could be read from is no healthy device, and every output
 /// says so in the same words (#129).
 #[test]

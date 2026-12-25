@@ -3,11 +3,12 @@
 //! "Action ended 10:00:01: Name. Return value 3." is the result of one action
 //! (1 = done, 2 = canceled, 3 = failed), no system error code. The first action
 //! that fails in an installation says why; `ExecuteAction` and `INSTALL` around
-//! it fail after it.
+//! it fail after it. The numbered message right before it ("Error 1920. ...") is
+//! what the installer itself says about the cause.
 
 use crate::analyze::Hit;
 use crate::assess::{self, Confidence};
-use crate::model::Event;
+use crate::model::{first_line, Event};
 use crate::rules::Rule;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -24,6 +25,10 @@ const BEFORE: usize = crate::parse::plain::MSI_CONTEXT;
 const AFTER: usize = 5;
 /// Action names in the note of a finding.
 const MAX_NAMES: usize = 5;
+/// Messages in it: each is among the evidence.
+const MAX_MESSAGES: usize = crate::report::MAX_ALSO;
+/// Characters of a message.
+const MESSAGE_CHARS: usize = 300;
 
 struct Re {
     failed: Regex,
@@ -37,6 +42,7 @@ struct Re {
     newer_text: Regex,
     asks: Regex,
     denies: Regex,
+    error: Regex,
 }
 
 fn re() -> &'static Re {
@@ -71,6 +77,9 @@ fn re() -> &'static Re {
                 r"(?i)\b(?:not|no|be|must|should|needs?|required|if|successfully",
                 r"|nicht|kein\w*|muss|müssen|soll\w*|wird|kann|erfolgreich)\b|n't\b|[.!?;]\s"
             )),
+            // "Product: Name -- Error 1920. Text"; "DEBUG: Error 2826: ..." is
+            // about the dialogs of the installer
+            error: r(r"(?:^|-- |\]: )((?:(?:Internal|Interner) )?(?:Error|Fehler) \d{4,5}\. .*)"),
         }
     })
 }
@@ -216,6 +225,65 @@ fn message(events: &[Event], list: &[usize], p: usize, name: Option<&str>) -> Op
         .copied()
 }
 
+/// The numbered message of the installer in a line.
+fn numbered(line: &str) -> Option<&str> {
+    if line.contains("Property(") || line.contains("PROPERTY CHANGE") {
+        return None;
+    }
+    let text = re().error.captures(first_line(line))?.get(1)?;
+    Some(text.as_str().trim_end())
+}
+
+/// The last numbered message before the failed action at `p`, as long as nothing
+/// says that it is about something else: the end of another action, the start of
+/// this one or another installation.
+fn error_before(events: &[Event], list: &[usize], p: usize) -> Option<usize> {
+    let line = |i: usize| events[i].message.as_str();
+    let (at, name) = (events[list[p]].line, action(line(list[p])));
+    for &i in list[..p].iter().rev() {
+        let text = line(i);
+        // the log is thinned out: near in the list can be far away in the file
+        let far = events[i].line.abs_diff(at) > BEFORE;
+        if far || is_frame(text) || is_result(text) || re().any_end.is_match(text) {
+            return None;
+        }
+        if numbered(text).is_some() {
+            return Some(i);
+        }
+        let start = re().started.captures(text);
+        if start.is_some_and(|c| Some(&c[1]) == name) {
+            return None;
+        }
+    }
+    None
+}
+
+/// What the installer said right before the failed actions of a hit: the text,
+/// and its last line. The latest first.
+fn errors<'a>(events: &'a [Event], h: &Hit) -> Vec<(&'a str, usize)> {
+    let files: HashSet<&str> = (h.events.iter())
+        .map(|&i| events[i].file.as_str())
+        .collect();
+    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+    for e in events.iter().filter(|e| files.contains(e.file.as_str())) {
+        by_file.entry(e.file.as_str()).or_default().push(e.idx);
+    }
+    for list in by_file.values_mut() {
+        list.sort_by_key(|&i| (events[i].line, i));
+    }
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    for &i in h.events.iter().rev() {
+        let list = &by_file[events[i].file.as_str()];
+        let found = (list.iter().position(|&x| x == i))
+            .and_then(|p| error_before(events, list, p))
+            .and_then(|x| Some((numbered(&events[x].message)?, x)));
+        if let Some(x) = found.filter(|x| out.iter().all(|o| o.0 != x.0)) {
+            out.push(x);
+        }
+    }
+    out
+}
+
 /// Count installations instead of lines, and give those that stopped because
 /// of a newer version a finding of their own.
 pub fn split(rules: &[Rule], events: &[Event], hits: &mut Vec<Hit>) {
@@ -269,7 +337,7 @@ pub fn split(rules: &[Rule], events: &[Event], hits: &mut Vec<Hit>) {
     }
 }
 
-/// Say which action failed. After the assessment, which may part a hit into
+/// Say which action failed and what the installer said right before. After the assessment, which may part a hit into
 /// what is open and what is over.
 pub fn name_actions(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
     for h in hits.iter_mut() {
@@ -284,7 +352,11 @@ pub fn name_actions(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
                 *names.entry(name).or_default() += 1;
             }
         }
-        if names.is_empty() {
+        let mut messages = match d.id == FAILED_ACTION {
+            true => errors(events, h),
+            false => Vec::new(),
+        };
+        if names.is_empty() && messages.is_empty() {
             continue;
         }
         let order: BTreeSet<(std::cmp::Reverse<usize>, &str)> = names
@@ -303,11 +375,36 @@ pub fn name_actions(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
             list.push(format!("{} more", order.len() - MAX_NAMES));
         }
         let rest = std::mem::take(&mut h.note);
-        h.note = format!(
-            "Failed action{}: {}.",
-            if order.len() == 1 { "" } else { "s" },
-            list.join(", ")
-        );
+        if !list.is_empty() {
+            h.note = format!(
+                "Failed action{}: {}.",
+                if order.len() == 1 { "" } else { "s" },
+                list.join(", ")
+            );
+        }
+        if !messages.is_empty() {
+            let more = messages.len().saturating_sub(MAX_MESSAGES);
+            messages.truncate(MAX_MESSAGES);
+            let mut said: Vec<String> = (messages.iter())
+                .map(|&(text, i)| {
+                    let text = crate::model::cut(text, MESSAGE_CHARS);
+                    format!("\"{text}\" (line {})", events[i].line)
+                })
+                .collect();
+            if more > 0 {
+                said.push(format!("{more} more"));
+            }
+            let s = if messages.len() == 1 { "" } else { "s" };
+            let text = format!(
+                "Message{s} of the installer before it: {}.",
+                said.join(", ")
+            );
+            assess::push_note(h, &text);
+            // a report shows the last ones
+            let lines: Vec<usize> = messages.iter().rev().map(|m| m.1).collect();
+            h.also.retain(|i| !lines.contains(i));
+            h.also.extend(lines);
+        }
         if !rest.is_empty() {
             assess::push_note(h, &rest);
         }
@@ -557,6 +654,114 @@ mod tests {
             .collect();
         standing.sort();
         assert_eq!(standing, [(false, 1), (true, 1)]);
+    }
+
+    /// Note of the one finding, and the lines it shows besides the failed action.
+    fn before(log: &str) -> (String, Vec<String>) {
+        let events = crate::parse::plain::parse_msi(&format!("{HEAD}{log}"), "msi", "0.log");
+        let (rules, events, hits) = crate::analyze::judged(events, None);
+        let mut own = hits
+            .iter()
+            .filter(|h| rules[h.rule].def.id == FAILED_ACTION);
+        let h = own.next().unwrap();
+        assert!(own.next().is_none());
+        let also = h.also.iter().map(|&i| events[i].message.clone()).collect();
+        (h.note.clone(), also)
+    }
+
+    /// The installer writes what went wrong right before the result (#135).
+    #[test]
+    fn the_error_before_the_failed_action_is_quoted() {
+        let text = "Error 1920. Service 'Contoso License' (ContosoLic) failed to start.";
+        let failed = "Action ended 7:33:32: InstallFinalize. Return value 3.\n";
+        let earlier = "Action start 7:33:31: InstallFinalize.\n";
+        let product = format!("MSI (s) (A8:BC) [07:33:32:100]: Product: Contoso Tool -- {text}\n");
+        for log in [
+            format!("{earlier}{product}{text}\n{failed}{AROUND}"),
+            format!("{product}{failed}{AROUND}"),
+            // a step inside the action began later
+            format!("{earlier}{text}\nAction start 7:33:32: Rollback.\n{failed}{AROUND}"),
+        ] {
+            let (note, also) = before(&log);
+            assert!(
+                note.starts_with(&format!("Failed action: InstallFinalize. Message of the installer before it: \"{text}\" (line ")),
+                "{note}"
+            );
+            // shown as evidence: behind the sequences, of which only the last stay
+            assert!(also.last().is_some_and(|l| l.ends_with(text)), "{also:?}");
+        }
+        // the sequence alone failed: the message still says why
+        let (note, _) = before(&format!("{text}\n{AROUND}"));
+        assert!(
+            note.contains(text) && !note.contains("Failed action"),
+            "{note}"
+        );
+        let (note, _) = before("Interner Fehler 2203. Datenbank: a.msi.\nAktion beendet um 7:33:32: InstallFiles. Rückgabewert 3.\n");
+        assert!(
+            note.contains("\"Interner Fehler 2203. Datenbank: a.msi.\""),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn an_error_of_something_else_is_not_quoted() {
+        let error = "Error 1920. Service 'Contoso License' failed to start.\n";
+        let failed = "Action ended 7:33:32: CA_WriteLicense. Return value 3.\n";
+        let far = "MSI (s) (A8:BC) [07:33:31:200]: Step\n".repeat(BEFORE);
+        for log in [
+            // another action, that went on in spite of it
+            format!("{error}Action ended 7:33:31: StartServices. Return value 1.\n{failed}"),
+            format!("{error}Action start 7:33:32: CA_WriteLicense.\n{failed}"),
+            // the same for a sequence
+            format!("{error}Action ended 7:33:31: StartServices. Return value 1.\n{AROUND}"),
+            // another installation
+            format!(
+                "{error}MSI (s) (A8:BC) [07:33:31:000]: MainEngineThread is returning 0\n{failed}"
+            ),
+            format!("{error}{HEAD}{failed}"),
+            // too far away, or behind it
+            format!("{error}{far}{failed}"),
+            format!("{failed}{error}"),
+            // texts of the package and messages of the interface
+            format!("Property(S): MSG = Error 1920. Service failed.\n{failed}"),
+            format!(
+                "DEBUG: Error 2826:  Control Banner on dialog Start extends beyond it\n{failed}"
+            ),
+            format!("SetupLog: ParseError 1920. nothing\n{failed}"),
+        ] {
+            let (note, also) = before(&log);
+            assert!(!note.contains("Message of the installer"), "{log}: {note}");
+            assert!(
+                also.iter().all(|l| !l.contains("Error 1920")),
+                "{log}: {also:?}"
+            );
+        }
+    }
+
+    /// Every cited line is among the evidence, the rest is counted.
+    #[test]
+    fn several_errors_are_named_once_each() {
+        let one = |n: u32, file: usize| {
+            format!("{HEAD}Error {n}. Text {n}.\nAction ended 7:33:3{file}: CA_One. Return value 3.\n{AROUND}")
+        };
+        let events = [1920, 1920, 1721, 1722]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| {
+                crate::parse::plain::parse_msi(&one(*n, i + 2), "msi", &format!("{i}.log"))
+            })
+            .collect();
+        let (rules, events, hits) = crate::analyze::judged(events, None);
+        let h = hits
+            .iter()
+            .find(|h| rules[h.rule].def.id == FAILED_ACTION)
+            .unwrap();
+        assert_eq!(h.count, 4);
+        let said = "Messages of the installer before it: \"Error 1722. Text 1722.\" (line 2), \"Error 1721. Text 1721.\" (line 2), 1 more.";
+        assert!(h.note.contains(said), "{}", h.note);
+        let shown = &h.also[h.also.len() - crate::report::MAX_ALSO..];
+        let shown: Vec<&str> = shown.iter().map(|&i| events[i].message.as_str()).collect();
+        assert_eq!(shown, ["Error 1721. Text 1721.", "Error 1722. Text 1722."]);
     }
 
     #[test]

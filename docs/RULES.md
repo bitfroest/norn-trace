@@ -238,7 +238,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 
 - Match: `(?:Return value|Rückgabewert) 3\b`
 - Failed installation: action
-- Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation; the lines before it show why. The 3 is the result of the action (failed), not an error code.
+- Cause: A Windows Installer action failed; the installation is rolled back. The assessment names the action that failed first in each installation and quotes the message of the installer right before it, if there is one; else the lines before it show why. The 3 is the result of the action (failed), not an error code.
 - Fix: In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem).
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
