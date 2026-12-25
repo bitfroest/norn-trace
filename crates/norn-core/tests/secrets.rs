@@ -3890,7 +3890,7 @@ fn a_scheduled_task_that_goes_on_at_the_value() {
     // letters of several bytes on both sides of every cut, and the next line stays
     for mark in ["^", "`"] {
         let text = |v: &str| {
-            format!("ä{mark}\r\nschtasks /create /tn Grüße{mark}\r\n /ru bob /rp {v}{mark}\r\nüö goes on\nß")
+            format!("ä{mark}\r\nschtasks /create /tn Grüße{mark}\r\n /ru bob /rp {v}{mark}\r\n üö goes on\nß")
         };
         becomes(&text("Kälte-ö7ü"), &text(r));
     }
@@ -4132,6 +4132,7 @@ fn a_list_of_arguments_goes_on_behind_a_comma() {
         "Start-Process tool -ArgumentList \"-Password\",~\"$\",~\"-Quiet\"",
         "@('/password' ,~'$')",
         "@('-u',~'bob',~'-p',~'$')",
+        "@('-u',~$name,~'-p',~'$')",
         "@('-p',~'$',~'-u',~'bob')",
         "schtasks @('/create',~'/ru',~'bob',~'/rp',~'$',~'/f')",
         "$a = '/create',~'/tn',~$name,~'/ru',~'bob',~'/rp',~'$'",
@@ -4198,6 +4199,40 @@ fn text_that_does_not_go_on_stays() {
     );
 }
 
+/// A caret right behind a part of a value: the shell reads both lines as one word.
+#[test]
+fn a_value_that_goes_on_in_the_next_line_is_masked_as_a_whole() {
+    let r = "<redacted:password>";
+    for form in [
+        "tool --password $ --quiet",
+        "tool --password=$",
+        "net user bob $ /add",
+        "tool -u bob -p $",
+        "schtasks /create /ru bob /rp $ /f",
+    ] {
+        for end in ["\n", "\r\n"] {
+            let text = form.replace('$', &format!("Zk7#v^{end}Q2pLm"));
+            becomes(&text, &form.replace('$', &format!("{r}^{end}{r}")));
+            let text = form.replace('$', &format!("Zk7#v^{end}Q2^{end}pLm"));
+            becomes(&text, &form.replace('$', &format!("{r}^{end}{r}^{end}{r}")));
+        }
+    }
+    for rest in [
+        "--name Folder1234",
+        "/quiet",
+        " Folder1234",
+        "Folder: x",
+        "user=Folder1234",
+        "2026-12-18 10:00:00 Folder1234",
+        "",
+    ] {
+        becomes(
+            &format!("tool --password {S}^\n{rest}"),
+            &format!("tool --password {r}^\n{rest}"),
+        );
+    }
+}
+
 #[test]
 fn commands_over_several_lines_take_linear_time() {
     for form in [
@@ -4213,6 +4248,7 @@ fn commands_over_several_lines_take_linear_time() {
         "-p ^\nab1cd ",
         "'-p',\n'ab1cd',\n",
         "'-Password',\n",
+        "--password ab1cd^\nab1cd^\n",
         "'a',\n",
         "$a,\n",
         ",\n",
@@ -4252,7 +4288,7 @@ fn a_value_with_letters_of_any_script_in_utf16_behind_ansi() {
             ("Password=\"", "\" next"),
             (
                 "the first line\r\nPassword: ",
-                "\r\nthe \u{416}\u{44F} last line",
+                "\r\nthe \u{416}\u{44F} \u{391}\u{8A9E} last line",
             ),
             ("run schtasks /create /ru bob /rp ", " /f"),
             ("Password=", ""),
@@ -4264,6 +4300,17 @@ fn a_value_with_letters_of_any_script_in_utf16_behind_ansi() {
             assert_eq!(hits["password"], 1);
             assert_eq!(mask_text(&m).0, want);
         }
+        // big endian, where the first letter of the value is Latin
+        if !value.starts_with('\u{416}') {
+            let big: Vec<u8> = (format!("Password={value} next").encode_utf16())
+                .flat_map(u16::to_be_bytes)
+                .collect();
+            let m = mask_text(&format!("{HEAD}{}", ansi(&big))).0.into_owned();
+            assert!(
+                m.contains(&ansi(&wide(r))) && !m.contains("Q\x002"),
+                "{value}: {m:?}"
+            );
+        }
         // as a file is read
         let bytes = [
             &encoding_rs::WINDOWS_1252.encode(HEAD).0[..],
@@ -4273,10 +4320,72 @@ fn a_value_with_letters_of_any_script_in_utf16_behind_ansi() {
         let (m, _) = clean_text(norn_core::text::decode(&bytes));
         assert!(m.contains(r) && !m.contains("Q2"), "{value}: {m:?}");
     }
+    // a second text at an odd place, shorter than what belongs to the first
+    let text = file("the first line ") + "{" + &ansi(&wide(&format!("Password={S}")));
+    let (m, _) = mask_text(&text);
+    assert!(m.ends_with(&ansi(&wide(r))), "{m:?}");
+    // half of a letter looks like the end of a line: the lines behind keep their
+    // numbers
+    let text = file("Password=Zk7#v\u{4E0A}Q2pLm next\r\n") + "ansi\r\n";
+    let (m, _) = mask_text(&text);
+    assert!(
+        m.contains(&ansi(&wide(r))) && !m.contains("Q\x002"),
+        "{m:?}"
+    );
+    assert_eq!(m.lines().count(), text.lines().count());
     // nothing to replace: not a byte is different
     for text in WIDE_VALUES {
         let text = file(&format!("a line with {text} in it\r\n"));
         assert_eq!(mask_text(&text).0, text);
+    }
+}
+
+/// Random bytes with pieces of commands and of UTF-16 between them, always the same.
+fn random_files(n: usize) -> impl Iterator<Item = Vec<u8>> {
+    let pieces = [
+        "password=",
+        "Zk7#vQ2",
+        "\r\n",
+        "\"",
+        "\u{416}",
+        "\u{4E0A}",
+        "\u{1F511}",
+        "--token ",
+        "^\n",
+        "net user bob ",
+    ];
+    let mut x = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as usize
+    };
+    (0..n).map(move |_| {
+        let mut b = Vec::new();
+        for _ in 0..next() % 24 {
+            match next() % 4 {
+                0 => b.push(next() as u8),
+                1 => b.extend([next() as u8, 0]),
+                2 => b.push(b" aP=\n\0"[next() % 6]),
+                _ => {
+                    let piece = pieces[next() % pieces.len()];
+                    b.extend(piece.encode_utf16().flat_map(u16::to_le_bytes));
+                }
+            }
+        }
+        b
+    })
+}
+
+#[test]
+fn random_bytes_are_read_and_keep_their_lines() {
+    let lines = |s: &str| s.bytes().filter(|b| *b == b'\n').count();
+    for data in random_files(20_000) {
+        let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&data);
+        let (m, _) = mask_text(&text);
+        assert!(lines(&m) >= lines(&text), "{text:?}: {m:?}");
+        let _ = mask_text(&norn_core::text::decode(&data));
     }
 }
 

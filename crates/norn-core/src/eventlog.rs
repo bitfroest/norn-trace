@@ -10,6 +10,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use evtx::EvtxParser;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 /// Most records kept for the view (all files together).
@@ -141,8 +142,19 @@ fn normalize_level(raw: u64) -> u8 {
 /// edge is kept on top: there may be a million of them.
 fn cut(s: String) -> String {
     match s.len() <= MAX_MESSAGE {
+        // a character that looks like a mark would take the records copied behind it
+        true if s.as_bytes().contains(&0xF4) => crate::later::cut_later(&s, MAX_MESSAGE, ""),
         true => s,
         false => crate::later::cut_later_within(&s, MAX_MESSAGE, 1, "…"),
+    }
+}
+
+/// What is shown of a message, for the search. Only a long one holds marks, and a
+/// million short ones are not copied.
+fn shown(text: &str) -> Cow<'_, str> {
+    match text.len() <= MAX_MESSAGE {
+        true => Cow::Borrowed(text),
+        false => Cow::Owned(crate::later::finish(text)),
     }
 }
 
@@ -369,8 +381,7 @@ pub fn query(records: &[Record], q: &Query) -> Result<Vec<usize>, String> {
         .filter(|(_, r)| to.is_none_or(|e| r.time.is_some_and(|t| t <= e)))
         .filter(|(_, r)| {
             text.is_empty()
-                // only what is shown of a long one
-                || (crate::later::finish(r.text(!q.unmasked)).to_lowercase()).contains(&text)
+                || shown(r.text(!q.unmasked)).to_lowercase().contains(&text)
                 || r.provider.to_lowercase().contains(&text)
                 || r.channel.to_lowercase().contains(&text)
                 || r.file.to_lowercase().contains(&text)
@@ -492,6 +503,10 @@ mod tests {
                 .is_empty());
         }
         assert_eq!(cut("short".into()), "short");
+        // rows copied together: a character of one log takes nothing of the next
+        let odd = cut("a\u{100005}b".into());
+        let rows = format!("{odd}\nnext row\n{}", message(1));
+        assert!(finish(&rows).starts_with("ab\nnext row\nxxx"));
     }
 
     #[test]

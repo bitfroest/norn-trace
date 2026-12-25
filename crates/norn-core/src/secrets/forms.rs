@@ -852,6 +852,7 @@ pub(super) fn mask_positional(s: &str, put: Put) -> Option<String> {
                 && forms().net.find(after).is_some_and(|m| m.start() == 0);
             after.is_empty()
                 || closed
+                || (quote.is_none() && is_glued(&s[at..]))
                 || command
                 || after.starts_with(LINE_END)
                 || after.starts_with(['/', '&', '|', '>', ';', ')'])
@@ -1177,6 +1178,65 @@ fn goes_on_len(s: &str) -> usize {
 pub(super) fn before_mark(s: &str, start: usize, end: usize, quote: Option<&str>) -> usize {
     let marked = quote.is_none() && end > start && s[start..end].ends_with(['^', '`']);
     end - usize::from(marked && ends_line(&s[end..]))
+}
+
+/// Does a word go on in the next line: a caret at the end of this one, no blank and
+/// no switch at the start of that?
+fn is_glued(rest: &str) -> bool {
+    let next = rest.strip_prefix('^').filter(|r| ends_line(r));
+    next.is_some_and(|r| {
+        let r = &r.trim_start_matches('\r')[1..];
+        !(r.is_empty() || r.starts_with(|c: char| c.is_whitespace() || "-/&|<>()^".contains(c)))
+    })
+}
+
+/// Is the name at `at` the one of a switch (`--password=`), whose value ends with the
+/// mark of the shell? In a settings file the caret belongs to the value.
+pub(super) fn is_switch(s: &str, at: usize) -> bool {
+    let before = &s[super::near_end(&s[..at])..at];
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let lead = before.trim_end_matches(name);
+    let word = &before[lead.len()..];
+    (word.starts_with('-') || lead.ends_with('/'))
+        && lead
+            .trim_end_matches('/')
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "\"'`(,;".contains(c))
+}
+
+/// The rest of a value whose line ends in a caret right behind it, where the next one
+/// goes on without a blank (`--password ab^`, `cd`): one word for the shell. The last
+/// step, the first part was replaced before. A switch or a name there is none.
+pub(super) fn mask_glued(s: &str, put: Put) -> Option<String> {
+    static GLUED: OnceLock<Regex> = OnceLock::new();
+    let re = GLUED.get_or_init(|| Regex::new(r"<redacted:([a-z-]{1,40})>\^\r?\n").unwrap());
+    let mut out = Out::new(s, put);
+    for c in re.captures_iter(s) {
+        let (Some(all), Some(kind)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        let mut start = all.end();
+        for _ in 0..super::BELOW_LINES {
+            let rest = &s[start..];
+            let ends = |c: char| c.is_whitespace() || "\"'<>()&|^".contains(c);
+            let len = rest.find(ends).unwrap_or(rest.len());
+            let after = &rest[len..];
+            let word = |b: u8| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-');
+            let name = rest[..len].split_once([':', '=']);
+            let other = name.is_some_and(|(n, _)| n.bytes().all(word))
+                || super::pats().entry.is_match(rest);
+            if len == 0 || other || rest.starts_with(['-', '/']) {
+                break;
+            }
+            out.redact(start, start + len, kind.as_str());
+            let Some(next) = after.strip_prefix('^').filter(|r| ends_line(r)) else {
+                break;
+            };
+            start = s.len() - next.trim_start_matches('\r').len() + 1;
+        }
+    }
+    out.done()
 }
 
 /// Does the text between a switch and its value hold the end of a line the command

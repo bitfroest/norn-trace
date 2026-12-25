@@ -15,6 +15,9 @@ const FOREIGN: usize = 64;
 /// there, and every one of them is tried.
 const FOREIGN_FIRST: usize = 8;
 
+/// So many characters in a row whose lower half is zero are no text of any script.
+const SHIFTED: usize = 3;
+
 /// The bytes 80 to FF as characters of Windows-1252; each has one of its own.
 fn high_half() -> &'static [char] {
     static HIGH: OnceLock<Vec<char>> = OnceLock::new();
@@ -51,7 +54,7 @@ fn run_len(s: &str) -> usize {
         let end = high.0 + high.1.len_utf8();
         Some((byte_of(low.1)?, byte_of(high.1)?, end))
     };
-    let (mut end, mut latin, mut foreign) = (0, 0, 0);
+    let (mut end, mut latin, mut foreign, mut shifted) = (0, 0, 0, 0);
     // the first half of a surrogate pair stands before this one
     let mut half = false;
     while let Some((low, high, to)) = next() {
@@ -59,12 +62,14 @@ fn run_len(s: &str) -> usize {
             break;
         }
         half = matches!(high, 0xD8..=0xDB);
-        if high == 0 {
-            if !matches!(low, 0x09..=0x7E | 0xA0..=0xFF) {
-                break;
-            }
+        if high == 0 && matches!(low, 0x09..=0x7E | 0xA0..=0xFF) {
             (end, latin, foreign) = (to, latin + 1, 0);
             continue;
+        }
+        // a control character is the second half of another one where the text is
+        // big endian: that is read from its second byte on
+        if high == 0 && low == 0 {
+            break;
         }
         let most = if latin < MIN_LATIN {
             FOREIGN_FIRST
@@ -74,6 +79,16 @@ fn run_len(s: &str) -> usize {
         // two letters of 8-bit text as well, which ends with its line at the latest
         let ascii = text(low) && text(high);
         if latin == 0 || foreign == most || (ascii && matches!(high, b'\r' | b'\n')) {
+            break;
+        }
+        // letters with their bytes swapped: a text that begins at an odd place is
+        // one of its own
+        shifted = if low == 0 && text(high) {
+            shifted + 1
+        } else {
+            0
+        };
+        if shifted == SHIFTED {
             break;
         }
         foreign += 1;
@@ -111,8 +126,14 @@ pub(super) fn mask_wide<'a>(
         let units: Vec<u16> = std::iter::from_fn(unit).collect();
         if let Some(new) = mask(&String::from_utf16_lossy(&units)) {
             out.push_str(&s[copied..start]);
+            let from = out.len();
             let bytes = new.encode_utf16().flat_map(u16::to_le_bytes);
             out.extend(bytes.map(char_of));
+            // half of a character may look like the end of a line: the lines behind
+            // keep their numbers
+            let lines = |s: &str| s.bytes().filter(|b| *b == b'\n').count();
+            let gone = lines(&s[start..end]).saturating_sub(lines(&out[from..]));
+            out.push_str(&"\n\0".repeat(gone));
             copied = end;
         }
     }

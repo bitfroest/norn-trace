@@ -191,7 +191,13 @@ needs a reason in its pull request.
      the value; without one the line below `password:` is read as before. In a list
      of arguments (`'-Password', 'x'`) the next element is the value when it stands in
      quotes, also on the line below. The mark behind a value stays, or the lines
-     below it would no longer belong to the command.
+     below it would no longer belong to the command. A caret right behind a value
+     without quotes joins it with the next line when that begins with neither a blank
+     nor a switch: the rest is replaced as well (`mask_glued`).
+   - Not covered: the backslash a Unix shell goes on behind, a value in quotes that is
+     split over two lines by its command, and `net` given as a list of arguments
+     (`'net', 'user', …`). Two routes in a list (`"/token", "Name"`) look like a
+     switch with its value: the second is replaced.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - UTF-16 in an ANSI text (`secrets/wide.rs`) begins with a Latin character and
@@ -199,7 +205,9 @@ needs a reason in its pull request.
      8 before there are 8 Latin ones: binary data has NULs, too, and each is tried.
      The rest of a file counts as well when it ends in such characters.
      Two bytes that hold the end of a line of 8-bit text end it: that text is read as
-     it stands.
+     it stands. Big endian text is found from its second byte on: its Latin letters
+     read the same, any other letter only counts as one that belongs to the text. Not
+     covered there: a value whose first letter is not Latin, it hides the name.
    - A value that is text only after decoding is scanned then: ETW values
      stay whole (up to 64 KB each) until the event is rendered and are cut to
      600 characters after the scan; registry strings written as bytes

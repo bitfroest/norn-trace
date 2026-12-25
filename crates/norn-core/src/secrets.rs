@@ -1393,7 +1393,9 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
         if s[start..].starts_with('<') && s[start + len..].starts_with('>') {
             len += 1; // `<abc>` as a value
         }
-        if (quote_group == 4 || forms::has_mark(sep)) && here.is_none() {
+        if (quote_group == 4 || forms::has_mark(sep) || forms::is_switch(s, name_at))
+            && here.is_none()
+        {
             len = forms::before_mark(s, start, start + len, quote) - start;
         }
         let v = &s[start..start + len];
@@ -1808,6 +1810,7 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
             out = Cow::Owned(text);
         }
     }
+    step!(forms::mask_glued(&out, put));
     out
 }
 

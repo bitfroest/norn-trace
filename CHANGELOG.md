@@ -318,7 +318,8 @@
 - The same holds for every other command whose value is removed (#144): a switch
   named like a secret, `ConvertTo-SecureString`, `net use`, `net user`, `-p` next to
   `-u`, and an account behind `/user:`. A list of arguments goes on behind a comma, and
-  the element behind a switch in quotes is its value. A name in Markdown code at the
+  the element behind a switch in quotes is its value. A value that a caret joins with
+  the next line is removed on both. A name in Markdown code at the
   end of a line, an entry of a log and the next switch are no value.
 - Removing secrets could end the program at a value in escaped quotes that are never
   closed, when a letter outside ASCII comes right behind it (#141).

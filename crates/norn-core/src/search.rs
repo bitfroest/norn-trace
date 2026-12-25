@@ -588,6 +588,21 @@ pub fn search(a: &Analysis, idx: Option<&Index>, q: &str, masked: bool) -> Resul
 mod tests {
     use super::*;
 
+    /// Long names make the text around a hit so much shorter that the ends of what
+    /// was looked at come near to it.
+    #[test]
+    fn no_part_of_a_long_name_is_shown_next_to_a_hit() {
+        let name = "w".repeat(60);
+        let mask = |s: &str| s.replace(&name, "<user-1>");
+        let names = format!("{name} ").repeat(20);
+        for n in 0..70 {
+            let fill = "x".repeat(n);
+            let text = format!("{names}{fill} needle {fill} {names}");
+            let shown = masked_ctx(&text, text.find("needle").unwrap(), 6, &mask);
+            assert!(shown.contains("needle") && !shown.contains('w'), "{shown}");
+        }
+    }
+
     #[test]
     fn guid_forms() {
         let g = "00000000-1111-2222-3333-444455556666";

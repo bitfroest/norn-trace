@@ -33,8 +33,9 @@ pub fn cut_later(s: &str, max: usize, more: &str) -> String {
 /// The same with `times` the length kept.
 pub fn cut_later_within(s: &str, max: usize, times: usize, more: &str) -> String {
     let max = max.min(MAX);
+    let own = |c: char| c as u32 >= BEGIN;
     if s.chars().nth(max).is_none() {
-        return s.to_string();
+        return s.replace(own, "");
     }
     let begin = char::from_u32(BEGIN + max as u32).unwrap_or(END);
     let keep = s.char_indices().nth(max * times + EDGE);
@@ -42,7 +43,6 @@ pub fn cut_later_within(s: &str, max: usize, times: usize, more: &str) -> String
         Some((n, _)) => (&s[..n], END_CUT),
         None => (s, END),
     };
-    let own = |c: char| c as u32 >= BEGIN;
     format!("{begin}{}{end}{more}{END}", text.replace(own, ""))
 }
 
@@ -137,6 +137,18 @@ mod tests {
         }
     }
 
+    /// Long names make the text so much shorter that its end would be shown.
+    #[test]
+    fn a_text_full_of_long_names_shows_no_part_of_one() {
+        let name = "w".repeat(60);
+        let mask = |s: &str| s.replace(&name, "<user-1>");
+        for n in 0..70 {
+            let text = format!("{}{}", "x".repeat(n), format!("{name} ").repeat(60));
+            let shown = finish(&mask(&cut_later(&text, 200, "…")));
+            assert!(shown.ends_with('…') && !shown.contains('w'), "{shown}");
+        }
+    }
+
     #[test]
     fn marks_in_a_log_mean_nothing() {
         let odd = [
@@ -159,5 +171,9 @@ mod tests {
             )),
             "aa. and bbb."
         );
+        // one in a short text does not take what stands behind it
+        let short = cut_later("a\u{100001}b\u{10FFFC}", 9, "");
+        let line = format!("{short} (line 1), {} (line 2)", cut_later("cccc", 2, "."));
+        assert_eq!(finish(&line), "ab (line 1), cc. (line 2)");
     }
 }
