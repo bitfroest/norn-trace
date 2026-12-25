@@ -520,6 +520,8 @@ pub(crate) use report::place;
 pub use report::{cause_rows, statements, Statements};
 
 #[cfg(test)]
+mod builtin_tests;
+#[cfg(test)]
 pub(crate) mod judge_tests;
 #[cfg(test)]
 mod tests;

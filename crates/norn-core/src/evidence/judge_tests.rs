@@ -253,7 +253,7 @@ fn a_rule_with_only_a_cause_stays_as_it_was() {
     assert!(old.statements.is_none());
     let md = crate::render::markdown(&r);
     assert!(md.contains(&format!("- **{}:** {}", old.cause_label, old.cause)));
-    assert!(!crate::report::to_json(&r).contains("statements"));
+    assert!(!serde_json::to_string(&old).unwrap().contains("statements"));
     // with hypotheses nothing else about the finding changes
     let (mut new, _) = of(RULE);
     assert!(new.statements.take().is_some());
@@ -358,4 +358,22 @@ fn the_same_rows_in_every_report_and_free_text_is_masked() {
         assert!(html.contains(&format!("<b>{}:</b> ", x.label)));
     }
     assert!(!html.contains("erika") && !json.contains("erika") && !html.contains("exe <b>”"));
+}
+
+/// What belongs to no app: the rule says which value names the same thing.
+#[test]
+fn the_same_thing_by_the_rule_is_an_operation() {
+    let rule = RULE
+        .replace("lpExitCode 1603", "job=\\w+ failed")
+        .replace("match: ['job=\\w+ failed']", "match: ['job=a failed']")
+        .replace("  hypotheses:", "  operation: 'job=(\\w+)'\n  hypotheses:");
+    let of = |job: &str| {
+        let log = line(20, "10:00:00", &format!("job={job} DENIED"))
+            + &line(20, "10:01:00", "job=a failed");
+        let r = report(&rule, &[("AppWorkload.log", log)]);
+        let f = r.findings.iter().find(|f| f.rule_id == "T-FAILED").unwrap();
+        states(f)[0]
+    };
+    assert_eq!(of("A"), (State::Confirmed, [1, 1, 0, 0]));
+    assert_eq!(of("b"), OPEN);
 }

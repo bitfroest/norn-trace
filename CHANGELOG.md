@@ -29,6 +29,14 @@
   in the event logs), and an error state stored in the registry against the last
   attempt of the same revision and session. Neither side is preferred. A success
   after a failure still resolves it and is no contradiction.
+- **Ten built-in rules name possible reasons with their proof** (#46): exit code
+  1603, an exit code without a mapping, a failed PSAppDeployToolkit run, return
+  value 3, MsiInstaller errors in the Application log, an app that is not detected
+  after a success, a failed download of an app, and failed downloads and
+  installations of updates. They were chosen by importance and by what a log can
+  prove; how often they occur was not measured. Each reason and code is documented
+  by Microsoft. Reasons that were only listed as common, without a source, are no
+  longer part of `cause` of 1603, of the download of an app and of failed updates.
 - **Whether the device waits for a restart** (#43), from the facts norn-collect
   notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a
   new computer name, UpdateExeVolatile, Configuration Manager. New rule
