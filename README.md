@@ -180,7 +180,7 @@ norn-trace version
 
   | Code | Meaning |
   |---|---|
-  | `0` | every input was read, no blocker found (warnings are possible) |
+  | `0` | every input was read, no blocker found (warnings are possible). A file in it that is damaged or too large does not change the code; the head and `summary.incomplete_files` say so |
   | `1` | blockers found; the head also names an input that could not be read |
   | `2` | the call is wrong, or a file is missing or cannot be written |
   | `3` | no blocker found, but at least one input could not be analysed: cut off, empty, no archive, nothing readable in it. The report is written all the same and says why. JSON: `summary.analysed` is `false` when nothing at all could be read, `summary.not_analysed` lists the inputs with the reason |

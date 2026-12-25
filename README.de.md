@@ -181,7 +181,7 @@ norn-trace version
 
   | Code | Bedeutung |
   |---|---|
-  | `0` | jede Eingabe gelesen, kein Blocker gefunden (Warnungen sind möglich) |
+  | `0` | jede Eingabe gelesen, kein Blocker gefunden (Warnungen sind möglich). Eine beschädigte oder zu grosse Datei darin ändert den Code nicht; Kopfzeile und `summary.incomplete_files` nennen sie |
   | `1` | Blocker gefunden; die Kopfzeile nennt auch eine Eingabe, die nicht lesbar war |
   | `2` | Aufruf falsch, Datei fehlt oder lässt sich nicht schreiben |
   | `3` | kein Blocker gefunden, aber mindestens eine Eingabe war nicht auswertbar: abgeschnitten, leer, kein Archiv, nichts Lesbares darin. Der Bericht wird trotzdem geschrieben und nennt den Grund. JSON: `summary.analysed` ist `false`, wenn gar nichts lesbar war, `summary.not_analysed` listet die Eingaben mit Grund |

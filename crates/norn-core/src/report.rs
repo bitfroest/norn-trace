@@ -24,6 +24,9 @@ pub struct Summary {
     pub analysed: bool,
     /// The inputs nothing could be read from.
     pub not_analysed: Vec<NotAnalysed>,
+    /// Files in the other inputs that are damaged, too large or nested too deep;
+    /// the gaps name them.
+    pub incomplete_files: usize,
     /// The numbers of findings count main findings, see `belonging`.
     pub blockers: usize,
     pub warnings: usize,
@@ -66,6 +69,34 @@ pub fn nothing_analysed(list: &[NotAnalysed]) -> String {
         "Nothing could be analysed, this says nothing about the device: {}.",
         with_reasons(list)
     )
+}
+
+fn some_not_analysed(list: &[NotAnalysed], of: usize) -> String {
+    format!(
+        "{} of {of} inputs could not be analysed: {}.",
+        list.len(),
+        with_reasons(list)
+    )
+}
+
+fn read_in_part(n: usize, place: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} file{s}{place} could not be read completely")
+}
+
+/// What an answer from the package does not cover, for the commands without a
+/// report; empty if everything was read.
+pub fn left_out(a: &Analysis, masked: bool) -> String {
+    let list = not_analysed(a, masked);
+    let mut out = Vec::new();
+    if !list.is_empty() {
+        out.push(some_not_analysed(&list, a.inputs.len()));
+    }
+    if a.incomplete_files > 0 {
+        let text = read_in_part(a.incomplete_files, "");
+        out.push(format!("{text}, `analyze` names the reason."));
+    }
+    out.join(" ")
 }
 
 fn with_reasons(list: &[NotAnalysed]) -> String {
@@ -746,14 +777,18 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     } else {
         "No blockers and no warnings in the available sources.".into()
     };
+    let verdict = match a.incomplete_files {
+        n if n > 0 && analysed && blockers == 0 => {
+            format!("{verdict} {}, see the gaps.", read_in_part(n, " in it"))
+        }
+        _ => verdict,
+    };
     // what is not in the numbers must not look as if it were fine
     let verdict = if analysed && !not_analysed.is_empty() {
         format!(
-            "{}. {} of {} inputs could not be analysed: {}.",
+            "{}. {}",
             verdict.trim_end_matches('.'),
-            not_analysed.len(),
-            a.inputs.len(),
-            with_reasons(&not_analysed)
+            some_not_analysed(&not_analysed, a.inputs.len())
         )
     } else {
         verdict
@@ -822,6 +857,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         verdict: m(&verdict),
         analysed,
         not_analysed,
+        incomplete_files: a.incomplete_files,
         blockers,
         warnings,
         active_blockers,

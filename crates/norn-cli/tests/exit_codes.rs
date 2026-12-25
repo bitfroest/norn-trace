@@ -112,6 +112,38 @@ fn a_script_can_tell_not_analysed_from_nothing_found() {
         head.contains("1 of 2 inputs could not be analysed: text.zip"),
         "{head}"
     );
+    // the other commands say that something is missing from their answer, too
+    for args in [vec!["events"], vec!["events", "--json"]] {
+        let (code, _, stderr) = run(&args, &[&good, &text]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(
+            stderr.contains("1 of 2 inputs") && stderr.contains("text.zip"),
+            "{stderr}"
+        );
+    }
+    let part = d.0.join("part");
+    std::fs::create_dir(&part).unwrap();
+    std::fs::copy(&good, part.join("AppWorkload.log")).unwrap();
+    std::fs::copy(&text, part.join("inner.zip")).unwrap();
+    let (code, stdout, stderr) = run(&["search"], &[&part, Path::new("4711")]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("1 file could not be read completely"),
+        "{stderr}"
+    );
+    // a file the analysis does not read can be searched all the same
+    let script = d.0.join("scripts");
+    std::fs::create_dir(&script).unwrap();
+    std::fs::write(script.join("a.ps1"), "exit 4711").unwrap();
+    let (code, stdout, stderr) = run(&["search"], &[&script, Path::new("4711")]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("Nothing could be analysed"), "{stderr}");
+    let (code, stdout, _) = run(&out, &[&part]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(
+        stdout.contains("1 file in it could not be read completely"),
+        "{stdout}"
+    );
     // a blocker is one, whatever else was not readable
     let (code, stdout, _) = run(&out, &[&bad, &text]);
     assert_eq!(code, Some(1), "{stdout}");

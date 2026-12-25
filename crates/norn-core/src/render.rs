@@ -1487,7 +1487,7 @@ pub fn html(r: &Report) -> String {
         "n"
     } else if s.blockers > 0 {
         "b"
-    } else if s.warnings > 0 || !s.not_analysed.is_empty() {
+    } else if s.warnings > 0 || s.incomplete_files > 0 || !s.not_analysed.is_empty() {
         "w"
     } else {
         "o"

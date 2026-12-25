@@ -1624,6 +1624,71 @@ fn a_package_that_cannot_be_read_is_not_a_healthy_device() {
     }
 }
 
+/// A part that is missing is no proof that nothing is wrong: the head says so, in
+/// every output, and the result does not have the colour of a good one (#129).
+#[test]
+fn a_package_read_in_part_says_so() {
+    let dir = tmp("read-in-part");
+    let log = "<![LOG[[Win32App] lpExitCode 0]LOG]!><time=\"10:00:01.0000000+000\" date=\"12-16-2026\" component=\"x\" context=\"\" type=\"1\" thread=\"4\" file=\"\">\r\n";
+    let good = || ("Logs/AppWorkload.log", log.as_bytes().to_vec());
+    let inner = zip_with(&[("a.log", log.repeat(50).into_bytes())]);
+    let cut = inner[..inner.len() / 2].to_vec();
+    // a CAB one level deeper than archives are opened
+    let mut deep = b"MSCF".to_vec();
+    let mut name = "x.cab".to_string();
+    for i in 0..3 {
+        deep = zip_with(&[(name.as_str(), deep)]);
+        name = format!("{i}.zip");
+    }
+    let report = |name: &str, files: &[(&str, Vec<u8>)]| {
+        let p = dir.join(name);
+        std::fs::write(&p, zip_with(files)).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![p, dir.join("bad.zip")][..if name == "two.zip" { 2 } else { 1 }].to_vec(),
+            ..Default::default()
+        })
+        .unwrap();
+        checked_report(&a, true)
+    };
+    std::fs::write(dir.join("bad.zip"), b"no archive").unwrap();
+    for (name, files, n) in [
+        ("one.zip", vec![good(), ("mdm/logs.zip", cut.clone())], 1),
+        ("cab.zip", vec![good(), ("mdm/logs.cab", cut.clone())], 1),
+        (
+            "log.zip",
+            vec![good(), ("System.evtx", b"broken".to_vec())],
+            1,
+        ),
+        ("deep.zip", vec![good(), ("deep.zip", deep)], 1),
+        (
+            "both.zip",
+            vec![good(), ("a.zip", cut.clone()), ("b.zip", cut.clone())],
+            2,
+        ),
+        // the input that says nothing at all is named, not counted again
+        ("two.zip", vec![good(), ("mdm/logs.zip", cut)], 1),
+        ("none.zip", vec![good()], 0),
+    ] {
+        let r = report(name, &files);
+        let head = &r.summary.verdict;
+        assert_eq!(r.summary.incomplete_files, n, "{name}: {head}");
+        assert!(
+            head.starts_with("No blockers and no warnings"),
+            "{name}: {head}"
+        );
+        let words = match n {
+            1 => "1 file in it could not be read completely, see the gaps.",
+            _ => "2 files in it could not be read completely, see the gaps.",
+        };
+        let html = crate::render::html(&r);
+        assert_eq!(html.contains("<div class=\"verdict o\">"), n == 0, "{name}");
+        for text in [html, crate::render::markdown(&r), crate::render::llm(&r)] {
+            assert_eq!(text.contains(words), n > 0, "{name}: {head}");
+        }
+        assert_eq!(head.contains("1 of 2 inputs"), name == "two.zip", "{head}");
+    }
+}
+
 /// A log of information only was read, although none of its lines is kept.
 #[test]
 fn a_log_without_a_warning_was_read() {

@@ -67,6 +67,9 @@
   command line and all reports. New exit code `3`: no blocker found, but an input
   could not be analysed. Of several inputs the readable ones are analysed, and the
   head names the others. JSON: `summary.analysed`, `summary.not_analysed`.
+  A package that could be read only in part says so next to "No blockers", also
+  for a CAB nested too deep, which was left out without a word. `events` and
+  `search` say it on stderr. JSON: `summary.incomplete_files`.
 - **An app that fails the same way again is one finding** (#138). Attempts with
   the same exit code and no success in between have one main finding with the
   right last date, the same as in the flow of the app. An MSI log that is left of

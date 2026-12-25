@@ -36,7 +36,7 @@ function mock(permissions) {
   const report = (name) => ({
     masked: true, coords: [], findings: [], flows: [], remediations: [], timeline: [], key_events: [], areas: [],
     gaps: [], device: [], sources: [], archives: [], clusters: [],
-    summary: { verdict: name, events: 5, files: 1, duration_ms: 1, blockers: 0, warnings: 0, context: 0, active_blockers: 0,
+    summary: { verdict: name, analysed: name !== "broken.zip", events: 5, files: 1, duration_ms: 1, blockers: 0, warnings: 0, context: 0, active_blockers: 0,
       active_warnings: 0, flows_failed: 0, flows_failed_historical: 0, belonging: 0, coverage: "", time_note: "" },
   });
   let open = null;
@@ -159,6 +159,16 @@ const tests = {
     byId("ex-gsearch").value = "x"; await runGlobalSearch();
     await tick(100);
     return MOCK.violations;
+  } },
+  "no findings are no result when nothing could be read": { run: async () => {
+    const bad = [];
+    for (const [name, want] of [["a.zip", "No findings."], ["broken.zip", "No findings, because nothing could be analysed."]]) {
+      await load(name);
+      await view("findings");
+      const got = byId("finding-list").textContent.trim();
+      if (got !== want) bad.push(`${name}: ${got}`);
+    }
+    return bad;
   } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];

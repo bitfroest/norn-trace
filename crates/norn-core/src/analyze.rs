@@ -11,7 +11,7 @@ use crate::rules::{self, Rule};
 use crate::timeline::{self, TimeJump, TzReport};
 use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -156,6 +156,8 @@ pub struct Analysis {
     pub inputs: Vec<String>,
     /// Those of them that say nothing, with the reason.
     pub not_analysed: Vec<NotAnalysed>,
+    /// Files in the others that could not be read, or not completely.
+    pub incomplete_files: usize,
     pub events: Vec<Event>,
     pub flows: Vec<Flow>,
     pub subject: Vec<Option<String>>,
@@ -398,14 +400,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let failed: Vec<(String, String)> = (bundle.files.iter().zip(&parsed))
         .filter_map(|(f, p)| Some((f.path.clone(), p.why_nothing()?)))
         .collect();
-    let not_analysed = (bundle.inputs.iter())
-        .filter_map(|i| {
-            Some(NotAnalysed {
-                input: i.path.clone(),
-                reason: i.not_analysed(&bundle, &read, &failed)?,
-            })
-        })
-        .collect();
+    let mut not_analysed = Vec::new();
+    // what belongs to such an input is not counted once more
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    for i in &bundle.inputs {
+        if let Some(reason) = i.not_analysed(&bundle, &read, &failed) {
+            let input = i.path.clone();
+            not_analysed.push(NotAnalysed { input, reason });
+            named.extend(bundle.files[i.files.clone()].iter().map(|f| f.path.clone()));
+            named.extend(bundle.gaps[i.gaps.clone()].iter().map(|g| g.what.clone()));
+        }
+    }
     for (f, mut p) in bundle.files.iter().zip(parsed) {
         if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
             clean.insert(std::sync::Arc::as_ptr(&f.data));
@@ -506,6 +511,13 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
         all.extend(p.events);
     }
+
+    let incomplete: BTreeSet<&str> = (gaps.iter())
+        .filter(|g| matches!(g.kind, GapKind::Damaged | GapKind::NotRead))
+        .map(|g| g.what.as_str())
+        .filter(|&w| !named.contains(w))
+        .collect();
+    let incomplete_files = incomplete.len();
 
     // what a collector left out while building the package, and the offset of the
     // device it noted
@@ -831,6 +843,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             .map(|p| p.display().to_string())
             .collect(),
         not_analysed,
+        incomplete_files,
         events,
         flows: fr.flows,
         subject: fr.subject,

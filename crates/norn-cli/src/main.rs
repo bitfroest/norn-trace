@@ -10,7 +10,7 @@ use std::process::ExitCode;
     name = "norn-trace",
     version,
     about = "Offline analysis of Intune / Windows endpoint diagnostics (IME, CMTrace, PSADT, MSI logs, evtx, ETL, registry, dsregcmd)",
-    after_help = "Exit codes of `analyze`: 0 everything was read and no blocker found, 1 blockers found, 2 the call is wrong or a file is missing or cannot be written, 3 no blocker found, but an input could not be analysed (damaged, empty, no archive).\n\nWithout a subcommand and with exactly one path (e.g. a ZIP dropped onto the exe): same as `analyze <path>`, report next to the input."
+    after_help = "Exit codes of `analyze`: 0 no blocker found (the head says if a file in the package was not readable), 1 blockers found, 2 the call is wrong or a file is missing or cannot be written, 3 no blocker found, but an input could not be analysed (damaged, empty, no archive).\n\nWithout a subcommand and with exactly one path (e.g. a ZIP dropped onto the exe): same as `analyze <path>`, report next to the input."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -476,13 +476,22 @@ fn run_analyze(
 const NOT_ANALYSED: u8 = 3;
 
 /// Says it and returns the exit code if nothing at all could be read.
+/// Otherwise says what the answer does not cover.
 fn nothing_read(a: &analyze::Analysis, mask: bool) -> Option<ExitCode> {
     let list = report::not_analysed(a, mask);
     if list.len() < a.inputs.len() {
+        say_left_out(a, mask);
         return None;
     }
     eprintln!("{}", report::nothing_analysed(&list));
     Some(ExitCode::from(NOT_ANALYSED))
+}
+
+fn say_left_out(a: &analyze::Analysis, mask: bool) {
+    let text = report::left_out(a, mask);
+    if !text.is_empty() {
+        eprintln!("{text}");
+    }
 }
 
 fn parse_levels(s: &str) -> Result<Vec<u8>, String> {
@@ -805,10 +814,10 @@ fn search(input: PathBuf, term: &str, masked: bool, json: bool, etw: Vec<PathBuf
         }
     };
     // the search also reads files the analysis does not
-    if a.tree.is_empty() {
-        if let Some(code) = nothing_read(&a, masked) {
-            return code;
-        }
+    if !a.tree.is_empty() {
+        say_left_out(&a, masked);
+    } else if let Some(code) = nothing_read(&a, masked) {
+        return code;
     }
     let r = norn_core::search::search(&a, None, term, masked);
     if json {

@@ -818,6 +818,16 @@ fn gap_unreadable(b: &mut Bundle, what: &str, err: &str) {
     });
 }
 
+fn gap_too_deep(b: &mut Bundle, what: &str) {
+    b.gaps.push(Gap {
+        kind: GapKind::NotRead,
+        sources: Vec::new(),
+        what: what.into(),
+        why: format!("archive nested deeper than {MAX_DEPTH} levels"),
+        impact: "content not analyzed".into(),
+    });
+}
+
 fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
     b.gaps.push(Gap {
         kind: GapKind::NotRead,
@@ -834,14 +844,7 @@ fn gap_too_big(b: &mut Bundle, what: &str, size: u64) {
 
 fn read_zip<R: Read + Seek>(mut reader: R, logical: &str, b: &mut Bundle, depth: usize) {
     if depth >= MAX_DEPTH {
-        b.gaps.push(Gap {
-            kind: GapKind::NotRead,
-            sources: Vec::new(),
-            what: logical.into(),
-            why: format!("archive nested deeper than {MAX_DEPTH} levels"),
-            impact: "content not analyzed".into(),
-        });
-        return;
+        return gap_too_deep(b, logical);
     }
     let mut head = Vec::new();
     let size = reader.seek(SeekFrom::End(0)).unwrap_or(0);
@@ -935,7 +938,7 @@ fn read_zip<R: Read + Seek>(mut reader: R, logical: &str, b: &mut Bundle, depth:
 
 fn read_cab(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
     if depth >= MAX_DEPTH {
-        return;
+        return gap_too_deep(b, logical);
     }
     // Fast path: sequential reader, each folder decoded once.
     let fast = match crate::cabx::Cab::open(data) {
