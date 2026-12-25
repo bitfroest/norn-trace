@@ -8,7 +8,8 @@
   new computer name, UpdateExeVolatile, Configuration Manager. New rule
   RESTART-PENDING. PendingFileRenameOperations alone is called a weak sign and is
   context (RESTART-FILE-RENAMES). A package that does not say it (another tool, an
-  old collector, a value that is missing) is "unknown", never "no restart needed".
+  old collector, a value that is missing or that the collector could not read) is
+  "unknown", never "no restart needed".
   A section Restarts in all reports, a line on the command line and above the
   timeline of the window. JSON: `restarts.pending`.
 - **3010 in the logs of the toolkit and of the Windows Installer** counts for

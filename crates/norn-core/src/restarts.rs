@@ -2,7 +2,8 @@
 //!
 //! The answer comes from the facts file of norn-collect (`system.json`, section
 //! `reboot`). A package that does not say it is no package that says no: without
-//! the two signs of Windows itself the state is unknown.
+//! the two signs of Windows itself, or with a sign the collector could not read
+//! (null), the state is unknown.
 
 pub mod list;
 pub mod needed;
@@ -160,25 +161,31 @@ fn signs(text: &str) -> Vec<Sign> {
         return Vec::new();
     };
     let mut out: Vec<Sign> = (SIGNS.iter())
-        .map(|k| (k, list.get(k.id).and_then(Value::as_bool)))
-        // Configuration Manager is asked for only where it is installed
-        .filter(|(k, set)| set.is_some() || k.needed)
-        .map(|(k, set)| Sign {
+        // Configuration Manager is asked for only where it is installed; null: it
+        // was asked for and could not be read
+        .filter(|k| {
+            k.needed
+                || list
+                    .get(k.id)
+                    .is_some_and(|v| v.is_boolean() || v.is_null())
+        })
+        .map(|k| Sign {
             id: k.id.into(),
             text: k.text.into(),
             weak: k.weak,
-            set,
+            set: list.get(k.id).and_then(Value::as_bool),
         })
         .collect();
     // a sign a newer collector knows
     for (id, set) in list {
-        if let (Some(set), true) = (set.as_bool(), SIGNS.iter().all(|k| k.id != id)) {
+        let says = set.is_boolean() || set.is_null();
+        if says && SIGNS.iter().all(|k| k.id != id) {
             let id = crate::model::cut(id, MAX_NAME);
             out.push(Sign {
                 text: format!("{id} (a sign this version does not know)"),
                 id,
                 weak: false,
-                set: Some(set),
+                set: set.as_bool(),
             });
         }
     }
@@ -203,10 +210,14 @@ pub fn pending(packages: &[Facts], stated: &[Stated]) -> Pending {
         signs.iter().filter(set).map(|s| s.text.as_str()).collect()
     };
     let (strong, weak) = (named(false), named(true));
-    let missing: Vec<&str> = (SIGNS.iter().filter(|k| k.needed))
-        .filter(|k| !signs.iter().any(|s| s.id == k.id && s.set.is_some()))
-        .map(|k| k.text)
+    let mut missing: Vec<&str> = (signs.iter().filter(|s| s.set.is_none()))
+        .map(|s| s.text.as_str())
         .collect();
+    if signs.is_empty() {
+        missing = (SIGNS.iter().filter(|k| k.needed))
+            .map(|k| k.text)
+            .collect();
+    }
     let (state, text) = if !strong.is_empty() {
         let also = match weak.is_empty() {
             true => String::new(),
@@ -234,7 +245,7 @@ pub fn pending(packages: &[Facts], stated: &[Stated]) -> Pending {
     } else {
         (
             State::NoSign,
-            format!("No sign was set {at}. norn-collect also writes \"not set\" where it could not read a sign."),
+            format!("No sign was set {at}. norn-collect before its first release also wrote \"not set\" where it could not read a sign."),
         )
     };
     Pending {
@@ -373,6 +384,33 @@ mod tests {
             };
             assert_eq!(pending(&[f], &[]).state, State::Unknown, "{text}");
         }
+    }
+
+    /// A collector that could not read a sign says null: that rules nothing out,
+    /// whichever sign it is.
+    #[test]
+    fn a_sign_that_could_not_be_read_is_unknown() {
+        for id in [
+            "computer_rename",
+            "update_exe_volatile",
+            "config_manager",
+            "pending_file_rename",
+            "something_new",
+        ] {
+            let mut v = json!({"cbs_reboot_pending": false, "wu_reboot_required": false});
+            v[id] = Value::Null;
+            let p = of(v.clone());
+            assert_eq!(p.state, State::Unknown, "{id}");
+            assert!(p.text.contains("does not say it for"), "{}", p.text);
+            let sign = p.signs.iter().find(|s| s.id == id);
+            assert_eq!(sign.map(|s| s.set), Some(None), "{id}");
+            // one that is set is enough
+            v["wu_reboot_required"] = json!(true);
+            assert_eq!(of(v).state, State::Yes, "{id}");
+        }
+        // not asked for, by an old collector or without Configuration Manager
+        let p = of(json!({"cbs_reboot_pending": false, "wu_reboot_required": false}));
+        assert_eq!((p.state, p.signs.len()), (State::NoSign, 2));
     }
 
     #[test]

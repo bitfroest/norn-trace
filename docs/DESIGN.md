@@ -331,8 +331,9 @@ Graph resource `deviceHealthScript` (beta,
   of the newest package if there are several. The names of the signs are in
   `SIGNS`; a sign that is set and not in the list counts as a strong one. The state
   is "no sign" only if both marks of Windows itself (servicing and Windows Update)
-  are in the file as false. Everything else that is missing is "unknown".
-  norn-collect writes false also for a key it could not open, the text says so.
+  are in the file as false and no sign is null: norn-collect writes null for a sign
+  it could not read. Everything else that is missing is "unknown". Before its first
+  release it wrote false for such a sign as well, the text says so.
 - **3010 without a restart after it** (`restarts/needed.rs`) reads the agent, the
   toolkit and the Windows Installer. Lines are one installation if they are in the
   same attempt of an app or in the same run of the toolkit, or if that run names
