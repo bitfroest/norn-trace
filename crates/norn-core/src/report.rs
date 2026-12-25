@@ -161,9 +161,12 @@ fn head(findings: &[Finding], limits: &str) -> String {
     if fix + check + calm_count == 0 {
         let open = |f: &Finding| f.severity <= Severity::Warning;
         out = match main().any(open) {
-            true => [&out[0], "Nothing open that needs action."]
-                .map(String::from)
-                .into(),
+            true => [
+                &out[0],
+                "Nothing open that needs action in the available sources.",
+            ]
+            .map(String::from)
+            .into(),
             false => vec!["No blockers and no warnings in the available sources.".into()],
         };
     }
@@ -1280,8 +1283,8 @@ mod tests {
                 "1 active blocker(s). 1 thing to fix: a. 2 to check first: newer; 1 more.",
             ),
             (vec![app, f("old", B, Need::No, H)], "", "1 active blocker(s) (1 older or undated). 1 thing to fix: fails – Contoso."),
-            (vec![f("old", B, Need::No, H)], "", "No active blockers (1 older or undated). Nothing open that needs action."),
-            (vec![old.clone()], "", "No blockers. Nothing open that needs action."),
+            (vec![f("old", B, Need::No, H)], "", "No active blockers (1 older or undated). Nothing open that needs action in the available sources."),
+            (vec![old.clone()], "", "No blockers. Nothing open that needs action in the available sources."),
             // a rule somebody wrote asks for nothing: an active blocker is named all the same
             (vec![f("own", B, Need::No, A)], "", "1 active blocker(s). 1 with a rule that asks for nothing: own."),
             (
@@ -1292,7 +1295,7 @@ mod tests {
             (vec![f("over", C, Need::No, R)], "", "No blockers and no warnings in the available sources."),
             // what was not read stands before every "nothing"
             (vec![], part, "1 file in the package could not be read completely, see the gaps. No blockers and no warnings in the available sources."),
-            (vec![old], part, "1 file in the package could not be read completely, see the gaps. No blockers. Nothing open that needs action."),
+            (vec![old], part, "1 file in the package could not be read completely, see the gaps. No blockers. Nothing open that needs action in the available sources."),
             (vec![f("x", W, Need::CheckFirst, A)], part, "1 file in the package could not be read completely, see the gaps. No blockers. 1 to check first: x."),
             (vec![fix("a")], part, "No blockers. 1 thing to fix: a. 1 file in the package could not be read completely, see the gaps."),
         ] {
