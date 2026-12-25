@@ -234,10 +234,10 @@ fn what_the_list_leaves_out_is_counted() {
     }
 }
 
-/// An event log of one provider with an error of this event ID at each time
-/// (seconds since 1970). There is no writer for event logs: a file header, and
+/// An event log of one provider with errors: event ID, time (seconds since 1970)
+/// and activity ID. There is no writer for event logs: a file header, and
 /// one chunk whose records name their elements in place.
-fn event_log(event_id: u16, times: &[i64]) -> Vec<u8> {
+fn event_log(records: &[(u16, i64, u8)]) -> Vec<u8> {
     fn put(b: &mut [u8], at: usize, v: &[u8]) {
         b[at..at + v.len()].copy_from_slice(v);
     }
@@ -254,7 +254,7 @@ fn event_log(event_id: u16, times: &[i64]) -> Vec<u8> {
         name(b, base, element);
     }
     let mut f = vec![0u8; 4096];
-    let count = times.len() as u64;
+    let count = records.len() as u64;
     put(&mut f, 0, b"ElfFile\0");
     put(&mut f, 24, &(count + 1).to_le_bytes());
     put(&mut f, 32, &128u32.to_le_bytes());
@@ -266,7 +266,7 @@ fn event_log(event_id: u16, times: &[i64]) -> Vec<u8> {
     }
     put(&mut c, 40, &128u32.to_le_bytes());
     let mut at = 512;
-    for (i, time) in times.iter().enumerate() {
+    for (i, (event_id, time, activity)) in records.iter().enumerate() {
         let (mut b, base) = (vec![0x0F, 1, 1, 0], at + 24);
         open(&mut b, base, 0x01, "Event");
         b.push(0x02);
@@ -286,6 +286,13 @@ fn event_log(event_id: u16, times: &[i64]) -> Vec<u8> {
         b.push(0x04);
         open(&mut b, base, 0x01, "Level");
         b.extend([0x02, 0x05, 0x04, 2, 0x04]);
+        open(&mut b, base, 0x41, "Correlation");
+        b.extend([0; 4]);
+        b.push(0x06);
+        name(&mut b, base, "ActivityID");
+        b.extend([0x05, 0x0F]);
+        b.extend([*activity; 16]);
+        b.push(0x03);
         b.extend([0x04, 0x04, 0x00]);
         let size = (24 + b.len() + 4) as u32;
         put(&mut c, 44, &(at as u32).to_le_bytes());
@@ -310,12 +317,17 @@ fn errors_worth_a_look_change_no_exit_code() {
     let d = Dir::new("investigate");
     let log = d.file("AppWorkload.log", &line("[Win32App] lpExitCode 4711"));
     let start = 1_797_408_000;
-    let apart = d.file(
-        "System.evtx",
-        &event_log(7, &[0, 600, 1200].map(|s| start + s)),
-    );
+    // two event IDs of each request, 20 seconds apart
+    let records = |apart: i64| -> Vec<(u16, i64, u8)> {
+        let of = |n: u8| {
+            let at = start + apart * i64::from(n);
+            [(7, at, n + 1), (8, at + 20, n + 1)]
+        };
+        (0..3).flat_map(of).collect()
+    };
+    let apart = d.file("System.evtx", &event_log(&records(600)));
     let other = Dir::new("investigate-once");
-    let once = other.file("System.evtx", &event_log(7, &[start; 3]));
+    let once = other.file("System.evtx", &event_log(&records(0)));
     let rules = d.0.join("rules");
     std::fs::create_dir(&rules).unwrap();
     let out = d.0.join("out");
@@ -329,7 +341,7 @@ fn errors_worth_a_look_change_no_exit_code() {
     for (regex, severity, code) in [
         ("lpExitCode 4711", "warning", 0),
         ("lpExitCode 4711", "blocker", 1),
-        ("EventID 7. Contoso-Disk", "warning", 0),
+        ("EventID [78]. Contoso-Disk", "warning", 0),
     ] {
         let rule = format!("- id: OWN\n  title: Own rule\n  severity: {severity}\n  action: yes\n  match: {{ regex: '{regex}' }}\n");
         std::fs::write(rules.join("own.yaml"), rule).unwrap();
@@ -340,8 +352,10 @@ fn errors_worth_a_look_change_no_exit_code() {
             let there = repeated && regex.starts_with("lpExitCode");
             let group = "\nNeeds investigation: ";
             assert_eq!(stdout.contains(group), there, "{regex}: {stdout}");
-            let entry = "\n  Contoso-Disk event 7\n      Seen: 3×, ";
+            let entry = "\n  Contoso-Disk event 7 (3×) + event 8 (3×)\n      Seen: 6×, ";
             assert_eq!(stdout.contains(entry), there, "{regex}: {stdout}");
+            let tied = "\n      One entry because of: same activity ID\n";
+            assert_eq!(stdout.contains(tied), there, "{regex}: {stdout}");
         }
     }
 }
