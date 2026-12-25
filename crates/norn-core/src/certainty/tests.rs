@@ -383,6 +383,21 @@ fn an_order_two_clocks_do_not_give() {
             Resolved,
             0,
         ),
+        // also where only some of them state a zone
+        (
+            "same-file-two-clocks",
+            vec![(
+                TOOL,
+                [
+                    tool("10:00:00", "job a failed"),
+                    service("12:00:00", "job a done"),
+                ]
+                .concat(),
+            )],
+            None,
+            Resolved,
+            0,
+        ),
         // both are the local time of the device
         (
             "both-unknown",
@@ -505,22 +520,20 @@ fn an_order_two_clocks_do_not_give() {
             Active,
             0,
         ),
-        // that one could be before the other success
+        // that one could be before a success on the clock of the device
         (
-            "open-both-clocks-unsure",
+            "open-both-unsure",
             vec![
-                (
-                    AGENT,
-                    [agent("09:10:00", "job a done"), failed().1].concat(),
-                ),
+                failed(),
                 done("09:00:00"),
                 (TOOL, service("09:30:00", "job a failed")),
+                ("Logs/Other/more.log", tool("08:00:00", "job a done")),
             ],
             None,
             Active,
             1,
         ),
-        // that one is certainly before it, and one of another job says nothing
+        // that one is over, and one of another job says nothing
         (
             "open-one-of-two",
             vec![
@@ -566,11 +579,6 @@ fn an_order_two_clocks_do_not_give() {
     let notes = ("Logs/Other/notes.log", b"job a failed\r\n".to_vec());
     let r = report("order-no-time", &[notes, done("12:00:00")], None);
     assert!(open(&r, "JOB-FAILED").is_empty());
-    // one file has an order, also where only some of its lines state their zone
-    let at = |file: &str, tz| entry("x", file, 10, tz, "x");
-    let first = at("a.log", TzBasis::Unknown);
-    assert!(open_order(&first, &at("b.log", TzBasis::Explicit)));
-    assert!(!open_order(&first, &at("a.log", TzBasis::Explicit)));
 }
 
 /// The other statements about time: near something, after something, nothing near.
@@ -635,22 +643,20 @@ fn a_connection_in_time_two_clocks_do_not_give() {
         assert!(x.text.contains(&place), "{other}: {}", x.text);
         assert_eq!(x.pairs, 1);
     }
-    // one that is certainly near is enough, also when another one is closer
-    for (name, open_at, sure_at) in [
-        ("time-both", "09:58:00", "09:59:00"),
-        ("time-both-closer", "09:59:00", "09:58:00"),
-    ] {
-        let near = [
-            service(open_at, "job a failed"),
-            service(open_at, "other thing"),
-        ]
-        .concat();
-        let mut own = log(&own);
-        own.extend(log(&[(sure_at, "job b failed"), (sure_at, "other thing")]));
-        let r = report(name, &[(AGENT, own), (SERVICE, near)], None);
-        assert!(open(&r, "JOB-AFTER").is_empty(), "{name}");
-        assert!(open(&r, "JOB-NEEDED").is_empty(), "{name}");
-    }
+    // one that is certainly near is enough
+    let near = [
+        service("09:58:00", "job a failed"),
+        service("09:58:00", "other thing"),
+    ]
+    .concat();
+    let mut own = log(&own);
+    own.extend(log(&[
+        ("09:59:00", "job b failed"),
+        ("09:59:00", "other thing"),
+    ]));
+    let r = report("time-both", &[(AGENT, own), (SERVICE, near)], None);
+    assert!(open(&r, "JOB-AFTER").is_empty());
+    assert!(open(&r, "JOB-NEEDED").is_empty());
 }
 
 /// Whether Windows was restarted afterwards rests on the order as well.
@@ -767,10 +773,10 @@ fn the_sentence_names_both_places_in_every_output() {
     assert!(!x.text.contains("kim.example"), "{}", x.text);
 }
 
-/// An entry at an hour of 2026-12-20, on the clock of the device or in UTC.
+/// An entry so many hours after the begin of 2026-12-20, on the clock of the device or in UTC.
 fn entry(source: &str, file: &str, hour: u32, tz: TzBasis, text: &str) -> Event {
     let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
-    let at = day.and_hms_opt(hour, 0, 0).unwrap();
+    let at = day.and_hms_opt(0, 0, 0).unwrap() + Duration::hours(hour.into());
     let mut e = Event::new(source, file, hour as usize, text.into());
     (e.local, e.utc, e.tz) = (Some(at), Some(at.and_utc()), tz);
     e
@@ -814,13 +820,14 @@ fn a_restart_during_an_installation_on_two_clocks() {
             vec![agent(12), boot(11)],
             0,
         ),
-        // the start of the agent is open, the one of Windows is certain
+        // a second start, further away than a zone can be off
+        ("two starts", Unknown, false, vec![boot(11), boot(30)], 0),
         (
-            "Windows as well",
-            Explicit,
+            "two starts, both near",
+            Unknown,
             false,
-            vec![agent(11), boot(12)],
-            0,
+            vec![boot(11), boot(20)],
+            1,
         ),
         ("both ends", Unknown, true, vec![boot(11)], 2),
         ("both ends, --tz", User, true, vec![boot(11)], 0),
@@ -909,4 +916,8 @@ fn needs_with_many_lines_on_two_clocks() {
         "{}",
         x.text
     );
+    // one that is certainly near is enough, also where another one is closer
+    let more = ("Logs/Other/more.log", tool("10:30:00", "job b failed"));
+    let files = [files[0].clone(), files[1].clone(), more];
+    assert!(open(&report("needs-sure", &files, None), "JOB-NEEDED").is_empty());
 }
