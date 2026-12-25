@@ -152,10 +152,20 @@ $("mask").addEventListener("change", async (e) => {
 $("full").addEventListener("change", () => { if (lastPaths) openPaths(lastPaths); });
 
 // ---------- export
-$("export-btn").onclick = (e) => { e.stopPropagation(); $("more-menu").hidden = true; $("export-menu").hidden = !$("export-menu").hidden; };
-$("more-btn").onclick = (e) => { e.stopPropagation(); $("export-menu").hidden = true; $("more-menu").hidden = !$("more-menu").hidden; };
+// Menus of the header: at most one is open. A menu that closes gives the focus
+// back to its button, so the keyboard does not start over at the top.
+const MENUS = { "export-menu": "export-btn", "more-menu": "more-btn" };
+function setMenu(open) {
+  for (const [menu, btn] of Object.entries(MENUS)) {
+    if (menu !== open && $(menu).contains(document.activeElement)) $(btn).focus();
+    $(menu).hidden = menu !== open;
+    $(btn).setAttribute("aria-expanded", String(menu === open));
+  }
+}
+for (const [menu, btn] of Object.entries(MENUS)) $(btn).onclick = (e) => { e.stopPropagation(); setMenu($(menu).hidden ? menu : null); };
 $("more-menu").addEventListener("click", (e) => e.stopPropagation());
-document.addEventListener("click", () => { $("export-menu").hidden = true; $("more-menu").hidden = true; });
+document.addEventListener("click", () => setMenu(null));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(null); });
 for (const b of document.querySelectorAll("#export-menu button")) {
   b.onclick = async () => {
     try {
@@ -168,7 +178,7 @@ for (const b of document.querySelectorAll("#export-menu button")) {
 
 // ---------- update
 $("update-btn").onclick = async () => {
-  $("more-menu").hidden = true;
+  setMenu(null);
   status("Checking for updates …");
   try {
     const u = await invoke("check_update");
@@ -717,7 +727,7 @@ document.addEventListener("click", (e) => {
   show("timeline");
 });
 $("names-btn").onclick = async () => {
-  $("more-menu").hidden = true;
+  setMenu(null);
   try {
     const r = await fileDialog("load_names");
     if (r == null) return;

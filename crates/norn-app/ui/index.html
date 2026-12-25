@@ -24,7 +24,7 @@
     <button id="open-folder" title="Open a folder (MDMDiagReport, IME logs)">Folder…</button>
     <label class="toggle" title="Mask personal data (default: on)"><input type="checkbox" id="mask" checked> Mask</label>
     <div class="menu">
-      <button id="export-btn" disabled>Export ▾</button>
+      <button id="export-btn" aria-expanded="false" disabled>Export ▾</button>
       <div class="menu-items" id="export-menu" hidden>
         <button data-fmt="html">HTML</button>
         <button data-fmt="md">Markdown (ticket)</button>
@@ -32,7 +32,7 @@
       </div>
     </div>
     <div class="menu">
-      <button id="more-btn" title="More options">⋯</button>
+      <button id="more-btn" aria-expanded="false" title="More options">⋯</button>
       <div class="menu-items" id="more-menu" hidden>
         <label class="toggle menu-row" title="Keep every log line and every ETL event (like --full; slower). Applies to the next open; an open package is analysed again."><input type="checkbox" id="full"> All lines (slower)</label>
         <button id="names-btn" title="Load names for GUIDs (CSV id,name or JSON, e.g. Graph export of deviceHealthScripts with id and displayName). Applies to the open and to later packages.">Load names (CSV/JSON)…</button>

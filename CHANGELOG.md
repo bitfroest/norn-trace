@@ -98,6 +98,9 @@
   also when something else is opened before the file is saved (#131).
 - "from" and "to" of the Event Logs look like the fields beside them; in the dark
   theme they were white with almost white text (#132).
+- In a narrow window the actions of the header go to a second row. Open, Folder, Mask
+  and Export were cut off below 1153 px, the window may be 900 px wide. Escape closes
+  the menus and gives the focus back to their button (#133).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).

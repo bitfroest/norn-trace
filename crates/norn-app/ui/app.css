@@ -19,12 +19,14 @@ button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
 input:not([type=checkbox]), select { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; }
 .muted { color: var(--muted); }
-.top { display: flex; align-items: center; gap: 14px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 600; white-space: nowrap; }
-nav { display: flex; gap: 4px; flex: 1; }
+/* too narrow for one row: the actions go to a second one, nothing is cut off */
+nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 auto; }
 nav button { border-color: transparent; white-space: nowrap; }
 nav button.active { border-color: var(--accent); background: var(--bg); }
-.actions { display: flex; gap: 6px; align-items: center; }
+.actions { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+@media (max-width: 1180px) { nav { gap: 2px; } nav button { padding: 3px 6px; } }
 .toggle { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
 .menu { position: relative; }
 .menu-items { position: absolute; right: 0; top: 110%; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; display: flex; flex-direction: column; z-index: 5; min-width: 170px; }

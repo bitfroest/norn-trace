@@ -240,6 +240,56 @@ const tests = {
     }
     return bad;
   } },
+  "every action of the header is reachable at the smallest width": { width: MIN_WIDTH, run: async () => {
+    const bad = [];
+    await load("a.zip");
+    const inside = (e) => {
+      const r = e.getBoundingClientRect();
+      const name = e.id || e.dataset.view || e.dataset.fmt || e.textContent.trim();
+      if (!r.width || r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) { bad.push(`${name} at ${Math.round(r.left)}..${Math.round(r.right)} of ${innerWidth}`); return; }
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!(e === at || e.contains(at))) bad.push(`${name} is covered`);
+    };
+    for (const e of document.querySelectorAll(".top nav button, .actions > button, .actions > label, .menu > button")) inside(e);
+    if (document.documentElement.scrollWidth > innerWidth) bad.push(`page is ${document.documentElement.scrollWidth} px wide`);
+    for (const [btn, menu] of [["export-btn", "export-menu"], ["more-btn", "more-menu"]]) {
+      byId(btn).focus(); byId(btn).click();
+      if (byId(btn).getAttribute("aria-expanded") !== "true") bad.push(`${btn}: aria-expanded not set`);
+      for (const e of byId(menu).children) inside(e);
+      byId(menu).querySelector("button").focus();
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      if (!byId(menu).hidden) bad.push(`${menu}: Escape does not close it`);
+      if (byId(btn).getAttribute("aria-expanded") !== "false") bad.push(`${btn}: aria-expanded stays`);
+      if (document.activeElement !== byId(btn)) bad.push(`${menu}: focus is not back on the button`);
+    }
+    return bad;
+  } },
+  "the header stays whole at a zoom of 150 %": { width: Math.floor(MIN_WIDTH / 1.5), run: async () => {
+    const bad = [];
+    for (const e of document.querySelectorAll(".top button, .top label")) {
+      const r = e.getBoundingClientRect();
+      if (r.width && (r.left < 0 || r.right > innerWidth)) bad.push(`${e.id || e.dataset.view || e.textContent.trim()} at ${Math.round(r.left)}..${Math.round(r.right)} of ${innerWidth}`);
+    }
+    const h = document.querySelector(".top").getBoundingClientRect().height;
+    if (h > 160) bad.push(`header is ${h} px high`);
+    return bad;
+  } },
+  "Tab goes through the header in the order it is shown": { width: MIN_WIDTH, keys: true, run: async () => {
+    // called after the Tab keys; MOCK.focus holds what had the focus
+    const want = [...document.querySelectorAll(".top button, .top input")].filter((e) => !e.closest("[hidden]")).map((e) => e.id || e.dataset.view);
+    const got = MOCK.focus.slice(0, want.length);
+    const bad = got.join() === want.join() ? [] : [`Tab: ${got.join()} instead of ${want.join()}`];
+    let last = null;
+    for (const f of MOCK.focusAt.slice(0, want.length)) {
+      if (last && !(f.top > last.bottom - 4 || f.left > last.left)) bad.push(`${f.name} is shown before ${last.name}`);
+      last = f;
+    }
+    return bad;
+  } },
+  "a wide window keeps the header in one row": { width: 1360, run: async () => {
+    const h = document.querySelector(".top").getBoundingClientRect().height;
+    return h < 50 ? [] : [`header is ${h} px high`];
+  } },
 };
 
 // ---------- Chrome over the DevTools protocol
