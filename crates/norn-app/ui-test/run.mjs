@@ -281,6 +281,14 @@ const tests = {
     eq("open where sources disagree", [of("Which source the report follows").open, ...cards.map((c) => c.open)], [true, true, false]);
     eq("first answer", [...cards[0].querySelector(".line").children].map((x) => x.textContent), ["<u>a</u> – yes", "Says otherwise: b.log:2"]);
     eq("listed", [cards[0].querySelectorAll(".line").length, cards[0].textContent.includes("2 more in the JSON report.")], [20, true]);
+    // every one that stands for a contradiction is listed
+    const many = Array.from({ length: 23 }, (_, i) => ({ ...answer("n" + i, ["Says otherwise"]), contradictions: i < 22 ? [i] : [] }));
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), questions: [question("c", many)] });
+    await load("c.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    const c = [...document.querySelectorAll("#finding-list > details")].find((g) => g.querySelector(".gt").textContent === "Which source the report follows").querySelector(".card");
+    eq("contradictions listed", [c.querySelectorAll(".line").length, c.textContent.includes("1 more in the JSON report.")], [22, true]);
     eq("order", [...cards[1].querySelectorAll("details.sub > div")].map((x) => x.textContent), ["1. First: It <i>looks</i>.", "2. Second (not in this package): It says less. Assumption: Not documented."]);
     eq("shown once", [...of("Contradicting evidence").querySelectorAll(".line b")].map((x) => x.textContent), ["Open – x"]);
     return bad;

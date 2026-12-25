@@ -1,7 +1,7 @@
 //! What each source of the table says, read from the analysis. Of every source only
 //! its last result about a thing and a user.
 
-use super::{judge, table, Answer, Claim, Place, Question, Stands, Subject};
+use super::{judge, table, Answer, Claim, Place, Question, Remark, Stands, Subject};
 use crate::assess::boot_marker;
 use crate::contradict::Found;
 use crate::evidence::clock;
@@ -77,7 +77,11 @@ fn covers(a: &Answer, c: &Found) -> bool {
     };
     let [one, other] = c.places();
     match (shown(&one), shown(&other)) {
-        (Some(x), Some(y)) => a.disputed() && x.yes != y.yes,
+        // one that a newer result replaced stands in no report but JSON
+        (Some(x), Some(y)) => {
+            let listed = |c: &Claim| c.stands != Stands::Earlier;
+            a.disputed() && x.yes != y.yes && listed(x) && listed(y)
+        }
         // the log side of a stored state is an attempt, whichever line stands for it
         (Some(x), None) if matches!(one, Place::File(..)) => {
             x.stands == Stands::Disagrees && c.app().is_some_and(|id| a.subject.is_app(id))
@@ -92,10 +96,11 @@ impl Subject {
     }
 }
 
-/// The last result of every source.
+/// The last result of every source. One with a time, one without and one whose zone
+/// is not known cannot be put in an order: each stays (`Claim::at`).
 struct Last<'a> {
     q: &'a Question,
-    list: BTreeMap<usize, Claim>,
+    list: BTreeMap<(usize, Option<bool>), Claim>,
 }
 
 impl<'a> Last<'a> {
@@ -119,9 +124,8 @@ impl<'a> Last<'a> {
         let Some(source) = self.q.sources.iter().position(|s| s.id == id) else {
             return;
         };
-        // one with a time before one without, a known zone before an unknown one
-        let worth = |at: &Time| at.map(|(unknown, t)| (!unknown, t));
-        if (self.list.get(&source)).is_some_and(|old| worth(&old.at) > worth(&at)) {
+        let key = (source, at.map(|t| t.0));
+        if (self.list.get(&key)).is_some_and(|old| old.at > at) {
             return;
         }
         let claim = Claim {
@@ -133,11 +137,15 @@ impl<'a> Last<'a> {
             attempt,
             stands: Stands::Agrees,
         };
-        self.list.insert(source, claim);
+        self.list.insert(key, claim);
     }
-    fn get(&mut self, id: &str) -> Option<&mut Claim> {
+    /// The claim of the source that rests on this entry.
+    fn get(&mut self, id: &str, event: usize) -> Option<&mut Claim> {
         let source = self.q.sources.iter().position(|s| s.id == id)?;
-        self.list.get_mut(&source)
+        (self.list.values_mut()).find(|c| {
+            c.source == source
+                && matches!(&c.place, Place::Entry(i, also) if *i == event || also.contains(&event))
+        })
     }
     fn answer(self, subject: Subject, user: String) -> Option<Answer> {
         let question = table().iter().position(|q| std::ptr::eq(q, self.q))?;
@@ -191,12 +199,30 @@ fn apps(p: &Input) -> Vec<Answer> {
                     state(x, removed, &mut last);
                 }
             }
-            out.extend(last.answer(Subject::App(f.id.clone()), user.to_string()));
+            if let Some(mut a) = last.answer(Subject::App(f.id.clone()), user.to_string()) {
+                a.remarks.extend(unfinished(view, &a));
+                out.push(a);
+            }
         }
         out.extend(stored.into_iter().filter_map(|x| alone(p, x)));
     }
     out.extend(states.into_values().flatten().filter_map(|x| alone(p, x)));
     out
+}
+
+/// Whether the flow has a start without a result where the answer has one.
+fn unfinished(view: &Flow, a: &Answer) -> Option<Remark> {
+    let starts = |s: &&FlowStep| matches!(s.kind.as_str(), "execute-start" | "download-start");
+    let start = view.steps.iter().filter(starts).map(|s| s.event).max();
+    let entry = |c: &Claim| match &c.place {
+        Place::Entry(i, also) => also.iter().chain([i]).max().copied(),
+        Place::File(..) => None,
+    };
+    let last = a.claims.iter().filter_map(entry).max()?;
+    match start {
+        Some(s) if s > last => Some(Remark::NewerAttempt(s)),
+        _ => (view.outcome == "Started").then_some(Remark::CalledStarted),
+    }
 }
 
 fn is_removal(a: &crate::model::AppAttempt) -> bool {
@@ -235,7 +261,14 @@ fn state(x: &AppState, removed: bool, last: &mut Last) {
     let ok = match (x.last_error, x.status) {
         (Some(0), Some(60)) => false,
         (Some(0), Some(s)) if x.kind.starts_with("MSI") && s != 70 => return,
-        (Some(code), _) => code == 0,
+        // a new attempt that waits or runs has no error either (contradict.rs)
+        (Some(code), s) if exit_ok(&code.to_string()) => {
+            if !x.kind.starts_with("MSI") && !s.is_some_and(|s| (1000..2000).contains(&s)) {
+                return;
+            }
+            true
+        }
+        (Some(_), _) => false,
         (None, Some(70)) => true,
         (None, Some(60)) => false,
         _ => return,
@@ -283,7 +316,7 @@ fn steps(p: &Input, f: &Flow, view: &Flow, last: &mut Last) {
             }
             "exit-code" => {
                 exit = Some(s);
-                agent = Some((s.status.as_str(), attempt));
+                agent = Some((s.status.as_str(), attempt, s.event));
                 let yes = exit_ok(&s.status) != removes;
                 let says = format!("exit code {}", s.status);
                 last.of_attempt("agent-exit", yes, says, entry(s.event), at, attempt);
@@ -316,7 +349,13 @@ fn steps(p: &Input, f: &Flow, view: &Flow, last: &mut Last) {
                 );
             }
             "psadt-exit" => {
-                package = Some((s.status.as_str(), attempt));
+                let line = flows::package_removal(&p.events[s.event]);
+                let known = action.filter(|a| !a.action.is_empty());
+                if known.is_some_and(|a| is_removal(a) != line) {
+                    continue;
+                }
+                let removes = line;
+                package = Some((s.status.as_str(), attempt, s.event));
                 let yes = exit_ok(&s.status) != removes;
                 let says = format!("exit code {}", s.status);
                 last.of_attempt("package-exit", yes, says, entry(s.event), at, attempt);
@@ -325,9 +364,10 @@ fn steps(p: &Input, f: &Flow, view: &Flow, last: &mut Last) {
         }
     }
     // the same code of the same attempt: the assignment says what it means
-    if agent.is_some() && agent == package {
-        if let Some(yes) = last.get("agent-exit").map(|c| c.yes) {
-            if let Some(c) = last.get("package-exit") {
+    if let (Some((code, of, a)), Some((same, run, b))) = (agent, package) {
+        let yes = last.get("agent-exit", a).map(|c| c.yes);
+        if let (Some(yes), true) = (yes, code == same && of == run) {
+            if let Some(c) = last.get("package-exit", b) {
                 c.yes = yes;
             }
         }
@@ -552,8 +592,12 @@ fn signed_in(p: &Input) -> Vec<Answer> {
         let (user, i) = sessions.pop_first().unzip();
         i.into_iter().for_each(|i| of_session(&mut last, i));
         refuse(&mut last);
+        let both = !name.is_empty() && user.is_some();
         let user = if name.is_empty() { user } else { Some(name) };
-        let answer = last.answer(Subject::Device, user.unwrap_or_default());
+        let mut answer = last.answer(Subject::Device, user.unwrap_or_default());
+        if let Some(a) = answer.as_mut().filter(|_| both) {
+            a.remarks.push(Remark::OneUser);
+        }
         return answer.into_iter().collect();
     }
     for (user, i) in sessions {

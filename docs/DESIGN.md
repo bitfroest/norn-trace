@@ -85,15 +85,17 @@ needs a reason in its pull request.
      with its reason. `questions/read.rs` reads the last result of each source about
      one thing and one user, `judge` compares them. Of results about the same moment
      (the same attempt, or the minutes in the table) the best source counts, else
-     the newer one. A look at the device (`kind: state`) before a change (`change`)
-     is out of date, however close; without a time it never stands against an entry
+     the newer one. Entries of one source whose times cannot be compared both stay. A
+     look at the device (`kind: state`) before a change (`change`) is out of date, however close; without a time it never stands against an entry
      with one. A `weak` source is followed only alone. Clocks that cannot be compared
      leave the question open. Users of an app are kept apart as in `users.rs`; the
      agent knows a user by an id and `dsregcmd` by a name, so they count as one only
      where the package has one of each.
    - An answer changes no finding, no severity and no state. It names the findings
-     that rest on a source it does not follow. A contradiction whose two sides stand
-     in an answer is marked (`answered_by`) and shown there only.
+     that rest on a source it does not follow. A contradiction whose two sides
+     are listed in an answer is marked (`answered_by`) and shown there only; one side
+     that a newer result replaced is not listed. `Remark` says what else has to be
+     known, such as a newer attempt without a result.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

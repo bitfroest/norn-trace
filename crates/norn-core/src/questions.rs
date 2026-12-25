@@ -139,6 +139,17 @@ pub enum Subject {
     Device,
 }
 
+/// What has to be known next to an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remark {
+    /// An attempt began after the last result, with the line of its start.
+    NewerAttempt(usize),
+    /// The flow is called "Started", although its last attempt has a result.
+    CalledStarted,
+    /// A name and an id are taken for the same user.
+    OneUser,
+}
+
 /// The answer for one thing and one user.
 #[derive(Debug, Clone)]
 pub struct Answer {
@@ -153,11 +164,23 @@ pub struct Answer {
     pub yes: Option<bool>,
     /// Contradictions of the package that are answered here.
     pub contradictions: Vec<usize>,
+    pub remarks: Vec<Remark>,
 }
 
 impl Answer {
     pub fn followed(&self) -> Option<&Claim> {
         self.claims.iter().find(|c| c.stands == Stands::Followed)
+    }
+    /// Results a newer one of a weaker source replaced. Not those that a change
+    /// made out of date: a check before an installation finds no app.
+    pub fn replaced(&self) -> impl Iterator<Item = usize> + '_ {
+        let q = &table()[self.question];
+        let lead = self.followed();
+        (0..self.claims.len()).filter(move |&i| {
+            let c = &self.claims[i];
+            c.stands == Stands::Earlier
+                && lead.is_some_and(|l| c.source < l.source && !outdated(q, c, l))
+        })
     }
     /// The package says two things about the same moment.
     pub fn disputed(&self) -> bool {
@@ -218,7 +241,8 @@ fn follow(q: &Question, claims: &[Claim]) -> Option<usize> {
     }))
 }
 
-/// Judge what the sources say about one thing. `claims`: at most one per source.
+/// Judge what the sources say about one thing. `claims`: the last one per source
+/// and clock.
 fn judge(question: usize, subject: Subject, user: String, mut claims: Vec<Claim>) -> Answer {
     let q = &table()[question];
     claims.sort_by_key(|c| c.source);
@@ -243,6 +267,7 @@ fn judge(question: usize, subject: Subject, user: String, mut claims: Vec<Claim>
         claims,
         yes: lead.map(|c| c.yes),
         contradictions: Vec::new(),
+        remarks: Vec::new(),
     }
 }
 

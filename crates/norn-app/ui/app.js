@@ -585,10 +585,12 @@ const contradictionHtml = (c) => `<div class="line"><b>${esc(c.what)}${c.subject
 const ANSWERS_LISTED = 20;
 const answerHtml = (a) => `<div class="line">${a.disputed ? `<b>${esc(a.text)}</b>` : esc(a.text)}${a.notes.map((n) => `<div class="muted">${esc(n)}</div>`).join("")}</div>`;
 const questionHtml = (q) => {
-  const more = q.answers.length - ANSWERS_LISTED;
+  // one that stands for a contradiction is always listed (QuestionOut::listed)
+  const max = Math.max(ANSWERS_LISTED, q.answers.filter((a) => (a.contradictions || []).length).length);
+  const more = q.answers.length - max;
   const order = q.order.map((s, i) => `<div>${i + 1}. <b>${esc(s.name)}</b>${s.in_package ? "" : " (not in this package)"}: ${esc(s.why)}${s.assumed ? ` <span class="muted">Assumption: ${esc(s.assumed)}</span>` : ""}</div>`).join("");
   return fold("q:" + q.id, q.answers.some((a) => a.disputed), `<b>${esc(q.question)}</b> <span class="muted">${esc(q.summary)}</span>`,
-    `${fold("qo:" + q.id, false, "Order of the sources", order, "sub")}${q.answers.slice(0, ANSWERS_LISTED).map(answerHtml).join("")}${more > 0 ? `<p class="muted">${more} more in the JSON report.</p>` : ""}`, "card");
+    `${fold("qo:" + q.id, false, "Order of the sources", order, "sub")}${q.answers.slice(0, max).map(answerHtml).join("")}${more > 0 ? `<p class="muted">${more} more in the JSON report.</p>` : ""}`, "card");
 };
 function renderFindings() {
   const out = [];

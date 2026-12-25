@@ -349,10 +349,13 @@ Der Markdown-Bericht und der Export `--format llm`
   die im Paket fehlen. Die Reihenfolge der Quellen und der Grund für jeden Platz
   stehen in [docs/RULES.md](docs/RULES.md). Sie entscheidet nur bei gleicher Sache,
   gleichem Benutzer und gleichem Zeitpunkt; liegt mehr dazwischen, zählt das neuere
-  Ergebnis, und ein Stand ohne Zeit kommt nie gegen einen Eintrag mit Zeit an. Kein
+  Ergebnis, und ein Stand ohne Zeit kommt nie gegen einen Eintrag mit Zeit an. Sagte
+  eine bessere Quelle früher etwas anderes oder hat ein neuerer Versuch noch kein
+  Ergebnis, steht das dabei. Kein
   Befund ändert sich dadurch. Markdown, HTML und das Fenster zeigen 20 Antworten je
-  Frage, die Kommandozeile und die Übergabe 10 von denen mit Widerspruch; im JSON
-  stehen alle (`questions`).
+  Frage, die Kommandozeile und die Übergabe 10 von denen mit Widerspruch, alle
+  zusammen jede, die für einen gefundenen Widerspruch steht; im JSON stehen alle
+  (`questions`).
 - **Needs investigation**: höchstens fünf der «Unmatched errors», jeder mit zwei
   voneinander unabhängigen Zeichen, dass sich ein Blick lohnt: in den letzten
   24 Stunden des Pakets noch aktiv, Verbindung zu einer gescheiterten App, einem

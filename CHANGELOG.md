@@ -17,9 +17,13 @@
   entry with one. Where the time zone of one side is not known, no source is
   followed. The section is in every report, on the command line and in the window,
   as `questions` in the JSON report. No finding, number or exit code changes; an
-  answer names the findings that rest on a source it does not follow.
+  answer names the findings that rest on a source it does not follow. It also says
+  when a better source said otherwise earlier, when a newer attempt has no result yet,
+  and when a name and an id are taken for the same user. Sources whose place rests on
+  an assumption have a star. The handoff has one line for a question without a dispute.
 - **A contradiction is shown once** (#47): one that such an answer covers is no
-  longer repeated under "Contradicting evidence". The list `contradictions` in the
+  longer repeated under "Contradicting evidence", and it is listed whatever the length
+  of the list. The list `contradictions` in the
   JSON report still has all of them, with `answered_by` where a question shows it.
 - **Rules can part what they observe from what may have caused it** (#46):
   `observation`, and `hypotheses` with a pattern that confirms or rules each one

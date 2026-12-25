@@ -697,11 +697,23 @@ fn md_questions(o: &mut String, r: &Report, max: usize, disputed: bool) {
     if r.questions.is_empty() {
         return;
     }
-    let _ = writeln!(o, "## {}\n\n{}\n", questions::TITLE, questions::INTRO);
-    for q in &r.questions {
+    let _ = writeln!(o, "## {}\n", questions::TITLE);
+    // the handoff has little room: without a dispute one line per question
+    let short = |q: &&questions::QuestionOut| disputed && !q.answers.iter().any(|a| a.disputed);
+    let (quiet, full): (Vec<_>, Vec<_>) = r.questions.iter().partition(short);
+    for q in &quiet {
+        let _ = writeln!(o, "- {} {}", q.question, md_text(&q.summary));
+    }
+    if !quiet.is_empty() {
+        let _ = writeln!(o);
+    }
+    if !full.is_empty() {
+        let _ = writeln!(o, "{}\n", questions::INTRO);
+    }
+    for q in full {
         let _ = writeln!(
             o,
-            "### {}\n\nOrder: {}.\n\n{}\n",
+            "**{}** Order: {}.\n\n{}\n",
             q.question,
             q.order_text,
             md_text(&q.summary)

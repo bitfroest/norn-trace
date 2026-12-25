@@ -162,6 +162,36 @@ fn clocks_that_cannot_be_compared_leave_it_open() {
     assert_eq!(judged(&l).0, Some(false));
 }
 
+#[test]
+fn results_at_the_very_same_time() {
+    // both sides stand there, the order decides
+    let l = [
+        says("detection", false, Some(10)),
+        says("agent-exit", true, Some(10)),
+    ];
+    let want = vec![("detection", Followed), ("agent-exit", Disagrees)];
+    assert_eq!(judged(&l), (Some(false), want));
+}
+
+#[test]
+fn a_better_source_that_an_older_result_has_is_named() {
+    let a = |l: &[Claim]| judge(Q, Subject::Device, String::new(), l.to_vec());
+    let of = |a: &Answer| a.replaced().collect::<Vec<_>>();
+    let l = [
+        says("agent-exit", false, Some(10)),
+        says("package-exit", true, Some(60)),
+    ];
+    assert_eq!(of(&a(&l)), [0]);
+    // a check before the installation is no other opinion, nor is a weaker source
+    let l = [
+        says("detection", false, Some(9)),
+        says("agent-exit", true, Some(60)),
+        says("package-exit", false, Some(1)),
+    ];
+    assert_eq!(a(&l).yes, Some(true));
+    assert!(of(&a(&l)).is_empty());
+}
+
 // ---- whole packages
 
 use crate::evidence::judge_tests::{line, report};
@@ -370,6 +400,126 @@ fn a_code_means_what_the_assignment_says() {
     assert_eq!(seen(a), ("yes", vec![(4, Followed), (2, Agrees)]));
 }
 
+/// A contradiction of an earlier attempt: the answer follows a newer result and
+/// does not list one of the sides.
+#[test]
+fn a_contradiction_the_answer_does_not_list_stays() {
+    let start = format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1.");
+    let log = agent(APP, DEVICE, 19, "0")
+        + &line(20, "10:59:00", &start)
+        + &detection(APP, 20, "11:00:00", "Detected");
+    let r = package(&[
+        (LOG, log),
+        (TOOLKIT, toolkit(APP, 19, "10:08:00", "1603")),
+        ("ime.reg", registry(APP, 1, "1618")),
+    ]);
+    let a = &asked(&r, "app-installed")[0];
+    assert!(a.disputed, "{a:?}");
+    let c = r.contradictions.iter();
+    let c: Vec<_> = c.filter(|c| c.sides[0].says.contains("package")).collect();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].answered_by, None);
+    for (what, text) in texts(&r).iter().take(3) {
+        assert!(text.contains("the log of the package says"), "{what}");
+    }
+}
+
+/// The package removes the old version first; its exit code says nothing about the
+/// new one.
+#[test]
+fn the_removal_of_another_version_is_no_installation() {
+    let away = toolkit(APP, 20, "10:03:00", "0")
+        .replace("Installation completed", "Uninstallation completed");
+    let r = package(&[
+        (LOG, agent(APP, DEVICE, 20, "1603")),
+        (TOOLKIT, away.clone()),
+    ]);
+    let a = &asked(&r, "app-installed")[0];
+    assert_eq!(seen(a), ("no", vec![(4, Followed)]));
+    // alone it says that the app was removed
+    let r = package(&[(TOOLKIT, away)]);
+    assert_eq!(asked(&r, "app-installed")[0].answer, "no");
+}
+
+/// A new attempt that waits or runs has error code 0 in the registry as well.
+#[test]
+fn a_stored_state_without_a_result_says_nothing() {
+    let of = |state: &str| {
+        let reg = registry(APP, 1, "0").replace("5000", state);
+        let r = package(&[(LOG, agent(APP, DEVICE, 20, "1603")), ("ime.reg", reg)]);
+        asked(&r, "app-installed")[0].sources.len()
+    };
+    assert_eq!((of("2000"), of("5000"), of("1000")), (1, 1, 2));
+    // an installer that asks for a restart has installed the app
+    let r = package(&[("ime.reg", registry(APP, 1, "3010").replace("5000", "1003"))]);
+    assert_eq!(asked(&r, "app-installed")[0].answer, "yes");
+}
+
+#[test]
+fn a_newer_attempt_without_a_result_is_named() {
+    let start = |day| {
+        line(day, "12:00:00", &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1."))
+    };
+    let of = |log: String| {
+        let r = package(&[(LOG, log)]);
+        asked(&r, "app-installed")[0].notes.join("\n")
+    };
+    let note = "A newer attempt started after that and has no result in the logs (AppWorkload.log:7, 2026-12-21 12:00:00";
+    let notes = of(agent(APP, DEVICE, 20, "0") + &start(21));
+    assert!(notes.contains(note), "{notes}");
+    assert!(!of(agent(APP, DEVICE, 20, "0")).contains("attempt"));
+    // the exit code is the last line of the attempt
+    let cut: String = agent(APP, DEVICE, 20, "0")
+        .lines()
+        .take(4)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let notes = of(cut);
+    assert!(
+        notes.contains("The flow of the app is called \"Started\""),
+        "{notes}"
+    );
+}
+
+/// The short lists end after ten answers, a contradiction does not.
+#[test]
+fn every_contradiction_is_listed() {
+    let id = |n: usize| format!("11111111-aaaa-4bbb-8ccc-0000000001{n:02}");
+    let mut log = String::new();
+    let mut files = Vec::new();
+    for n in 0..12 {
+        log += &agent(&id(n), DEVICE, 20, "0").replace("\"10:", &format!("\"{:02}:", n + 10));
+        let own =
+            toolkit(&id(n), 20, "10:08:00", "1603").replace("\"10:", &format!("\"{:02}:", n + 10));
+        files.push((format!("App{n}_PSAppDeployToolkit_Install.log"), own));
+    }
+    let mut all = vec![(LOG, log)];
+    all.extend(files.iter().map(|(n, t)| (n.as_str(), t.clone())));
+    let r = package(&all);
+    assert_eq!(r.contradictions.len(), 12);
+    assert!(r.contradictions.iter().all(|c| c.answered_by.is_some()));
+    for (what, text) in texts(&r) {
+        assert_eq!(
+            text.matches("compare the wrapper script").count(),
+            12,
+            "{what}"
+        );
+    }
+}
+
+/// Without a dispute the handoff has one line per question.
+#[test]
+fn the_handoff_is_short_where_sources_agree() {
+    let r = package(&[(LOG, agent(APP, DEVICE, 20, "0"))]);
+    let text = crate::render::llm(&r);
+    assert!(text.contains("- Is the app installed? 1 answer, sources disagree in 0."));
+    assert!(!text.contains(INTRO) && !text.contains("Order: 1."));
+    let text = crate::render::markdown(&r);
+    assert!(text.contains(INTRO));
+    assert!(text.contains("3. Exit code in the log of the package*; "));
+    assert!(text.contains("(* rests on an assumption, see docs/RULES.md)"));
+}
+
 // ---- updates
 
 use crate::model::Event;
@@ -434,6 +584,16 @@ fn the_last_entry_of_a_source_counts() {
     );
 }
 
+/// One source with two clocks: which entry is the newer one is not known.
+#[test]
+fn a_source_with_two_clocks_is_not_put_in_an_order() {
+    let mut later = installed("16 11:00:00", TITLE_OF);
+    later.tz = crate::model::TzBasis::Unknown;
+    let l = updates(vec![failed("16 09:00:00"), later]);
+    assert_eq!(l[0].1, None);
+    assert_eq!(l[0].2, [(1, Disagrees), (1, Disagrees)]);
+}
+
 #[test]
 fn a_step_of_the_trace_stands_below_the_event_log() {
     let id = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -473,6 +633,18 @@ fn the_token_says_whether_the_user_is_signed_in() {
     let time = " Client Time : 2026-12-20 10:02:00.000 UTC\r\n";
     let l = of(dsreg(KIM_NAME, "NO", time));
     assert_eq!(seen(&l[0]), ("no", vec![(0, Followed), (1, Disagrees)]));
+    let one = "The agent knows the user by an id, dsregcmd by a name";
+    assert!(l[0].notes.iter().any(|n| n.starts_with(one)), "{l:?}");
+    // a later session does not hide that there was no token
+    let l = of(dsreg(
+        KIM_NAME,
+        "NO",
+        " Client Time : 2026-12-20 08:00:00.000 UTC\r\n",
+    ));
+    assert_eq!(seen(&l[0]), ("yes", vec![(0, Earlier), (1, Followed)]));
+    let before =
+        "A better source said otherwise earlier: dsregcmd /status, run as the user: AzureAdPrt: NO";
+    assert!(l[0].notes.iter().any(|n| n.starts_with(before)), "{l:?}");
     // without one it does not stand against the log
     let l = of(dsreg(KIM_NAME, "NO", ""));
     assert_eq!(seen(&l[0]), ("yes", vec![(0, Disagrees), (1, Followed)]));
