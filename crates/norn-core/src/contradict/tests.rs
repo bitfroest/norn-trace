@@ -251,6 +251,12 @@ fn a_stored_not_detected_that_a_later_check_explains_is_none() {
     let reg = || registry(1, "-2016345060");
     assert_eq!(seen(&state(log("Detected"), reg())).len(), 1);
     assert_eq!(seen(&state(log("NotDetected"), reg())), []);
+    // the check before the attempt found nothing either: that is why it ran
+    let before = line(20, "09:59:30", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected."));
+    let l = log("Detected");
+    let (session, rest) = l.split_at(l.find('\n').unwrap() + 1);
+    let all = session.to_string() + &before + rest;
+    assert_eq!(seen(&state(all, reg())).len(), 1);
 }
 
 /// The package removes the old version first: that is another result.

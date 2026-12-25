@@ -1046,6 +1046,12 @@ mod tests {
             run(3, 1, code, &|e, _| e.component = "Fabrikam".into()).len(),
             2
         );
+        // the same event ID, there all the time
+        let same = "[EventID 161] x failed, 0x80070005";
+        assert_eq!(run(3, 1, same, &as_is).len(), 2);
+        let flood = FLOOD as i64;
+        assert_eq!(run(flood - 1, 1, code, &as_is).len(), 1);
+        assert_eq!(run(flood, 1, code, &as_is).len(), 2);
         // two codes are two errors
         let mut l = Log::default();
         for n in 0..3 {
@@ -1064,7 +1070,7 @@ mod tests {
         for n in 0..3 {
             for (id, p) in [(1, "a.exe"), (2, "b.exe")] {
                 let text = format!("[EventID {id}] x ProcessName: {p}; code 0x80070005");
-                l.add(RM, n * 600, &text);
+                l.add(RM, n * 600, &text).line = (n * 10 + id) as usize;
             }
         }
         assert_eq!(tied(&l.done()).len(), 2);
