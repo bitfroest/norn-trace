@@ -62,6 +62,10 @@ struct Part {
     #[serde(deserialize_with = "regex")]
     providers: Regex,
     rules: Vec<String>,
+    /// Findings that stand on the same entries and do not say that the part fails:
+    /// no second sign beside one of `rules`.
+    #[serde(default)]
+    possible: Vec<String>,
 }
 
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Regex, D::Error> {
@@ -353,7 +357,10 @@ fn candidate(x: &Input, tied: Tied) -> Option<Candidate> {
     // one that says too that the part fails is no second sign
     let other = |i: usize| match &failed {
         Some(Failed::Named(n)) => x.open[i].about.as_ref().is_some_and(|a| a != n),
-        Some(Failed::Part(p, _)) => !p.rules.contains(&x.open[i].rule),
+        Some(Failed::Part(p, _)) => {
+            let rule = &x.open[i].rule;
+            !p.rules.contains(rule) && !p.possible.contains(rule)
+        }
         None => true,
     };
     let historical = matches!((last, x.end), (Some(l), Some(e)) if is_historical(l, e));
@@ -1145,6 +1152,15 @@ mod tests {
             ]
         );
         assert!(of(2, "DSREG-NO-PRT", aad).is_empty());
+        // nor is the one that stands on the entries around the sign-in
+        let mut l = Log::default();
+        many(&mut l, aad, 2, 0, DAY, "[EventID 1098] x");
+        let c = Case::new(5, l).open("DSREG-NO-PRT", aad, None);
+        let c = c.open("SIGN-IN-USER", aad, None);
+        assert!(c.run().entries.is_empty());
+        // which does not say that the sign-in fails
+        let why = of(3, "SIGN-IN-USER", aad)[0].why.join("; ");
+        assert!(!why.contains("fails"), "{why}");
         assert!(of(3, "DSREG-NO-PRT", "Other").is_empty());
         // another finding: its provider only
         assert_eq!(of(3, "DISK-FULL", aad)[0].why.len(), 2);
