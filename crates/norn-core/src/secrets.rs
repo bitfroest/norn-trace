@@ -1355,7 +1355,11 @@ fn mask_values(s: &str, re: &Regex, put: Put) -> Option<String> {
         };
         // the quote that ends it opens the value of another name of this kind
         if let Some(q) = quote.filter(|_| here.is_none() && std::ptr::eq(re, &pats().kv_id)) {
-            let to = s.len().min(start + len + q.len());
+            let mut to = s.len().min(start + len + q.len());
+            // an open value ends without it, before any letter
+            while !s.is_char_boundary(to) {
+                to -= 1;
+            }
             let last = re.find_iter(&s[start..to]).last();
             if let Some(m) = last.filter(|m| m.end() > len) {
                 len = before_name(&s[start..], m.start());
@@ -1443,7 +1447,7 @@ pub fn mask_text(s: &str) -> (Cow<'_, str>, Hits) {
         let text = scan(s, &mut put);
         return (text, hits);
     }
-    let re = WIDE.get_or_init(|| Regex::new(r"(?:[\x09-\x7E]\x00){8,}").unwrap());
+    let re = WIDE.get_or_init(|| Regex::new(r"(?:[\x09-\x7E\u{A0}-\u{FF}]\x00){8,}").unwrap());
     let narrow = re.replace_all(s, |c: &Captures| {
         let plain = c[0].replace('\0', "");
         let masked = scan(&plain, &mut put);

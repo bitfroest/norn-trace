@@ -160,14 +160,17 @@
   password behind an account in quotes with a blank in it
   (`net use \\server\share /user:"DOMAIN\two words" ...`) stayed readable and is
   removed now. A plain name that is an ordinary word (`/user:install`) is masked
-  there only, not all over the logs (#136). One such switch inside the quotes of
-  another one no longer ends the program.
+  there only, not all over the logs (#136).
 - The password of a scheduled task (`schtasks`, behind `/rp`) is removed: with and
   without quotes, whichever of `/ru` and `/rp` comes first, also written with a dash
   or a colon, and as a list of arguments. A star, a variable and a missing value
   stay as they are. The account behind `/ru` is masked like the one behind `/user:`
   when the line shows the command by another of its switches; built-in accounts and
   ordinary words stay readable (#141).
+- Removing secrets could end the program at a value in escaped quotes that are never
+  closed, when a letter outside ASCII comes right behind it (#141).
+- UTF-16 text behind an ANSI log: a value with a letter such as `ä` in it is removed
+  as a whole, not only up to that letter (#141).
 - "Secrets removed" no longer counts the placeholders norn-collect has set
   (`https://name:<redacted:url-password>@host`), of whatever kind. A text that
   only looks like one, or has something glued to it, is removed and counted as

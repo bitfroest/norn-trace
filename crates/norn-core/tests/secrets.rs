@@ -3893,3 +3893,80 @@ fn the_masked_password_of_a_scheduled_task_is_not_counted_again() {
         same(text);
     }
 }
+
+/// A quote that is never closed ends with its line, the last value on a line is
+/// one, and every command on a line has its own.
+#[test]
+fn the_password_of_a_scheduled_task_at_the_end_and_twice_on_a_line() {
+    let r = "<redacted:password>";
+    for (before, after) in [
+        ("schtasks /create /ru bob /RP \"", ""),
+        ("schtasks /create /ru bob /rp '", "\r\nschtasks /run"),
+        ("schtasks /create /ru bob /rp", ""),
+    ] {
+        let blank = if before.ends_with("rp") { "\t" } else { "" };
+        becomes(
+            &format!("{before}{blank}{S}{after}"),
+            &format!("{before}{blank}{r}{after}"),
+        );
+    }
+    becomes(
+        &format!("schtasks /create /ru a /rp {S} && schtasks /change /tn b /rp \"{S} ä\" & schtasks /create /ru c /rp *"),
+        &format!("schtasks /create /ru a /rp {r} && schtasks /change /tn b /rp \"{r}\" & schtasks /create /ru c /rp *"),
+    );
+    // a letter of several bytes on either side of what is cut out
+    becomes(
+        &format!("ä schtasks /tn ü /ru zoé /rp é{S}ß\u{a0}é"),
+        &format!("ä schtasks /tn ü /ru zoé /rp {r}\u{a0}é"),
+    );
+}
+
+/// The same for what norn-collect leaves of a property with the id of a merge
+/// module: its name, glued to the value before it, and its placeholder.
+#[test]
+fn a_masked_property_of_a_merge_module_is_not_counted_again() {
+    let name = "PASSWORD.1A2B3C4D_0001_4AAA_8BBB_0123456789AB";
+    let r = "<redacted:password>";
+    for text in [
+        format!("token=<redacted:token>{name}={r} next"),
+        format!("token=<redacted:token>{name} = \"{r}\" next"),
+        format!("token=<redacted:token>{name} is {r}"),
+        format!("token=<redacted:token>{name} is \"{r}\""),
+        format!("token=<redacted:token>{name}\t{r}"),
+        format!("token=<redacted:token>|{name} '{r}'"),
+        format!("Property(C): {name} = {r}"),
+    ] {
+        same(&text);
+    }
+}
+
+/// An open value of a property with the id of a merge module, in escaped quotes:
+/// the search for its end reached into the first letter of the next line, which
+/// ended the program when that letter has several bytes.
+#[test]
+fn an_open_value_before_a_line_that_begins_with_a_long_letter() {
+    let r = "<redacted:password>";
+    let name = "PASSWORD.1A2B3C4D_0001_4AAA_8BBB_0123456789AB";
+    for next in ["\nä", "\n€ x", "\n😀"] {
+        for quote in ["\\\"", "\\'", "\\\\\""] {
+            becomes(
+                &format!("{name}={quote}{S}{next}"),
+                &format!("{name}={quote}{r}{next}"),
+            );
+        }
+    }
+}
+
+/// UTF-16 behind the text of an ANSI log: a letter such as `ä` does not end what is
+/// read there, so nothing of a value stays behind it.
+#[test]
+fn a_letter_outside_ascii_in_a_value_in_any_encoding() {
+    let r = "<redacted:password>";
+    for value in ["Zk7#vQäpLm9", "äZk7#vQ2pLm", "Zk7#vQ2pLmüß"] {
+        becomes(&format!("{P}={value} next"), &format!("{P}={r} next"));
+        becomes(
+            &format!("schtasks /create /ru bob /rp \"{value}\" /f"),
+            &format!("schtasks /create /ru bob /rp \"{r}\" /f"),
+        );
+    }
+}
