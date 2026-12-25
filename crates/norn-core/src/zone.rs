@@ -247,6 +247,12 @@ pub(crate) mod tests {
                 -300,
             ),
             (json!({ "timezone": { "bias": 0 } }), 0),
+            // as norn-collect writes a zone without a change
+            (
+                json!({ "timezone": { "bias": -330, "standard_bias": 0, "daylight_bias": 0,
+                    "standard_date": null, "daylight_date": null, "dynamic_dst_disabled": false } }),
+                330,
+            ),
             (off, 60),
         ] {
             let r = rule(&v).unwrap();
@@ -279,6 +285,13 @@ pub(crate) mod tests {
                 "/timezone/daylight_date",
                 json!({"year": 2026, "month": 3, "week": 5, "weekday": 0, "hour": 2}),
             ),
+            // the same as norn-collect writes it: a day and no week
+            json!({ "timezone": {
+                "bias": -60, "standard_bias": 0, "daylight_bias": -60,
+                "standard_date": {"year": 2026, "month": 10, "day": 25, "hour": 3},
+                "daylight_date": {"year": 2026, "month": 3, "day": 29, "hour": 2},
+                "dynamic_dst_disabled": false
+            }}),
         ] {
             assert_eq!(rule(&v), None, "{v}");
         }
