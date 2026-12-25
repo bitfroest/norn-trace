@@ -170,6 +170,10 @@ fn results_at_the_very_same_time() {
         says("agent-exit", true, Some(10)),
     ];
     let want = vec![("detection", Followed), ("agent-exit", Disagrees)];
+    assert_eq!(judged(&l), (Some(false), want.clone()));
+    // neither is the earlier one, not even in two attempts
+    let mut l = l;
+    (l[0].attempt, l[1].attempt) = (Some(1), Some(2));
     assert_eq!(judged(&l), (Some(false), want));
 }
 
@@ -439,6 +443,25 @@ fn the_removal_of_another_version_is_no_installation() {
     // alone it says that the app was removed
     let r = package(&[(TOOLKIT, away)]);
     assert_eq!(asked(&r, "app-installed")[0].answer, "no");
+}
+
+/// Two installations run at the same time, of one the log does not say for whom: the
+/// line of the package belongs to neither, but it says itself that it is a removal.
+#[test]
+fn a_removal_that_belongs_to_no_attempt() {
+    let start = |time: &str| {
+        line(20, time, &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1."))
+            + &line(20, time, "[Win32App] Launch Win32AppInstaller in machine session")
+    };
+    let of = |what: &str| {
+        let own = toolkit(APP, 20, "10:03:00", "0").replace("Installation completed", what);
+        let log = start("09:58:00") + &session(KIM, 20, "09:59:00") + &start("10:00:00");
+        let r = package(&[(LOG, log), (TOOLKIT, own)]);
+        let a = asked(&r, "app-installed").iter();
+        a.map(|a| a.answer.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(of("Installation completed"), ["yes"]);
+    assert_eq!(of("Uninstallation completed"), ["no"]);
 }
 
 /// A new attempt that waits or runs has error code 0 in the registry as well.
