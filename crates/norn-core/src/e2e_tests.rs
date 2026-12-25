@@ -5843,6 +5843,21 @@ fn a_failure_without_a_finding_is_not_nothing() {
         let color = if open == 1 { "w" } else { "o" };
         assert!(html.contains(&format!("<div class=\"verdict {color}\">")));
     }
+    // a finding that says nothing about the failure does not cover it
+    std::fs::write(&log, [line(2, &start), line(2, end)].concat()).unwrap();
+    let rules = dir.join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    for (action, open) in [("no", 1), ("check first", 0), ("yes", 0)] {
+        std::fs::write(rules.join("own.yaml"), format!("- id: OWN\n  title: t\n  severity: context\n  reason: r\n  action: {action}\n  match: {{ regex: 'action status: Failed' }}\n")).unwrap();
+        let a = analyze::run(&Options {
+            inputs: vec![log.clone()],
+            rules_dir: Some(rules.clone()),
+            ..Default::default()
+        });
+        let r = checked_report(&a.unwrap(), true);
+        assert!(r.findings[0].subject.is_some());
+        assert_eq!(r.summary.failed_without_finding, open, "{action}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
