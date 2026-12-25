@@ -267,10 +267,11 @@ fn a_shared_error_code_is_a_link() {
         "same error as 0xCAA82EE7 in Web Account Manager (token broker)"
     );
     assert_eq!(c.events.len(), 1);
-    // another error, or hours later
+    // another error, or hours away
     for p in [
         service(two.clone(), 8, "0x80072F05"),
         service(two.clone(), 200, "0x80072EE7"),
+        service(two.clone(), -200, "0x80072EE7"),
     ] {
         assert_eq!(found(&p).unwrap().0.len(), 2);
     }

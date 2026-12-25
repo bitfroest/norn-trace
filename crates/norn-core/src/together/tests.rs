@@ -311,6 +311,8 @@ fn a_fast_switch_to_another_user() {
     // the same user once more is nobody else
     let p = Package::default().logon(KIM, 0).logon(KIM, 20);
     assert!(left(p.alpha(18, None).beta(15, None)).is_some());
+    let p = Package::default().logon(KIM, 0).logoff(KIM, 19);
+    assert!(left(p.logon(KIM, 20).alpha(18, None).beta(15, None)).is_some());
 }
 
 #[test]
