@@ -72,6 +72,8 @@
   budget covered the Explorer only. A file that cannot be read then is a gap with
   its reason. The command line still writes nothing of an archive to disk: what is
   beyond the budget waits compressed in memory.
+  Lines of a log that are not kept no longer take room until the end; that was
+  the largest part of all.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

@@ -418,6 +418,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut held = held.into_iter();
     let parsed = parse_all(&mut bundle.files, &ctx, &opts.progress);
     phase("parse", &mut t);
+    all.reserve_exact(parsed.iter().map(|p| p.events.len()).sum());
     let read: Vec<bool> = parsed.iter().map(parse::Parsed::says_something).collect();
     let failed: Vec<(String, String)> = (bundle.files.iter().zip(&parsed))
         .filter_map(|(f, p)| Some((f.path.clone(), p.why_nothing()?)))
@@ -670,6 +671,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         });
     }
     let (mut events, dropped_dupes) = timeline::merge(all);
+    events.shrink_to_fit();
     let periods = periods(&events, &log_spans, &gaps);
     phase("time+merge", &mut t);
     crate::progress::report(&opts.progress, "rules", 0, 1);
@@ -1194,7 +1196,7 @@ fn parse_all(
                     break;
                 }
                 let content = std::mem::take(&mut *contents[i].lock().expect("contents"));
-                let p = match content.bytes() {
+                let mut p = match content.bytes() {
                     Ok(data) => {
                         drop(content);
                         if crate::collector::is_note(&list[i].path) {
@@ -1209,6 +1211,8 @@ fn parse_all(
                     }
                     Err(why) => parse::unread(&list[i], why),
                 };
+                // most lines of a text log are not kept, their room was
+                p.events.shrink_to_fit();
                 out.lock().expect("parse results")[i] = Some(p);
                 let n = finished.fetch_add(1, Ordering::Relaxed) + 1;
                 crate::progress::report(progress, "parse", n, list.len());
@@ -1930,6 +1934,9 @@ mod tests {
         let held: Vec<bool> = files.iter().map(|f| f.content.in_memory()).collect();
         assert_eq!(held, [false, true, true, false]);
         assert_eq!(std::sync::Arc::strong_count(&tree), 1);
+        // a log of many lines of which one is kept takes the room of one
+        assert!(parsed[0].filtered > 1000);
+        assert_eq!(parsed[0].events.capacity(), 1);
     }
 
     /// Of more groups than are kept, those with the same count stay in the
