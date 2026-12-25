@@ -1555,10 +1555,11 @@ fn a_finding_shows_its_hits_per_day() {
             ..Default::default()
         })
         .unwrap();
-        checked_report(&a, true)
+        let r = checked_report(&a, true);
+        (r, a)
     };
     let rotated = "Logs/IME/AppWorkload-20261217-100000.log";
-    let r = run(
+    let (r, read) = run(
         "per-day",
         &[
             (rotated, on("12-15-2026", 1) + &on("12-17-2026", 3)),
@@ -1582,8 +1583,34 @@ fn a_finding_shows_its_hits_per_day() {
     assert!(html.contains("<svg class=\"days\"") && html.contains("2026-12-17: 3 hits"));
     assert!(html.contains("most on 2026-12-17 (3); hatched"));
     assert!(crate::report::to_json(&r).contains("\"per_day\""));
+    // the numbers of the days and those without one add up to the count
+    assert!(html.contains("Hits per day, 2026-12-15 to 2026-12-19"));
+    let bars = r.findings.iter().filter(|f| !f.per_day.is_empty());
+    for f in bars {
+        let days: usize = f.per_day.iter().map(|d| d.count).sum();
+        let all = days + f.earlier_hits + f.later_hits + f.untimed_hits;
+        assert_eq!(all == f.count, f.per_day_unit == "hits", "{}", f.rule_id);
+    }
+    // an entry without a time, and a hit that is more than one line
+    let mut a = read;
+    let k = a.hits.iter().position(|h| h.count == 6).unwrap();
+    let first = a.hits[k].events[0];
+    (a.events[first].utc, a.events[first].local) = (None, None);
+    let html = crate::render::html(&crate::report::build(&a, true));
+    assert!(html.contains("(3), 1 without a time; hatched"));
+    a.hits[k].count = 1;
+    let r = crate::report::build(&a, true);
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.per_day_unit == "lines")
+        .unwrap();
+    assert_eq!((f.count, f.untimed_hits), (1, 1));
+    let html = crate::render::html(&r);
+    assert!(html.contains("Lines per day, ") && html.contains("2026-12-17: 3 lines"));
+    assert!(crate::report::to_json(&r).contains("\"per_day_unit\": \"lines\""));
     // one day is no history
-    let r = run("per-day-one", &[(rotated, on("12-17-2026", 3))]);
+    let (r, _) = run("per-day-one", &[(rotated, on("12-17-2026", 3))]);
     assert!(r.findings.iter().all(|f| f.per_day.is_empty()));
     assert!(!crate::render::html(&r).contains("<svg class=\"days\""));
 }

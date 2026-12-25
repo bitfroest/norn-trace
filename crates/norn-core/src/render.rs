@@ -2204,9 +2204,13 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     if !f.per_day.is_empty() {
         let _ = write!(
             o,
-            "<div class=\"perday\">{}<span class=\"muted\">Hits per day, {}</span></div>",
-            crate::days::svg(&f.per_day),
-            esc(&crate::days::legend(&f.per_day, f.earlier_hits))
+            "<div class=\"perday\">{}<span class=\"muted\">{}, {}</span></div>",
+            crate::days::svg(&f.per_day, f.per_day_unit),
+            crate::days::head(f.per_day_unit),
+            esc(&crate::days::legend(
+                &f.per_day,
+                [f.earlier_hits, f.later_hits, f.untimed_hits]
+            ))
         );
     }
     if let [only] = f.sources.as_slice() {

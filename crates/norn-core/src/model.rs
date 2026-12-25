@@ -254,11 +254,18 @@ pub struct Finding {
     /// Last success of the same thing in the package, if one is recorded.
     pub last_success: Option<String>,
     /// Hits per day over the period of the package, at most its last 60 days;
-    /// empty if it covers one day only or no hit has a time. Hits without a time
-    /// are in none.
+    /// empty if it covers one day only or no hit has a time.
     pub per_day: Vec<DayCount>,
     /// Hits before the first of these days.
     pub earlier_hits: usize,
+    /// Hits after the last of them: a time without a zone can be later than the
+    /// period of the package.
+    pub later_hits: usize,
+    /// Hits without a time, which are in no day.
+    pub untimed_hits: usize,
+    /// What the numbers per day count: "hits", or "lines" if a hit of this finding
+    /// is not one line and they do not add up to `count`.
+    pub per_day_unit: &'static str,
     /// Hits written during a shutdown of Windows, as `assessment` says.
     pub during_shutdown: usize,
     pub codes: Vec<CodeInfo>,

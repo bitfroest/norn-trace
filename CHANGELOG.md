@@ -30,6 +30,10 @@
   the same user is in the package, as before. No shutdown is assumed after a
   crash, with fast startup or hibernation, or where the log is cut off. JSON:
   `during_shutdown` per finding.
+- **Hits that are in no day** stand next to the bar of a finding (#50): "23 without
+  a time", and those before or after the days shown. The bar says "Lines per day"
+  where a hit of the finding is not one line, since the days then do not add up to
+  its count. JSON: `untimed_hits`, `later_hits` and `per_day_unit` per finding.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

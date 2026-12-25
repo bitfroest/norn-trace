@@ -662,7 +662,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         let rating = rating.unwrap_or_else(|| crate::action::rate(r, h));
         let sources = origins(a, &lines, masked);
         let hits: Vec<&Event> = h.events.iter().filter_map(|&i| a.events.get(i)).collect();
-        let (per_day, earlier_hits) = calendar.count(&hits, &read);
+        let per_day = calendar.count(&hits, &read);
         findings.push(Finding {
             rule_id: r.def.id.clone(),
             severity,
@@ -681,8 +681,11 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .or(ev_idx.last())
                 .and_then(|i| fmt_time(a, *i)),
             last_success: h.last_success.and_then(|i| fmt_time(a, i)),
-            per_day,
-            earlier_hits,
+            per_day: per_day.days,
+            earlier_hits: per_day.earlier,
+            later_hits: per_day.later,
+            untimed_hits: per_day.untimed,
+            per_day_unit: crate::days::unit(h.count, h.events.len()),
             during_shutdown: h.during_shutdown,
             codes: code_info,
             source_groups: source_groups(&sources),

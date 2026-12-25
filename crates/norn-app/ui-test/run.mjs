@@ -223,6 +223,24 @@ const tests = {
     eq("stays open", document.querySelector("#restarts details").open, true);
     return bad;
   } },
+  "the bar per day names what is in no day": { run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const days = [["2026-12-01", 2, true], ["2026-12-02", 1, true], ["2026-12-03", 0, false]].map(([date, count, covered]) => ({ date, count, covered }));
+    const f = (more) => ({ rule_id: "R", title: "t", severity: "blocker", severity_reason: "", cause: "c", fix: "f", cause_label: "Cause", refs: [], subject: null, count: 26, first: null, last: null, last_success: null,
+      per_day: days, earlier_hits: 0, later_hits: 0, untimed_hits: 0, per_day_unit: "hits", codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
+      confidence: "probable", confidence_reason: "", gaps: [], assessment: "", action: "yes", effect: "blocks", action_reason: "", group: "action required", ...more });
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), findings: [f({ untimed_hits: 23 }), f({ earlier_hits: 4, later_hits: 5, per_day_unit: "lines" }), f({ per_day: [], untimed_hits: 3 })] });
+    await load("a.zip");
+    await view("findings");
+    MOCK.cmds.open_paths = open;
+    const rows = [...document.querySelectorAll("#finding-list .perday")];
+    eq("bars", rows.map((x) => [x.previousElementSibling.textContent, x.querySelector(".muted").textContent, x.querySelector("title").textContent]), [
+      ["Hits per day", "2026-12-01 to 2026-12-03, most on 2026-12-01 (2), 23 without a time; hatched: its logs do not cover the day", "2026-12-01: 2 hits"],
+      ["Lines per day", "2026-12-01 to 2026-12-03, most on 2026-12-01 (2), 4 before that, 5 after that; hatched: its logs do not cover the day", "2026-12-01: 2 lines"]]);
+    return bad;
+  } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

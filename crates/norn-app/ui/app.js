@@ -526,16 +526,17 @@ function linkRules(html) {
 function perDayHtml(f) {
   const days = f.per_day || [];
   if (!days.length) return "";
+  const unit = f.per_day_unit === "lines" ? "line" : "hit";
   const H = 24, W = 6, max = Math.max(1, ...days.map((d) => d.count));
   const cols = days.map((d, i) => {
     const x = i * W;
     const h = d.count ? Math.max(3, Math.ceil(d.count * H / max)) : 1;
     const bar = d.covered ? `<rect class="${d.count ? "hit" : "none"}" x="${x}" y="${H - h}" width="${W - 1}" height="${h}"/>` : `<path class="nolog" d="M${x} ${H}l${W} -12M${x} 12l${W} -12"/>`;
-    return `<g><title>${esc(d.date)}: ${d.covered ? `${d.count} hit${d.count === 1 ? "" : "s"}` : "no log of this day"}</title>${bar}</g>`;
+    return `<g><title>${esc(d.date)}: ${d.covered ? `${d.count} ${unit}${d.count === 1 ? "" : "s"}` : "no log of this day"}</title>${bar}</g>`;
   }).join("");
   const top = days.reduce((a, d) => d.count > a.count ? d : a, days[0]);
-  const text = `${days[0].date} to ${days[days.length - 1].date}${top.count ? `, most on ${top.date} (${top.count})` : ""}${f.earlier_hits ? `, ${f.earlier_hits} before that` : ""}${days.some((d) => !d.covered) ? "; hatched: its logs do not cover the day" : ""}`;
-  return `<dt>Per day</dt><dd class="perday"><svg class="days" width="${days.length * W}" height="${H}" viewBox="0 0 ${days.length * W} ${H}" role="img" aria-label="Hits per day">${cols}</svg><span class="muted">${esc(text)}</span></dd>`;
+  const text = `${days[0].date} to ${days[days.length - 1].date}${top.count ? `, most on ${top.date} (${top.count})` : ""}${f.earlier_hits ? `, ${f.earlier_hits} before that` : ""}${f.later_hits ? `, ${f.later_hits} after that` : ""}${f.untimed_hits ? `, ${f.untimed_hits} without a time` : ""}${days.some((d) => !d.covered) ? "; hatched: its logs do not cover the day" : ""}`;
+  return `<dt>${unit === "line" ? "Lines per day" : "Hits per day"}</dt><dd class="perday"><svg class="days" width="${days.length * W}" height="${H}" viewBox="0 0 ${days.length * W} ${H}" role="img" aria-label="${unit === "line" ? "Lines per day" : "Hits per day"}">${cols}</svg><span class="muted">${esc(text)}</span></dd>`;
 }
 // findings of the same failed installation stand in the card of the main one
 function partsHtml(f) {
