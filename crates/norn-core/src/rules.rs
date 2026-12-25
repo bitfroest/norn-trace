@@ -120,6 +120,8 @@ pub struct RuleDef {
     pub follows: Option<Follows>,
     /// Later events that show the problem is over; the hit moves to Context.
     pub resolved_by: Option<ResolvedBy>,
+    /// A hit right after such a success is listed as a contradiction.
+    pub contradicted_by: Option<crate::contradict::ContradictedBy>,
     /// The hits are echoes: they matter only when a hit of one of these rules
     /// carries the same code, otherwise they are noise.
     #[serde(default)]
@@ -264,6 +266,7 @@ pub struct Rule {
     pub correlate_re: Option<Regex>,
     pub success_re: Option<Regex>,
     pub success_key_re: Option<Regex>,
+    pub contradicted_not: Option<Regex>,
     pub success_file_re: Option<Regex>,
     pub evidence: Option<Box<crate::evidence::Compiled>>,
 }
@@ -379,10 +382,17 @@ impl Rule {
         let success_key_re = opt(rb.key.as_ref())?;
         let success_file_re = opt(rb.same_file.as_ref())?;
         let evidence = crate::evidence::compile(&def)?;
+        let keyed = success_re.is_some() && success_key_re.is_some();
+        let contradicted_not = (def.contradicted_by.as_ref())
+            .map(|d| crate::contradict::check(d, keyed))
+            .transpose()
+            .map_err(|e| format!("rule {}: {e}", def.id))?
+            .flatten();
         Ok(Rule {
             evidence,
             success_re,
             success_key_re,
+            contradicted_not,
             success_file_re,
             def,
             re,

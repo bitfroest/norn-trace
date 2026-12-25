@@ -316,7 +316,8 @@ source from a time window around each hit into the finding (`correlate`) and
 mark themselves as a probable consequence of an earlier rule (`follows`). They can
 part what the lines show (`observation`) from possible reasons (`hypotheses`), each
 with a pattern that confirms it or rules it out. Only an entry of the same
-operation counts, not one that is merely close in time; the
+operation counts, not one that is merely close in time. Where the package says two
+different things about the same thing, the report shows both with file and line; the
 design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step

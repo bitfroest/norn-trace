@@ -714,6 +714,7 @@
     regex: '(?i)(\[EventID 11\d{3}\] MsiInstaller( \([^)]*\))?: [^\n]*(Error \d{4}|Installation failed|Removal failed|Configuration failed)|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=\d+;)'
     not: '(?i)\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);'
   resolved_by: { regex: '\[EventID 11707\] MsiInstaller|\[EventID 1033\] MsiInstaller( \([^)]*\))?: Data=[^;]*; Data=[^;]*; Data=[^;]*; Data=(0|3010|1641);', key: 'MsiInstaller(?: \([^)]*\))?: Data=(?:Product: )?([^;\n]+?)(?: -- |;)' }
+  contradicted_by: { within: 5, not: '(?i)(Removal|Configuration) failed' }
   cause: "MsiInstaller logged a failed installation: event 11xxx carries the Windows Installer error message number (e.g. Error 1719: Windows Installer service could not be accessed), event 1033 the installation status (e.g. 1603 fatal error). The product name is in the message."
   fix: "Look up the code in the explanation; read the verbose MSI log of the product (MDM: %windir%\\system32\\config\\systemprofile\\AppData\\Local\\mdm\\<ProductCode>.log, IME: %ProgramData%\\Microsoft\\IntuneManagementExtension\\Logs). Error 1719 right after a Hotpatch-Loader error points to HOTPATCH-MSI-C0000099."
   refs:
@@ -821,6 +822,7 @@
     regex: '\[EventID 20\] Microsoft-Windows-WindowsUpdateClient'
     not: '(?i)errorCode=0x80073d02'
   resolved_by: { regex: '(?i)(WuProvider · (Commit|Install): wilActivity\.hresult=0(x0+)?;[^\n]*disposition=succeeded|\[EventID 19\] Microsoft-Windows-WindowsUpdateClient)', key: '(?i)\bupdate(?:Id|Guid)?\s?=?\s?\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' }
+  contradicted_by: { within: 5 }
   code_context: windows-update
   cause: "Windows Update recorded that an update was not installed; the code says at which point. The title of the update stands in each line."
   fix: "Compare with the update history of the device; if the same update fails again, look up the code and read the Windows Update ETL of that time."

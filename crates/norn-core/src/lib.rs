@@ -11,6 +11,7 @@ pub mod cabx;
 pub mod check;
 pub mod codes;
 pub mod collector;
+pub mod contradict;
 pub mod coords;
 pub mod days;
 pub mod etw;

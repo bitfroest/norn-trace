@@ -21,6 +21,14 @@
   Each names its lines with file and line number, also those that rule something
   out: up to three, and how many more there are.
   Severity, state, numbers and exit code do not change.
+- **Contradicting evidence is shown, with file and line of both sides** (#46), in a
+  section of its own in every report and as `contradictions` in the JSON report:
+  the exit code the package wrote against the one the agent got for the same
+  attempt, a failure within minutes after a success of the same thing (rule field
+  `contradicted_by`, so far for updates and for products of the Windows Installer
+  in the event logs), and an error state stored in the registry against the last
+  attempt of the same revision and session. Neither side is preferred. A success
+  after a failure still resolves it and is no contradiction.
 - **Whether the device waits for a restart** (#43), from the facts norn-collect
   notes: RebootPending of Windows servicing, RebootRequired of Windows Update, a
   new computer name, UpdateExeVolatile, Configuration Manager. New rule

@@ -37,6 +37,13 @@ needs a reason in its pull request.
      app overlap, a line belongs to none. The numbers of cases are part of the
      report, so that one confirmed case does not stand for all. The result changes
      neither severity nor `confidence`, which is about `cause`.
+   - Contradictions of the package (`contradict.rs`) are listed with both sides and
+     without a verdict: exit code of the package and of the agent in one attempt, a
+     failure shortly after a success with the same key (`contradicted_by`), and the
+     stored state of an app against its last attempt. The stored state has no time,
+     and the report says so. One that reports an earlier attempt is no
+     contradiction. `check.rs` is something else: it looks for statements of the
+     report itself that do not fit.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

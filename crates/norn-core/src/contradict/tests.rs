@@ -1,0 +1,187 @@
+use crate::evidence::judge_tests::{line, report};
+use crate::report::Report;
+use crate::rules::parse_rules;
+
+const APP: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+const RULE: &str = r"
+- id: T-JOB
+  severity: warning
+  title: A job failed
+  cause: C
+  fix: F
+  match: { regex: 'job=\w+ failed' }
+  resolved_by: { regex: 'job=\w+ done', key: 'job=(\w+)' }
+  contradicted_by: { within: 5, not: 'removal' }
+  tests: { match: ['job=a failed'] }
+";
+
+fn of(log: &[(&str, &str)]) -> Report {
+    let text: String = log.iter().map(|(t, m)| line(20, t, m)).collect();
+    report(RULE, &[("AppWorkload.log", text)])
+}
+/// What, how often and the lines of both sides.
+fn seen(r: &Report) -> Vec<(String, usize, Vec<usize>)> {
+    (r.contradictions.iter())
+        .map(|c| {
+            let lines = c.sides.iter().map(|s| s.line).collect();
+            (c.what.clone(), c.count, lines)
+        })
+        .collect()
+}
+const SAME: &str = "Success and failure of the same thing";
+
+#[test]
+fn a_failure_right_after_a_success_is_shown_with_both_lines() {
+    let r = of(&[("10:00:00", "job=a done"), ("10:05:00", "job=a failed")]);
+    assert_eq!(seen(&r), [(SAME.into(), 1, vec![1, 2])]);
+    let c = &r.contradictions[0];
+    assert_eq!(c.subject.as_deref(), Some("a"));
+    assert_eq!(c.sides[0].file, "AppWorkload.log");
+    let at = r.findings.iter().position(|f| f.rule_id == "T-JOB");
+    assert_eq!(c.findings, [at.unwrap()]);
+    // both sides stand in every report
+    for text in [
+        crate::render::markdown(&r),
+        crate::render::llm(&r),
+        crate::render::html(&r),
+    ] {
+        assert!(text.contains(crate::contradict::TITLE));
+        for s in &c.sides {
+            assert!(
+                text.contains(&format!("{}: {}", s.says, s.place)),
+                "{}",
+                s.place
+            );
+        }
+    }
+}
+
+#[test]
+fn a_later_success_resolves_and_does_not_contradict() {
+    let r = of(&[("10:00:00", "job=a failed"), ("10:01:00", "job=a done")]);
+    assert_eq!(seen(&r), []);
+    let f = r.findings.iter().find(|f| f.rule_id == "T-JOB").unwrap();
+    assert_eq!(f.standing, crate::assess::Standing::Resolved);
+    assert!(!crate::report::to_json(&r).contains("\"contradictions\""));
+}
+
+#[test]
+fn another_thing_another_time_or_a_removal_is_no_contradiction() {
+    for log in [
+        [("10:00:00", "job=b done"), ("10:01:00", "job=a failed")],
+        [("10:00:00", "job=a done"), ("10:05:01", "job=a failed")],
+        [
+            ("10:00:00", "job=a done"),
+            ("10:01:00", "removal job=a failed"),
+        ],
+    ] {
+        let r = of(&log);
+        assert!(r.findings.iter().any(|f| f.rule_id == "T-JOB"));
+        assert_eq!(seen(&r), [], "{log:?}");
+    }
+}
+
+#[test]
+fn a_faulty_contradicted_by_is_refused() {
+    for (from, to, want) in [
+        (
+            "key: 'job=(\\w+)'",
+            "",
+            "needs resolved_by with regex and key",
+        ),
+        ("within: 5", "within: 61", "0 to 60 minutes"),
+        ("'removal'", "'remo(val'", "contradicted_by.not"),
+        ("not: 'removal'", "nor: 'removal'", "nor"),
+    ] {
+        let e = parse_rules(&RULE.replace(from, to)).expect_err(want);
+        assert!(e.contains(want), "{e}");
+    }
+}
+
+fn agent(code: &str, found: &str, day: u32) -> String {
+    let text = if code == "0" { "Success" } else { "Failed" };
+    line(day, "09:59:00", "[Win32App] ..................... Processing user session 1, userId: 00000000-0000-0000-0000-000000000000, userSID:  ..................... ")
+        + &line(day, "10:00:00", &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {APP} and version: 1."))
+        + &line(day, "10:09:00", &format!("[Win32App] lpExitCode {code}"))
+        + &line(day, "10:09:01", &format!("[Win32App] lpExitCode is defined as {text}"))
+        + &line(day, "10:09:02", &format!("[Win32App][ExecutionActionHandler] Handler completed with action status: {text}."))
+        + &line(day, "10:10:00", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: {found}."))
+}
+fn registry(revision: u32, code: &str) -> String {
+    format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\{APP}_{revision}\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{{\\\"EnforcementState\\\":5000,\\\"ErrorCode\\\":{code}}}\"\r\n")
+}
+fn state(log: String, reg: String) -> Report {
+    report(RULE, &[("AppWorkload.log", log), ("ime.reg", reg)])
+}
+
+#[test]
+fn a_stored_state_that_no_attempt_reports_is_shown_with_its_line() {
+    let r = state(agent("0", "Detected", 20), registry(1, "1603"));
+    let what = "Stored state and log do not agree";
+    assert_eq!(seen(&r), [(what.into(), 1, vec![4, 3])], "{:?}", r.apps);
+    let s = &r.contradictions[0].sides;
+    assert_eq!(s[0].place, "ime.reg:4, without a time");
+    assert!(s[0].says.contains("0x00000643") && s[1].says.contains("succeeded"));
+    let r = state(agent("1603", "NotDetected", 20), registry(1, "0"));
+    assert_eq!(seen(&r).len(), 1);
+}
+
+#[test]
+fn a_stored_state_that_fits_or_is_about_something_else_is_none() {
+    for (log, reg) in [
+        (agent("0", "Detected", 20), registry(1, "0")),
+        (agent("1603", "NotDetected", 20), registry(1, "1603")),
+        // another revision
+        (agent("0", "Detected", 20), registry(2, "1603")),
+        // it reports the attempt before
+        (
+            agent("1603", "NotDetected", 19) + &agent("0", "Detected", 20),
+            registry(1, "1603"),
+        ),
+        // the installer succeeded, only the detection did not find the app
+        (agent("0", "NotDetected", 20), registry(1, "0")),
+        // no code at all
+        (agent("0", "Detected", 20), registry(1, "null")),
+    ] {
+        assert_eq!(seen(&state(log, reg.clone())), [], "{reg}");
+    }
+}
+
+/// The toolkit in the folder of the app, a minute before the agent.
+fn toolkit(code: &str) -> String {
+    let l = |t: &str, m: String| line(20, t, &m).replace("AppWorkload", "Contoso_1.0");
+    l("10:02:00", format!("[Initialization] :: Script [C:\\Windows\\IMECache\\{APP}_1\\Deploy-Application.ps1] dot-source invoking"))
+        + &l("10:08:00", format!("[Installation] :: Contoso_1.0 Installation completed with exit code [{code}]."))
+}
+fn both(package: &str, log: String) -> Report {
+    let files = [
+        ("AppWorkload.log", log),
+        (
+            "Contoso_1.0_PSAppDeployToolkit_Install.log",
+            toolkit(package),
+        ),
+    ];
+    report(RULE, &files)
+}
+
+#[test]
+fn package_and_agent_with_opposite_exit_codes_are_shown() {
+    for (package, code, found) in [("1603", "0", "Detected"), ("0", "1603", "NotDetected")] {
+        let r = both(package, agent(code, found, 20));
+        assert_eq!(seen(&r), [("Two results of one run".into(), 1, vec![2, 3])]);
+        let s = &r.contradictions[0].sides;
+        assert!(s[0]
+            .says
+            .ends_with(&format!("package says exit code {package}")));
+        assert!(s[1].says.ends_with(&format!("agent says exit code {code}")));
+    }
+    for (package, log) in [
+        // a restart is a success too, and two failures do not contradict
+        ("3010", agent("0", "Detected", 20)),
+        ("60008", agent("1603", "NotDetected", 20)),
+        // the attempt of another day
+        ("1603", agent("0", "Detected", 21)),
+    ] {
+        assert_eq!(seen(&both(package, log)), [], "{package}");
+    }
+}

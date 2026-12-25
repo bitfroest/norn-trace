@@ -2,6 +2,7 @@
 
 use crate::action::{overview_text, Counted, Group, Need};
 use crate::assess::Standing;
+use crate::contradict;
 use crate::investigate;
 use crate::keyevents::{KeyEvent, Outcome};
 use crate::model::{Finding, Flow, Gap, GapKind, Severity, SourceRef};
@@ -171,6 +172,7 @@ pub fn markdown(r: &Report) -> String {
             let _ = writeln!(o);
         }
     }
+    md_contradictions(&mut o, r);
     md_restarts(&mut o, r, usize::MAX, usize::MAX);
     md_key_events(&mut o, r);
     md_failed_flows(&mut o, r);
@@ -659,6 +661,53 @@ const RESTARTS_LEFT_OUT: &str = "older restarts are not in this list.";
 const LLM_RESTARTS: usize = 10;
 const LLM_UPDATES: usize = 3;
 
+fn md_contradictions(o: &mut String, r: &Report) {
+    if r.contradictions.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## {}\n\n{}\n", contradict::TITLE, contradict::INTRO);
+    for c in &r.contradictions {
+        let _ = writeln!(o, "- **{}**", md_text(&c.head()));
+        for s in &c.sides {
+            let _ = writeln!(o, "  - {}: {}", md_text(&s.says), md_text(&s.place));
+        }
+        let _ = writeln!(o, "  - {}{}", c.text, md_text(&about(r, c)));
+    }
+    let _ = writeln!(o);
+}
+
+/// The rules of the findings a contradiction is about.
+fn about(r: &Report, c: &contradict::Contradiction) -> String {
+    let rules: Vec<&str> = (c.findings.iter())
+        .filter_map(|&i| r.findings.get(i))
+        .map(|f| f.rule_id.as_str())
+        .collect();
+    match rules.is_empty() {
+        true => String::new(),
+        false => format!(" Rules: {}.", rules.join(", ")),
+    }
+}
+
+fn html_contradictions(o: &mut String, r: &Report) {
+    if r.contradictions.is_empty() {
+        return;
+    }
+    let _ = write!(
+        o,
+        "<h2>{}</h2><p>{}</p><ul>",
+        contradict::TITLE,
+        contradict::INTRO
+    );
+    for c in &r.contradictions {
+        let _ = write!(o, "<li><b>{}</b><ul>", esc(&c.head()));
+        for s in &c.sides {
+            let _ = write!(o, "<li>{}: {}</li>", esc(&s.says), esc(&s.place));
+        }
+        let _ = write!(o, "</ul>{}{}</li>", c.text, esc(&about(r, c)));
+    }
+    let _ = write!(o, "</ul>");
+}
+
 fn md_restarts(o: &mut String, r: &Report, max: usize, updates: usize) {
     let p = &r.restarts.pending;
     let _ = writeln!(
@@ -1136,6 +1185,7 @@ pub fn llm(r: &Report) -> String {
     for f in main_findings(r).filter(|f| in_full(f)) {
         md_finding(&mut o, r, f);
     }
+    md_contradictions(&mut o, r);
     md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
@@ -1788,6 +1838,7 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</details>");
     }
 
+    html_contradictions(&mut o, r);
     html_restarts(&mut o, r);
     html_key_events(&mut o, r);
     html_investigate(&mut o, r);

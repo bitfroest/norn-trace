@@ -290,7 +290,7 @@ pub struct Package<'a> {
 
 /// Times are compared only where both stand on the same clock: with a known zone,
 /// or both as the local time of the device.
-fn clock(e: &Event) -> Option<(bool, DateTime<Utc>)> {
+pub(crate) fn clock(e: &Event) -> Option<(bool, DateTime<Utc>)> {
     Some((e.tz == TzBasis::Unknown, e.utc?))
 }
 
@@ -516,9 +516,10 @@ fn near(
 }
 
 mod report;
+pub(crate) use report::place;
 pub use report::{cause_rows, statements, Statements};
 
 #[cfg(test)]
-mod judge_tests;
+pub(crate) mod judge_tests;
 #[cfg(test)]
 mod tests;

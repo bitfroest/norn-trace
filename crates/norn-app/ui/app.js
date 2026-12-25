@@ -575,6 +575,8 @@ function investigateHtml(g) {
   return `<p class="muted">${esc(INVESTIGATE)} ${esc(FULL_LIST)}</p>${g.entries.map((x, k) => fold(`i:${k}:${x.title}`, false, `<b>${esc(x.title)}</b> <span class="muted">${x.count}× · ${esc(x.last || "unknown")}</span><span class="say">${esc(x.why.join("; "))}</span>`,
     `<dl>${investigateFacts(x).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}<dt>Last entry</dt><dd class="mono">${esc(x.example)}</dd></dl>`, "card")).join("")}${more}`;
 }
+// both sides with their place, as in the reports (contradict.rs)
+const contradictionHtml = (c) => `<div class="line"><b>${esc(c.what)}${c.subject ? " – " + esc(c.subject) : ""}</b>${c.count > 1 ? ` <span class="muted">${c.count}×, the last one</span>` : ""}${c.sides.map((s) => `<div>${esc(s.says)}: ${esc(s.place)}</div>`).join("")}<div class="muted">${esc(c.text)}</div></div>`;
 function renderFindings() {
   const out = [];
   const group = (g, n, body) => n ? fold(g.key, g.open, `<span class="gt">${g.title}</span><span class="badge ${g.badge}">${n}</span><span class="muted">${g.note}</span>`, `<div class="grp-body">${body}</div>`, `grp ${g.sev || ""}`) : "";
@@ -589,6 +591,8 @@ function renderFindings() {
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
     failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   findings("check first");
+  const both = report.contradictions || [];
+  out.push(group({ key: "grp:contradict", title: "Contradicting evidence", note: "the package says two different things about the same thing; neither side is preferred", open: true, badge: "w" }, both.length, both.map(contradictionHtml).join("")));
   const look = report.needs_investigation || { entries: [] };
   out.push(group({ key: "grp:norule", title: "Needs investigation", note: "errors without a rule, no findings, effect not known", open: true, badge: "" }, look.entries.length, look.entries.length ? investigateHtml(look) : ""));
   out.push(group({ sev: "blocker", key: "grp:clusters", title: "Repeated errors", note: "error lines without a rule, grouped", open: false, badge: "" }, report.clusters.length,

@@ -218,6 +218,8 @@ pub struct Analysis {
     pub restarts: crate::restarts::Restarts,
     /// Per hit what the entries say about the hypotheses of its rule.
     pub judged: Vec<Option<crate::evidence::Judged>>,
+    /// What the package says in two ways.
+    pub contradictions: Vec<crate::contradict::Found>,
 }
 
 impl Analysis {
@@ -929,6 +931,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     crate::attempts::join_stored(&mut fr.flows, &mut apps);
     flows::rate(&mut fr.flows, package_period(&events).1);
+    let contradictions = crate::contradict::find(&rules, &events, &fr.flows, &apps, &hits);
     phase("states", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);
     // read again later: it may be another text then, and has no address
@@ -982,6 +985,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         pmpc,
         restarts,
         judged,
+        contradictions,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

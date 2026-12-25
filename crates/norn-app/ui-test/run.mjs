@@ -249,12 +249,15 @@ const tests = {
       confidence: "possible", confidence_reason: "", gaps: [], assessment: "", action: "yes", effect: "blocks", action_reason: "", group: "action required", ...more });
     const rows = [["Observation", "<b>seen</b>"], ["Interpretation", "the cause"], ["Confirmed cause in 1 of 2 cases", "disk"], ["Ruled out", "rights"]].map(([label, text]) => ({ label, text }));
     const open = MOCK.cmds.open_paths;
-    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), findings: [f({ statements: { rows } }), f({})] });
+    const contradictions = [{ what: "Two results", subject: "<i>app</i>", count: 2, text: "Not known which.", sides: [{ says: "one", place: "a.log:1" }, { says: "other", place: "b.log:2" }] }];
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), findings: [f({ statements: { rows } }), f({})], contradictions });
     await load("a.zip");
     await view("findings");
     MOCK.cmds.open_paths = open;
     const cards = [...document.querySelectorAll("#finding-list .card")].map((c) => [...c.querySelector("dl").querySelectorAll("dt")].map((t) => `${t.textContent}: ${t.nextElementSibling.textContent}`));
     eq("with hypotheses", cards[0].slice(0, 5), ["Observation: <b>seen</b>", "Interpretation: the cause", "Confirmed cause in 1 of 2 cases: disk", "Ruled out: rights", "Fix: f"]);
+    const both = [...document.querySelectorAll("#finding-list > details")].find((g) => g.querySelector(".gt").textContent === "Contradicting evidence");
+    eq("both sides", both && [both.open, [...both.querySelectorAll(".line > *")].map((x) => x.textContent)], [true, ["Two results – <i>app</i>", "2×, the last one", "one: a.log:1", "other: b.log:2", "Not known which."]]);
     eq("with a cause only", cards[1].slice(0, 2), ["Possible cause: the cause", "Fix: f"]);
     eq("copied", findingFacts(report.findings[0]).split("\n").filter((x) => /^(Obs|Conf)/.test(x)), ["Observation: <b>seen</b>", "Confirmed cause in 1 of 2 cases: disk"]);
     return bad;

@@ -24,6 +24,8 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   follows:                    # optional: mark as probable consequence of earlier rules
     rules: [OTHER-RULE]        #   if one of them hit up to `within` minutes earlier
     within: 180                #   minutes (default 180)
+  contradicted_by: { within: 5, not: '...' } # optional, needs resolved_by with regex and key: a hit up to
+                               #   so many minutes after such a success is listed as contradicting evidence
   resolved_by:                # optional: a later success moves the hit to context
     app: true                  #   the app flow shows success afterwards
     regex: '...'               #   success event, any source

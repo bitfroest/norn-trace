@@ -258,6 +258,9 @@ pub struct Report {
     pub coords: Vec<crate::coords::Coord>,
     pub summary: Summary,
     pub findings: Vec<Finding>,
+    /// Success and failure of the same thing, a stored state against the logs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contradictions: Vec<crate::contradict::Contradiction>,
     pub flows: Vec<Flow>,
     pub clusters: Vec<ClusterOut>,
     pub gaps: Vec<Gap>,
@@ -1147,6 +1150,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .into_iter()
             .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
             .collect(),
+        contradictions: crate::contradict::report(a, masked),
         restarts: crate::restarts::for_report(&a.restarts, &a.events, &|i| fmt_time(a, i), &m, &mp),
         windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),
     };

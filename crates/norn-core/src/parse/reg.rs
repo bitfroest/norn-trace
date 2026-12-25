@@ -7,6 +7,8 @@ pub struct RegValue {
     pub key: String,
     pub name: String,
     pub value: String,
+    /// Line in the file, from 1.
+    pub line: usize,
 }
 
 pub fn parse(text: &str) -> Vec<RegValue> {
@@ -21,7 +23,11 @@ pub fn parse_counted(text: &str, secrets: &mut Hits) -> Vec<RegValue> {
     let mut out = Vec::new();
     let mut key = String::new();
     let mut pending = String::new();
-    for raw in text.lines() {
+    let mut start = 0;
+    for (n, raw) in text.lines().enumerate() {
+        if pending.is_empty() {
+            start = n + 1;
+        }
         let line = raw.trim_end_matches('\r');
         if !pending.is_empty() || line.ends_with('\\') {
             pending.push_str(line.trim_end_matches('\\').trim_start());
@@ -93,6 +99,7 @@ pub fn parse_counted(text: &str, secrets: &mut Hits) -> Vec<RegValue> {
             key: key.clone(),
             name,
             value,
+            line: start,
         });
     }
     out

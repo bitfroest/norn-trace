@@ -1,0 +1,373 @@
+//! What the package says in two ways: success and failure of the same thing, and a
+//! stored state that does not fit the logs. Both sides are named with file and
+//! line. Neither is preferred, and which of them carries more weight is not said.
+//!
+//! A success after a failure is no contradiction: it resolves the failure, as in
+//! `assess.rs`. Not to be confused with `check.rs`, which looks for statements of
+//! the report itself that do not fit together.
+
+use crate::analyze::{Analysis, Hit};
+use crate::assess::{key_of, Standing};
+use crate::evidence::clock;
+use crate::flows::exit_ok;
+use crate::model::{AttemptState, Event, Flow};
+use crate::rules::Rule;
+use crate::state::AppState;
+use crate::users;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Rule field: a hit so soon after a success of the same thing (`resolved_by`)
+/// contradicts it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContradictedBy {
+    /// Minutes between the success and the hit.
+    pub within: i64,
+    /// Hits that are about something else, such as a removal.
+    #[serde(rename = "not")]
+    pub not_regex: Option<String>,
+}
+
+/// What is wrong with the field, if anything.
+pub fn check(d: &ContradictedBy, keyed: bool) -> Result<Option<regex::Regex>, String> {
+    if !keyed {
+        return Err("contradicted_by needs resolved_by with regex and key".into());
+    }
+    if !(0..=60).contains(&d.within) {
+        return Err("contradicted_by.within has to be 0 to 60 minutes".into());
+    }
+    (d.not_regex.as_deref().map(regex::Regex::new).transpose())
+        .map_err(|e| format!("contradicted_by.not: {e}"))
+}
+
+/// One contradiction with indexes, as long as nothing is masked.
+#[derive(Debug, Clone)]
+pub struct Found {
+    what: What,
+    /// App or product.
+    subject: Subject,
+    sides: [Side; 2],
+    /// How often the same is there; the sides are those of the last time.
+    count: usize,
+    /// Rule of the finding it is about.
+    rule: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    ExitCodes,
+    Entries,
+    Stored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Subject {
+    App(String),
+    Named(String),
+}
+
+#[derive(Debug, Clone)]
+struct Side {
+    says: String,
+    at: At,
+}
+
+#[derive(Debug, Clone)]
+enum At {
+    Event(usize),
+    Registry(String, usize),
+}
+
+/// A contradiction as the reports show it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Contradiction {
+    pub what: String,
+    pub subject: Option<String>,
+    pub sides: Vec<Statement>,
+    /// What follows from it, and what does not.
+    pub text: String,
+    pub count: usize,
+    /// Positions of the findings it is about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Statement {
+    pub says: String,
+    pub file: String,
+    /// 0 if not known.
+    pub line: usize,
+    pub time: Option<String>,
+    /// Place, time and text in one line.
+    pub place: String,
+}
+
+pub const TITLE: &str = "Contradicting evidence";
+pub const INTRO: &str = "The package says two different things about the same thing. Neither side is preferred, and the order is no ranking.";
+
+pub fn find(
+    rules: &[Rule],
+    events: &[Event],
+    flows: &[Flow],
+    apps: &[AppState],
+    hits: &[Hit],
+) -> Vec<Found> {
+    let mut out: Vec<Found> = flows.iter().filter_map(exit_codes).collect();
+    out.extend(entries(rules, events, hits));
+    let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
+    out.extend(apps.iter().filter_map(|x| {
+        let id = crate::state::guid_key(&x.id);
+        stored(by_id.get(id.as_str())?, x)
+    }));
+    out
+}
+
+/// One run, two results: the toolkit of the package writes its exit code, and the
+/// agent after it the one it got.
+fn exit_codes(f: &Flow) -> Option<Found> {
+    let mut out: Option<Found> = None;
+    for (n, a) in f.attempts.iter().enumerate() {
+        // where attempts overlap, a line may be about another one
+        let alone = |i: usize| {
+            let others = f.attempts.iter().enumerate();
+            !others
+                .filter(|x| x.0 != n)
+                .any(|(_, b)| (b.first..=b.last).contains(&i))
+        };
+        let steps =
+            || (f.steps.iter()).filter(|s| (a.first..=a.last).contains(&s.event) && alone(s.event));
+        let Some(agent) = steps().filter(|s| s.kind == "exit-code").next_back() else {
+            continue;
+        };
+        let package = steps().filter(|s| s.kind == "psadt-exit" && s.event < agent.event);
+        let Some(package) = package.last() else {
+            continue;
+        };
+        if exit_ok(&package.status) == exit_ok(&agent.status)
+            || users::of_line(f, package.event) != users::of_line(f, agent.event)
+        {
+            continue;
+        }
+        let side = |who: &str, s: &crate::model::FlowStep| Side {
+            says: format!("{who} exit code {}", s.status),
+            at: At::Event(s.event),
+        };
+        out = Some(Found {
+            what: What::ExitCodes,
+            subject: Subject::App(f.id.clone()),
+            sides: [
+                side("the log of the package says", package),
+                side("the agent says", agent),
+            ],
+            count: out.map_or(1, |x| x.count + 1),
+            rule: None,
+        });
+    }
+    out
+}
+
+/// A failure right after a success of the same thing, by the rules that ask for it.
+fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
+    let mut asked: BTreeMap<usize, Vec<&Hit>> = BTreeMap::new();
+    for h in hits {
+        if rules[h.rule].def.contradicted_by.is_some() && h.standing != Standing::Resolved {
+            asked.entry(h.rule).or_default().push(h);
+        }
+    }
+    let mut out: Vec<Found> = Vec::new();
+    for (rule, list) in asked {
+        let r = &rules[rule];
+        let (Some(d), Some(success), Some(key)) =
+            (&r.def.contradicted_by, &r.success_re, &r.success_key_re)
+        else {
+            continue;
+        };
+        let name = |i: usize| key_of(key, &events[i].message);
+        let mut lines: Vec<usize> = (list.iter().flat_map(|h| &h.events).copied())
+            .filter(|&i| !(r.contradicted_not.iter()).any(|x| x.is_match(&events[i].message)))
+            .collect();
+        lines.sort_by_key(|&i| (events[i].utc, i));
+        let names: HashSet<String> = lines.iter().filter_map(|&i| name(i)).collect();
+        let mut done: HashMap<String, Vec<(bool, DateTime<Utc>, usize)>> = HashMap::new();
+        for e in events.iter().filter(|e| success.is_match(&e.message)) {
+            if let (Some(k), Some((zone, t))) = (name(e.idx), clock(e)) {
+                if names.contains(&k) {
+                    done.entry(k).or_default().push((zone, t, e.idx));
+                }
+            }
+        }
+        done.values_mut().for_each(|l| l.sort_unstable());
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for i in lines {
+            let (Some(k), Some((zone, t))) = (name(i), clock(&events[i])) else {
+                continue;
+            };
+            let Some(before) = done.get(&k).and_then(|l| {
+                let n = l.partition_point(|x| *x <= (zone, t, usize::MAX));
+                let x = l[..n].last()?;
+                (x.0 == zone && t - x.1 <= Duration::minutes(d.within)).then_some(x.2)
+            }) else {
+                continue;
+            };
+            let sides = [
+                ("one entry says success", before),
+                ("another says failure", i),
+            ];
+            let sides = sides.map(|(says, i)| Side {
+                says: says.into(),
+                at: At::Event(i),
+            });
+            match at.get(&k) {
+                Some(&n) => {
+                    out[n].count += 1;
+                    out[n].sides = sides;
+                }
+                None => {
+                    at.insert(k.clone(), out.len());
+                    out.push(Found {
+                        what: What::Entries,
+                        subject: Subject::Named(k),
+                        sides,
+                        count: 1,
+                        rule: Some(rule),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The state the registry stores for an app against its last attempt in the logs.
+/// Revision and session have to be the same. A state that fits an attempt is none.
+fn stored(f: &Flow, x: &AppState) -> Option<Found> {
+    let code = x.last_error.filter(|_| x.attempt.is_empty())?;
+    let a = (f.attempts.iter()).rfind(|a| crate::attempts::same_target(a, x))?;
+    let ok = exit_ok(&code.to_string());
+    let differs = match a.state {
+        AttemptState::Succeeded => !ok,
+        // the installer itself failed; if only the detection did, a stored 0 is right
+        AttemptState::Failed => ok && a.result_ok == Some(false),
+        AttemptState::Unknown => false,
+    };
+    if !differs {
+        return None;
+    }
+    let says = match code {
+        0 => "the registry stores no error for it".to_string(),
+        _ => format!("the registry stores error code 0x{code:08X} for it"),
+    };
+    Some(Found {
+        what: What::Stored,
+        subject: Subject::App(f.id.clone()),
+        sides: [
+            Side {
+                says,
+                at: At::Registry(x.file.clone(), x.line),
+            },
+            Side {
+                says: format!("in the log its last attempt {}", a.state.as_str()),
+                at: At::Event(a.ran.unwrap_or(a.last)),
+            },
+        ],
+        count: 1,
+        rule: None,
+    })
+}
+
+impl What {
+    fn title(self) -> &'static str {
+        match self {
+            What::ExitCodes => "Two results of one run",
+            What::Entries => "Success and failure of the same thing",
+            What::Stored => "Stored state and log do not agree",
+        }
+    }
+    fn text(self) -> &'static str {
+        match self {
+            What::ExitCodes => "Which of them is the result of the installation, these lines do not say. Compare the wrapper script of the package and what it returns.",
+            What::Entries => "Whether it was tried again or one of the entries is wrong, they do not say.",
+            What::Stored => "The registry gives no time for its state: it may be older or newer than the attempt in the log.",
+        }
+    }
+}
+
+/// The contradictions for the report, masked like the rest of it.
+pub fn report(a: &Analysis, masked: bool) -> Vec<Contradiction> {
+    let m = |s: &str| match masked {
+        true => a.masker.mask(s),
+        false => s.to_string(),
+    };
+    let side = |s: &Side| match &s.at {
+        At::Event(i) => {
+            let e = crate::report::evidence(a, *i, masked);
+            Statement {
+                says: s.says.clone(),
+                place: crate::evidence::place(&e, true),
+                file: e.file,
+                line: e.line,
+                time: e.time,
+            }
+        }
+        At::Registry(file, line) => {
+            let file = match masked {
+                true => a.masker.mask_path(file),
+                false => file.clone(),
+            };
+            let name = crate::report::file_name(&file);
+            Statement {
+                says: s.says.clone(),
+                place: match line {
+                    0 => format!("{name}, without a time"),
+                    n => format!("{name}:{n}, without a time"),
+                },
+                file: file.clone(),
+                line: *line,
+                time: None,
+            }
+        }
+    };
+    (a.contradictions.iter())
+        .map(|c| {
+            let app =
+                |h: &Hit| matches!(&c.subject, Subject::App(id) if h.subject.as_ref() == Some(id));
+            let failure = match c.sides[1].at {
+                At::Event(i) => i,
+                At::Registry(..) => usize::MAX,
+            };
+            let about = |h: &Hit| match c.rule {
+                Some(r) => h.rule == r && h.events.contains(&failure),
+                None => app(h),
+            };
+            Contradiction {
+                what: c.what.title().into(),
+                subject: Some(m(&match &c.subject {
+                    Subject::App(id) => a.subject_label(id),
+                    Subject::Named(name) => name.clone(),
+                })),
+                sides: c.sides.iter().map(side).collect(),
+                text: c.what.text().into(),
+                count: c.count,
+                findings: (0..a.hits.len()).filter(|&i| about(&a.hits[i])).collect(),
+            }
+        })
+        .collect()
+}
+
+impl Contradiction {
+    /// Heading for every report.
+    pub fn head(&self) -> String {
+        let subject = self.subject.as_ref().map(|s| format!(" – {s}"));
+        let count = match self.count {
+            1 => String::new(),
+            n => format!(" ({n}×, the last one)"),
+        };
+        format!("{}{}{count}", self.what, subject.unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests;

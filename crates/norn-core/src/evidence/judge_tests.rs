@@ -30,11 +30,11 @@ pub(super) const RULE: &str = r"
   tests: { match: ['lpExitCode 1603'] }
 ";
 
-pub(super) fn line(day: u32, time: &str, text: &str) -> String {
+pub(crate) fn line(day: u32, time: &str, text: &str) -> String {
     format!("<![LOG[{text}]LOG]!><time=\"{time}.0000000+000\" date=\"12-{day}-2026\" component=\"AppWorkload\" context=\"\" type=\"1\" thread=\"5\" file=\"\">\n")
 }
 /// One installation that fails, with these lines after its start.
-pub(super) fn run(app: &str, day: u32, hour: u32, inner: &[&str]) -> String {
+pub(crate) fn run(app: &str, day: u32, hour: u32, inner: &[&str]) -> String {
     let at = |m: u32| format!("{hour:02}:{m:02}:00");
     let mut s = line(day, &at(0), &format!("[Win32App][ExecutionActionHandler] Handler invoked with execution type: Install for policy with id: {app} and version: 1."));
     for x in inner {
@@ -53,7 +53,7 @@ fn session(day: u32, time: &str, user: u32) -> String {
     line(day, time, &format!("[Win32App] ..................... Processing user session {user}, userId: 22222222-aaaa-4bbb-8ccc-{user:012}, userSID:  ..................... "))
 }
 
-pub(super) fn report(rules: &str, files: &[(&str, String)]) -> crate::report::Report {
+pub(crate) fn report(rules: &str, files: &[(&str, String)]) -> crate::report::Report {
     static CALL: AtomicUsize = AtomicUsize::new(0);
     let call = CALL.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("norn-evidence-{}-{call}", std::process::id()));

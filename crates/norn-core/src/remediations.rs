@@ -1941,12 +1941,13 @@ mod tests {
         let key = format!("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\SideCarPolicies\\Scripts\\Reports\\{SYSTEM_USER}\\{P1}\\Result");
         let json = format!("{{\"PolicyId\":\"{P1}\",\"UserId\":\"{SYSTEM_USER}\",\"Result\":3,\"ErrorCode\":0,\"PreRemediationDetectScriptOutput\":\"Not compliant: value missing\",\"PreRemediationDetectScriptError\":null,\"RemediationScriptErrorDetails\":\"Set-ItemProperty : Access denied\",\"PostRemediationDetectScriptOutput\":\"Not compliant: value missing\",\"RemediationStatus\":4,\"Info\":{{\"RemediationExitCode\":1,\"FirstDetectExitCode\":1,\"LastDetectExitCode\":1}}}}");
         let reg = vec![
-            RegValue { key: key.clone(), name: "Result".into(), value: json },
+            RegValue { key: key.clone(), name: "Result".into(), value: json, line: 1 },
             // a platform script in the same tree: ignored
             RegValue {
                 key: format!("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\SideCarPolicies\\Scripts\\Execution\\{SYSTEM_USER}\\{P2}"),
                 name: "LastExecution".into(),
                 value: "x".into(),
+                line: 2,
             },
         ];
         let l = build(&[], &reg, &[], &BTreeMap::new());

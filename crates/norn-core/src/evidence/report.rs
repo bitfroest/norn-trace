@@ -185,7 +185,7 @@ fn places(list: &[Evidence], more: usize, quoted: bool) -> String {
     out.join("; ")
 }
 
-fn place(e: &Evidence, quoted: bool) -> String {
+pub(crate) fn place(e: &Evidence, quoted: bool) -> String {
     let at = crate::render::evidence_loc(&e.source);
     if !quoted {
         return at;
