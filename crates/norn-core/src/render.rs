@@ -100,7 +100,20 @@ fn group_of(r: &Report, group: Group) -> Vec<&Finding> {
     main_findings(r).filter(|f| f.group == group).collect()
 }
 
-const PARTS: &str = "Also reported for this failed installation";
+/// What stands in front of the findings that belong to `f`.
+fn parts_title(f: &Finding) -> &'static str {
+    match f.components.is_empty() {
+        true => "Also reported for this failed installation",
+        false => "Also a finding of its own",
+    }
+}
+
+/// The groups a finding stands on, a line for each.
+fn md_components(o: &mut String, f: &Finding, indent: &str) {
+    for c in &f.components {
+        let _ = writeln!(o, "{indent}- {}", md_text(&c.text));
+    }
+}
 
 /// Markdown: suitable as ticket text.
 pub fn markdown(r: &Report) -> String {
@@ -1132,10 +1145,12 @@ fn md_short(o: &mut String, r: &Report, f: &Finding) {
         md_text(&f.assessment),
         md_text(&action_text(f))
     );
+    md_components(o, f, "  ");
     for x in parts(r, f) {
         let _ = writeln!(
             o,
-            "  - {PARTS}: {} (`{}`, {}×)",
+            "  - {}: {} (`{}`, {}×)",
+            parts_title(f),
             md_text(&x.title),
             x.rule_id,
             x.count
@@ -1144,10 +1159,11 @@ fn md_short(o: &mut String, r: &Report, f: &Finding) {
 }
 
 /// A finding that belongs to the one above it: what it says, without the links.
-fn md_part(o: &mut String, f: &Finding) {
+fn md_part(o: &mut String, main: &Finding, f: &Finding) {
     let _ = writeln!(
         o,
-        "\n**{PARTS}: {}** · {} · {} · Rule `{}` · {}× · {} to {}\n",
+        "\n**{}: {}** · {} · {} · Rule `{}` · {}× · {} to {}\n",
+        parts_title(main),
         md_text(&f.title),
         f.severity.as_str(),
         f.standing.as_str(),
@@ -1189,6 +1205,10 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
     );
     if !f.assessment.is_empty() {
         let _ = writeln!(o, "{}\n", md_text(&f.assessment));
+    }
+    if !f.components.is_empty() {
+        md_components(o, f, "");
+        let _ = writeln!(o);
     }
     let _ = writeln!(
         o,
@@ -1247,7 +1267,7 @@ fn md_finding(o: &mut String, r: &Report, f: &Finding) {
         md_evidence(o, f);
     }
     for x in parts(r, f) {
-        md_part(o, x);
+        md_part(o, f, x);
     }
     if !f.refs.is_empty() {
         let _ = writeln!(o, "\nReferences: {}", f.refs.join(", "));
@@ -1478,7 +1498,7 @@ main{padding:20px 28px;max-width:1400px}
 h2{font-size:16px;margin:28px 0 10px;border-bottom:1px solid var(--line);padding-bottom:4px}
 .verdict{font-size:16px;font-weight:600;padding:14px 16px;border-radius:8px;background:var(--card);border:1px solid var(--line)}
 .verdict.b{border-left:6px solid var(--blk)}.verdict.w{border-left:6px solid var(--wrn)}.verdict.o{border-left:6px solid var(--ok)}.verdict.n{border:2px solid var(--blk)}
-.overview{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0}.overview b{font-size:16px}.todo{margin:4px 0 8px}
+.overview{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0}.overview b{font-size:16px}.todo{margin:4px 0 8px}ul.groups{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
 .kpis{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:110px}
 .kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
@@ -2111,6 +2131,11 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
             link_rules(&esc(&f.assessment))
         );
     }
+    if !f.components.is_empty() {
+        let line = |c: &crate::together::ComponentOut| format!("<li>{}</li>", esc(&c.text));
+        let lines: String = f.components.iter().map(line).collect();
+        let _ = write!(o, "<ul class=\"groups\">{lines}</ul>");
+    }
     let _ = write!(o, "<p class=\"todo\">{}</p>", esc(&action_text(f)));
     let _ = write!(
         o,
@@ -2197,7 +2222,8 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     if !f.parts.is_empty() {
         let _ = write!(
             o,
-            "<details open><summary>{PARTS} ({})</summary>",
+            "<details open><summary>{} ({})</summary>",
+            parts_title(f),
             f.parts.len()
         );
         for x in parts(r, f) {

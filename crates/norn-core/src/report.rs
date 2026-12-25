@@ -39,7 +39,8 @@ pub struct Summary {
     /// The same findings by what has to be done; empty groups and noise are
     /// left out.
     pub overview: Vec<Counted>,
-    /// Findings that belong to a main finding (the same failed installation) and
+    /// Findings that belong to a main finding (the same failed installation, or a
+    /// finding that stands on their entries) and
     /// are in none of the numbers above.
     pub belonging: usize,
     pub flows: usize,
@@ -511,6 +512,16 @@ pub fn source_line(f: &Finding) -> String {
     l.join("; ")
 }
 
+/// The first origins of a group of entries, the others counted.
+fn place(list: &[SourceRef]) -> String {
+    const NAMED: usize = 2;
+    let mut l: Vec<String> = list.iter().take(NAMED).map(origin_text).collect();
+    if list.len() > NAMED {
+        l.push(format!("{} more", list.len() - NAMED));
+    }
+    l.join("; ")
+}
+
 /// One-line text of an origin for reports and the console:
 /// "IntuneManagementExtension.log:12, 40 (3×)".
 pub fn origin_text(s: &SourceRef) -> String {
@@ -610,6 +621,12 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             p
         };
         let mut pick = pick;
+        // every group is worth its line
+        for i in crate::together::evidence(h) {
+            if !pick.contains(&i) {
+                pick.push(i);
+            }
+        }
         pick.extend(h.proof);
         pick.extend(&h.also[h.also.len().saturating_sub(MAX_ALSO)..]);
         let mut codes_found: Vec<u32> = Vec::new();
@@ -690,7 +707,13 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             confidence,
             confidence_reason,
             gaps,
-            cause_label: confidence.cause_label().into(),
+            cause_label: match h.components.is_empty() {
+                true => confidence.cause_label().into(),
+                false => "Root cause".into(),
+            },
+            components: crate::together::lines(h, &|i| fmt_time(a, i), &|list| {
+                place(&origins(a, list, masked))
+            }),
             assessment: if h.note.is_empty() {
                 r.def.reason.clone()
             } else {

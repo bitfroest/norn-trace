@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- **Rules for entries that count only together** (#42): with `together:` a rule
+  lists groups of evidence of several components. Enough different groups within a
+  time window, for the same user, are one finding with a line per group and its
+  place. It is at most a warning, never more than "possible", and says that the
+  root cause is not established. Entries without a certain time or user do not
+  count, the finding says how many. The single findings stay and are not counted
+  twice. A faulty rule is refused with the reason. JSON: `components` per finding,
+  only where there are any; `belongs_to` also names such a finding.
 - **What a finding does and whether it needs action** (#69), next to its severity:
   `effect` on the device (none, limited, blocks) and `action` (yes, no, check
   first) with the reason in one sentence. Both follow from the rule and the state

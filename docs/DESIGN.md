@@ -22,6 +22,18 @@ needs a reason in its pull request.
      rules when one of them hit up to `within` minutes before it.
    - `rank`: order within a severity, so a root cause is listed before its
      consequences.
+   - `together` (`together.rs`): instead of a line match, groups of evidence that
+     mean something only when enough different ones stand within a time window, for
+     the same user. One finding with a line per group. Closeness in time is no
+     cause, so the finding is at most a warning, never more than "possible", and
+     says that the root cause is not established. Only entries with a certain time
+     and a known user count: the user the record itself names (`UserID`), else the
+     only one signed in at that time by the event log. The finding tells how many
+     entries it left out and why. Entries while nobody was signed in, or while
+     something of `only_while` was missing, do not count. The findings of the single
+     entries stay and are not counted once more (`belongs_to`). Both fields are
+     taken while the file is read; only blocks that can hold them are decoded a
+     second time, the events are not kept twice.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

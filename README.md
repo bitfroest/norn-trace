@@ -313,7 +313,9 @@ install/scan/download failures with their result code, USO errors, Autopilot
 and MDM errors, failed CSP commands and events lost while tracing. See [docs/RULES.md](docs/RULES.md).
 Rules can name the affected thing (`subject`), pull related events of any
 source from a time window around each hit into the finding (`correlate`) and
-mark themselves as a probable consequence of an earlier rule (`follows`); the
+mark themselves as a probable consequence of an earlier rule (`follows`). A rule
+of the kind `together` lists groups of evidence that count only when several of
+them stand within a time window for the same user; it never claims a cause. The
 design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step

@@ -485,6 +485,7 @@ function findingFacts(f) {
   const l = [`${sevLabel(f.severity)}: ${f.title}${f.subject ? " – " + f.subject : ""}`,
     actionText(f),
     ...(f.assessment ? [f.assessment] : []),
+    ...(f.components || []).map((c) => `- ${c.text}`),
     `State: ${f.standing} · evidence: ${f.confidence} (${f.confidence_reason})`,
     ...(f.gaps.length ? [`Gaps: ${f.gaps.join("; ")}`] : []),
     `Rule: ${f.rule_id} · ${f.count}× · ${f.first || "?"} – ${f.last || "?"}`];
@@ -537,11 +538,14 @@ function perDayHtml(f) {
   const text = `${days[0].date} to ${days[days.length - 1].date}${top.count ? `, most on ${top.date} (${top.count})` : ""}${f.earlier_hits ? `, ${f.earlier_hits} before that` : ""}${days.some((d) => !d.covered) ? "; hatched: its logs do not cover the day" : ""}`;
   return `<dt>Per day</dt><dd class="perday"><svg class="days" width="${days.length * W}" height="${H}" viewBox="0 0 ${days.length * W} ${H}" role="img" aria-label="Hits per day">${cols}</svg><span class="muted">${esc(text)}</span></dd>`;
 }
-// findings of the same failed installation stand in the card of the main one
+// the groups a finding stands on, a line for each (together.rs)
+const groupsHtml = (f) => (f.components || []).length ? `<ul class="groups">${f.components.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>` : "";
+// findings of the same failed installation stand in the card of the main one, and
+// those whose entries a joint one stands on
 function partsHtml(f) {
   const parts = f.parts || [];
   if (!parts.length) return "";
-  return `<div class="muted">Also reported for this failed installation:</div>${parts.map((i) => findingCard(report.findings[i], i)).join("")}`;
+  return `<div class="muted">${(f.components || []).length ? "Also a finding of its own" : "Also reported for this failed installation"}:</div>${parts.map((i) => findingCard(report.findings[i], i)).join("")}`;
 }
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}${f.belongs_to ? "|" + f.belongs_to.rule_id : ""}`;
@@ -554,7 +558,7 @@ function findingCard(f, i) {
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `<div class="todo">${esc(actionText(f))}</div><dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
+  const body = `${groupsHtml(f)}<div class="todo">${esc(actionText(f))}</div><dl><dt>${esc(f.cause_label)}</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}
     ${partsHtml(f)}`;

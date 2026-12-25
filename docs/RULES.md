@@ -57,6 +57,29 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
     context: user              # optional: system | user | elevated | not-elevated: who ran it; lines of an
                                #   app attempt or remediation run that names no account are no hits, but a gap
   # or instead of match: detector: <built-in detector>
+  # or instead of match: entries of several components that count only together. Such a rule is a
+  # warning or context with confidence possible; what stands close together in time is no cause.
+  together:
+    at_least: 2                # different groups that have to stand together (default 2)
+    within: 60                 # minutes from the first to the last of them (default 60, at most 1440)
+    user:                      # optional: all of it is about the same user. An entry that names its user is
+                               #   about this one, any other about the only user signed in at that time;
+                               #   without either it does not count, and the finding says so
+      name: a signed-in user   #   what is there, for the sentence
+      source: '^evtx:system'   #   the event log that says who came and went
+      provider: Microsoft-Windows-Winlogon
+      begin: [7001]            #   event IDs; a start of Windows ends it, too
+      end: [7002]
+      field: UserSid           #   the field that names the user by SID
+    only_while: []             # optional: a list of the same form; an entry does not count while the thing is
+                               #   known to be missing (nobody signed in rules an entry out by itself)
+    groups:                    # one line per group in the finding
+      - name: "..."
+        rules: [OTHER-RULE]    #   the hits of these rules, unless resolved, noise or unsure; or:
+        match: { regex: '...', source: '...' } # the same fields as `match` above
+        codes: [0x80070005]    #   optional, with match: only entries with one of these codes
+        before_sign_in: 2      #   optional: an entry up to so many minutes before a sign-in is about this user
+        tests: { match: ['...'], no_match: ['...'], source: 'evtx:system' }
   cause: "..."
   fix: "..."
   refs: [https://...]

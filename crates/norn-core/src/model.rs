@@ -281,6 +281,10 @@ pub struct Finding {
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,
+    /// The groups of a finding that stands on several of them, see
+    /// [`crate::together`]; left out for every other finding.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<crate::together::ComponentOut>,
     /// What it does to the device: none, limited, blocks or unknown.
     pub effect: crate::action::Effect,
     /// Whether somebody has to do something: yes, no or check first.
@@ -289,7 +293,8 @@ pub struct Finding {
     pub action_reason: String,
     /// Group of the overview, from `action` and `standing`.
     pub group: crate::action::Group,
-    /// The main finding of the same failed installation; none if this is a main
+    /// The main finding of the same failed installation, or the one that stands on
+    /// all entries of this one ([`crate::together`]); none if this is a main
     /// finding itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub belongs_to: Option<BelongsTo>,

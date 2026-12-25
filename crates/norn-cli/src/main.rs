@@ -451,6 +451,9 @@ fn run_analyze(
             if !f.assessment.is_empty() {
                 println!("      {}", f.assessment);
             }
+            for c in &f.components {
+                println!("      - {}", c.text);
+            }
             if !f.sources.is_empty() {
                 println!("      source: {}", report::source_line(f));
             }
