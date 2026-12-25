@@ -2212,6 +2212,92 @@ fn packages_of_two_devices_keep_their_offsets() {
     }
 }
 
+/// A long line is masked before a report shortens it: of a name that is cut in two
+/// the rest would stay (#143).
+#[test]
+fn long_lines_are_masked_before_they_are_cut() {
+    let rec = |m: &str, s: usize| {
+        format!("<![LOG[{m}]LOG]!><time=\"10:00:{s:02}.0000000\" date=\"12-20-2026\" component=\"X\" context=\"\" type=\"3\" thread=\"5\" file=\"\">\r\n")
+    };
+    // the name begins five letters before the place; the heads differ, or the lines
+    // are one repeated error
+    let at = |n: usize| {
+        let head = format!(
+            "KB5000001 {} failed ",
+            if n == 400 { "row" } else { "text" }
+        );
+        format!("{head}{} wwolfgang done", "x".repeat(n - 6 - head.len()))
+    };
+    let log = [
+        rec("user name is CORP\\wwolfgang", 0),
+        rec("[Win32App] lpExitCode 1603", 1),
+        rec(&at(400), 2),
+        rec(&at(1200), 3),
+        rec(&at(300), 4),
+    ]
+    .concat();
+    let input = tmp("masked-then-cut").join("d.zip");
+    std::fs::write(
+        &input,
+        zip_with(&[("Logs/AppWorkload.log", log.into_bytes())]),
+    )
+    .unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![input],
+        ..Default::default()
+    })
+    .unwrap();
+    let parts = |masked: bool| {
+        let r = checked_report(&a, masked);
+        let with = |l: Vec<String>| {
+            let text = |t: String| t.find("KB5000001").map(|n| t[n..].to_string());
+            l.into_iter().filter_map(text).collect()
+        };
+        let texts: [(&str, usize, Vec<String>); 4] = [
+            (
+                "evidence",
+                1200,
+                with(r.clusters.iter().map(|c| c.example.text.clone()).collect()),
+            ),
+            (
+                "timeline",
+                400,
+                with(r.timeline.iter().map(|t| t.text.clone()).collect()),
+            ),
+            (
+                "window",
+                400,
+                with(r.windows.iter().flat_map(|w| w.rows.clone()).collect()),
+            ),
+            ("kb", 300, with(r.kbs.iter().map(|k| k.4.clone()).collect())),
+        ];
+        texts
+    };
+    let cut_names = |masked: bool| {
+        let all = parts(masked);
+        let cut = |l: &[String]| l.iter().any(|t| t.ends_with(" wwolf"));
+        all.map(|(name, _, l)| (name, cut(&l)))
+    };
+    // without masking the name is cut there, or this test says nothing
+    for (name, cut) in cut_names(false) {
+        assert!(cut, "{name}");
+    }
+    let left: Vec<&str> = (cut_names(true).iter())
+        .filter(|(_, cut)| *cut)
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(left.is_empty(), "a part of the name is left: {left:?}");
+    for (name, max, l) in parts(true) {
+        assert!(!l.iter().any(|t| t.contains("wwolf")), "{name}");
+        for t in l {
+            assert!(t.chars().count() <= max, "{name}: {}", t.len());
+            // a placeholder is whole or gone
+            let open = t.rfind('<').map_or("", |n| &t[n..]);
+            assert!(open.is_empty() || open.contains('>'), "{name}: {open}");
+        }
+    }
+}
+
 /// "Repeated errors" show a line with its numbers replaced. The names in it
 /// are masked like everywhere else, also names that end in a number.
 #[test]

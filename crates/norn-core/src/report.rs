@@ -536,7 +536,11 @@ pub fn origin_text(s: &SourceRef) -> String {
 
 pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
     let e = &a.events[idx];
-    let text: String = crate::model::cut(e.text(masked), 1200);
+    // masked first: a name that is cut in two is no longer found
+    let text = match masked {
+        true => a.masker.mask(e.text(true)),
+        false => e.text(false).to_string(),
+    };
     Evidence {
         event: idx,
         file: if masked {
@@ -547,7 +551,7 @@ pub fn evidence(a: &Analysis, idx: usize, masked: bool) -> Evidence {
         line: e.line,
         time: fmt_time(a, idx),
         source: origin(a, idx, masked),
-        text: if masked { a.masker.mask(&text) } else { text },
+        text: crate::model::cut(&text, 1200),
     }
 }
 
@@ -843,7 +847,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .flatten()
                 .map(|id| m(&a.subject_label(&id)))
                 .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
-            text: m(&crate::model::cut(first_line(e.text(masked)), 400)),
+            text: crate::model::cut(&m(first_line(e.text(masked))), 400),
             rule: s.as_ref().map(|(_, id)| id.clone()),
         });
     }
@@ -1144,7 +1148,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         pmpc: a.pmpc.for_report(&|i| fmt_time(a, i), &m, &mv, &mp),
         kbs: crate::state::kb_mentions(&a.events, a.tz.local_only)
             .into_iter()
-            .map(|(k, n, f, l, ex)| (k, n, f, l, m(&ex)))
+            .map(|(k, n, f, l, ex)| (k, n, f, l, crate::model::cut(&m(&ex), 300)))
             .collect(),
         restarts: crate::restarts::for_report(&a.restarts, &a.events, &|i| fmt_time(a, i), &m, &mp),
         windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),

@@ -186,11 +186,13 @@
 ### Fixed
 - LLM export at its size limit: *Completeness of the package* and *Gaps* stood at the
   end and were cut off. They always stay now; the rows of the timelines around the
-  blockers make room and are counted. Gaps that alone would take more than half of the
-  export are listed up to there and counted. The limit holds for the whole text with
+  blockers make room and are counted. Gaps that alone would take more than half of it
+  are then listed up to there and counted. The limit holds for the whole text with
   its notes (#142).
-- The example of an entry in *Unmatched errors* is masked before it is shortened, as in
-  *Needs investigation* (#143).
+- Long texts are masked before they are shortened, as in *Needs investigation*: the
+  example of an entry in *Unmatched errors*, the evidence, the timeline, the rows around
+  a blocker, the examples of KB numbers, the errors of Patch My PC runs and the rows of
+  the lists in the window (#143).
 - The marks in the bar beside the text of the Explorer sit at the height of their
   rows. All of them lay on top of each other at the upper end, because the policy of
   the window drops style attributes in HTML. They also stay right when the file was

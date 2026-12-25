@@ -406,7 +406,7 @@ fn evlog_query(
                     r.file.clone()
                 },
                 record: r.record,
-                text: mask(&cut(r.text(s.masked), ROW_TEXT)),
+                text: row_text(r.text(s.masked), ROW_TEXT, &mask),
             }
         })
         .collect();
@@ -558,16 +558,22 @@ fn level_str(l: Level) -> &'static str {
     }
 }
 
-fn cut(s: &str, max: usize) -> String {
+/// The first line of `s` for a row of a list, at most `max` bytes. Masked first:
+/// a name that is cut in two is no longer found.
+fn row_text(s: &str, max: usize, mask: &dyn Fn(&str) -> String) -> String {
     let first = s.lines().next().unwrap_or("");
+    let first = mask(first);
     if first.len() <= max {
-        return first.to_string();
+        return first;
     }
     let mut end = max;
     while !first.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", &first[..end])
+    // a placeholder stays whole or goes
+    let mut row = norn_core::model::cut(&first, first[..end].chars().count());
+    row.push('…');
+    row
 }
 
 fn refilter(s: &mut Session, q: &Query) {
@@ -640,7 +646,7 @@ fn log_query(state: State<'_, AppState>, q: Query) -> Result<Page, String> {
                 e.file.clone()
             },
             line: e.line,
-            text: mask(&cut(e.text(s.masked), ROW_TEXT)),
+            text: row_text(e.text(s.masked), ROW_TEXT, &mask),
         })
         .collect();
     Ok(Page {
@@ -942,9 +948,23 @@ mod tests {
 
     #[test]
     fn cut_keeps_first_line_and_char_boundary() {
-        assert_eq!(cut("a\nb", 10), "a");
+        let row = |s: &str, max| row_text(s, max, &|t: &str| t.to_string());
+        assert_eq!(row("a\nb", 10), "a");
         let s = "ä".repeat(10);
-        assert!(cut(&s, 5).ends_with('…'));
+        assert_eq!(row(&s, 5), "ää…");
+        assert_eq!(row(&s, 20), s);
+    }
+
+    /// Cut off first, a name loses its end and is no longer found (#143).
+    #[test]
+    fn a_row_is_masked_before_it_is_cut() {
+        let mask = |s: &str| s.replace("Kim", "<user-1>");
+        for fill in 0..30 {
+            let row = row_text(&format!("{}Kim done", "x".repeat(fill)), 20, &mask);
+            assert!(!row.contains("K") && !row.ends_with("<…"), "{row}");
+            assert_eq!(row.contains('<'), row.contains("<user-1>"), "{row}");
+            assert!(row.len() <= 20 + '…'.len_utf8(), "{row}");
+        }
     }
 
     /// A command that is not `async` runs on the main thread; one that waits
