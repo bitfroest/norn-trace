@@ -1,10 +1,26 @@
 //! How certain a statement of the report is: what the time of an entry rests on,
-//! and whether a file ends in the middle of an entry.
+//! whether a file ends in the middle of an entry, and whether the order a finding
+//! rests on can be told at all.
+//!
+//! An order is open only between two entries on different clocks (the zone of one is
+//! known, that of the other is not) that stand no further apart than a zone can move
+//! them. Within one file the lines have their order. Two times without a zone are
+//! both the local time of the device, as everywhere in the analysis, see
+//! `evidence::clock`.
 
-use crate::model::{Event, Gap, GapKind, TzBasis};
+use crate::analyze::{Analysis, Hit};
+use crate::evidence::clock;
+use crate::model::{cut, Event, Gap, GapKind, TzBasis};
+use crate::render::evidence_loc;
+use chrono::Duration;
 use regex::Regex;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
+
+/// A local time taken for UTC can be off by so many hours: the zones of the world go
+/// from UTC-12:00 to UTC+14:00.
+pub const ZONE_SPAN_HOURS: i64 = 14;
 
 // ---- the time of an entry
 
@@ -147,6 +163,89 @@ impl CutEnd {
             impact: impact.into(),
         }
     }
+}
+
+// ---- the order of two entries
+
+/// Which of two entries came first cannot be told.
+pub(crate) fn open_order(a: &Event, b: &Event) -> bool {
+    let (Some((x, s)), Some((y, t))) = (clock(a), clock(b)) else {
+        return false;
+    };
+    x != y && a.file != b.file && (s - t).abs() <= Duration::hours(ZONE_SPAN_HOURS)
+}
+
+/// The finding says something about the order of an entry of its own and another one,
+/// which holds if one of these pairs is as it looks. Noted if none is certain.
+pub(crate) fn rest_on(events: &[Event], h: &mut Hit, pairs: &[(usize, usize)]) {
+    let open = |p: &(usize, usize)| open_order(&events[p.0], &events[p.1]);
+    if pairs.iter().all(open) {
+        doubt(events, h, pairs);
+    }
+}
+
+/// The finding says that something is not there before or after an entry of its own:
+/// each of these pairs could show otherwise. The closest open one is noted.
+pub(crate) fn doubt(events: &[Event], h: &mut Hit, pairs: &[(usize, usize)]) {
+    let open = pairs
+        .iter()
+        .copied()
+        .filter(|p| open_order(&events[p.0], &events[p.1]));
+    if let Some(p) = open.min_by_key(|p| apart(events, *p)) {
+        h.open_order.push(p);
+    }
+}
+
+fn apart(events: &[Event], (a, b): (usize, usize)) -> Option<Duration> {
+    Some((events[a].utc? - events[b].utc?).abs())
+}
+
+/// Longest name of a place in the sentence.
+const MAX_PLACE: usize = 160;
+
+/// What a finding says about an order that cannot be told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UncertainOrder {
+    /// The sentence, which stands at the end of `assessment` as well.
+    pub text: String,
+    /// How many pairs of entries it is about.
+    pub pairs: usize,
+    /// The pair in the sentence: the entry without a known zone, the other one.
+    pub events: [usize; 2],
+}
+
+pub fn uncertain_order(a: &Analysis, h: &Hit, masked: bool) -> Option<UncertainOrder> {
+    // a finding that was split keeps the pairs of its own lines
+    let own: BTreeSet<usize> = h.lines().collect();
+    let mut pairs = h.open_order.clone();
+    pairs.retain(|p| own.contains(&p.0));
+    pairs.sort_unstable();
+    pairs.dedup();
+    let (x, y) = (pairs.iter().copied()).min_by_key(|p| apart(&a.events, *p))?;
+    let events = match a.events[x].tz {
+        TzBasis::Unknown => [x, y],
+        _ => [y, x],
+    };
+    let [first, second] = events.map(|i| {
+        let at = cut(
+            &evidence_loc(&crate::report::origin(a, i, masked)),
+            MAX_PLACE,
+        );
+        format!(
+            "{at} ({})",
+            crate::report::fmt_time(a, i).unwrap_or_default()
+        )
+    });
+    let more = match pairs.len() - 1 {
+        0 => String::new(),
+        1 => "; the same goes for 1 more pair".into(),
+        n => format!("; the same goes for {n} more pairs"),
+    };
+    Some(UncertainOrder {
+        text: format!("Which of these two entries came first is not certain, because the time zone of the first one is not known: {first} and {second}{more}."),
+        pairs: pairs.len(),
+        events,
+    })
 }
 
 #[cfg(test)]

@@ -211,6 +211,16 @@ needs a reason in its pull request.
   lowers the findings that rest on it, and one entry that was just being written is no
   reason for that. Archives and files that cannot be read have their own gaps
   (`input.rs`); another gap about the same file wins.
+- **Order of two entries.** Where a mechanism draws something from the order of two
+  entries it hands the pairs to `rest_on` (one of them is enough for the statement: a
+  success, a restart, something near) or to `doubt` (the statement is that there is
+  none). `Hit::open_order` keeps the pairs that cannot be told, `uncertain_order` makes
+  one sentence of them, which ends `assessment` and so stands in every output. A pair is
+  open if one side has a known zone and the other not, they are from two files and at
+  most `ZONE_SPAN_HOURS` apart; `restarts/needed.rs` uses the same number. Two times
+  without a zone are both the local time of the device and count as comparable, as in
+  `evidence::clock`: a package without any zone would otherwise doubt every finding. The
+  sentence changes nothing else: the finding keeps severity, state and confidence.
 
 ## App attempts (IME Win32/WinGet apps)
 

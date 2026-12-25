@@ -670,6 +670,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
         let (confidence, confidence_reason) =
             crate::assess::with_gaps(crate::assess::confidence(r, h), &gaps);
+        let uncertain_order = crate::certainty::uncertain_order(a, h, masked);
+        let mut assessment = match h.note.is_empty() {
+            true => r.def.reason.clone(),
+            false => m(&h.note),
+        };
+        if let Some(x) = &uncertain_order {
+            let blank = if assessment.is_empty() { "" } else { " " };
+            assessment.push_str(&format!("{blank}{}", x.text));
+        }
         let rating = h.rating.clone();
         let rating = rating.unwrap_or_else(|| crate::action::rate(r, h));
         let sources = origins(a, &lines, masked);
@@ -710,11 +719,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             gaps,
             cause_label: confidence.cause_label().into(),
             statements: crate::evidence::statements(a, h, a.judged[at].as_ref(), &ev_idx, masked),
-            assessment: if h.note.is_empty() {
-                r.def.reason.clone()
-            } else {
-                m(&h.note)
-            },
+            assessment,
+            uncertain_order,
             effect: rating.effect,
             action: rating.need,
             action_reason: m(&rating.why),

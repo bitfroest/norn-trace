@@ -239,7 +239,9 @@ All sources are put on one UTC timeline. The device offset is taken from logs
 that state it (PSADT, ConfigMgr bias, `+0100` suffixes) or from the log of
 norn-collect; otherwise times are
 marked as having no time-zone reference and a gap is reported. A file that ends in the
-middle of its last entry is a gap as well, with the line. Backward jumps of more than
+middle of its last entry is a gap as well, with the line. A finding that rests on the
+order of two entries says so if the zone of one of them is not known and they are close
+enough for it to matter; `uncertain_order` in the JSON report has the pair. Backward jumps of more than
 90 minutes inside one log are reported as time jumps (files that are not
 chronological at all are skipped). Future timestamps are flagged.
 

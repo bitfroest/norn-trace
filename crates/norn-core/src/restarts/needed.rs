@@ -7,6 +7,7 @@
 
 use crate::analyze::Hit;
 use crate::assess::Boots;
+use crate::certainty::ZONE_SPAN_HOURS;
 use crate::flows;
 use crate::installs::{self, Attempts};
 use crate::model::{Event, Flow, TzBasis};
@@ -129,8 +130,10 @@ pub fn hits(
     }
     let last = Boots::of(events).starts.last().copied();
     let open = |e: &Event| {
-        // a local time taken for UTC can be off by this much
-        let unsure = Duration::hours(if e.tz == TzBasis::Unknown { 14 } else { 0 });
+        let unsure = Duration::hours(match e.tz {
+            TzBasis::Unknown => ZONE_SPAN_HOURS,
+            _ => 0,
+        });
         e.utc.is_some_and(|t| last.is_none_or(|b| b <= t - unsure))
     };
     let mut lines: BTreeMap<usize, Option<String>> = BTreeMap::new();

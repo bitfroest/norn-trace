@@ -246,7 +246,9 @@ es aus Logs, die ihn angeben (PSADT, ConfigMgr-Bias, Suffixe wie `+0100`), oder
 aus dem Log von norn-collect; sonst
 werden Zeiten als «ohne Zeitzonenbezug» markiert und eine Lücke gemeldet.
 Eine Datei, die mitten in ihrem letzten Eintrag endet, ist ebenfalls eine Lücke, mit
-Zeilennummer.
+Zeilennummer. Beruht ein Befund auf der Reihenfolge zweier Einträge, von denen einer
+keine bekannte Zeitzone hat, und liegen sie so nah beieinander, dass es darauf ankommt,
+sagt er es; im JSON-Bericht steht das Paar unter `uncertain_order`.
 Rücksprünge von mehr als 90 Minuten innerhalb eines Logs werden als Zeitsprünge
 gemeldet (Dateien, die gar nicht chronologisch sind, werden übersprungen).
 Zeitstempel in der Zukunft werden markiert.

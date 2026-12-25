@@ -300,6 +300,9 @@ pub struct Finding {
     /// What the finding means for this package, in a sentence ("" if there is
     /// nothing to add to the cause).
     pub assessment: String,
+    /// The order `assessment` rests on cannot be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain_order: Option<crate::certainty::UncertainOrder>,
     /// What it does to the device: none, limited, blocks or unknown.
     pub effect: crate::action::Effect,
     /// Whether somebody has to do something: yes, no or check first.
