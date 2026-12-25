@@ -4278,7 +4278,7 @@ const WIDE_VALUES: [&str; 9] = [
     "\u{416}\u{44F}Zk7#vQ2pLm",
     "\u{E4}Zk7\u{2019}\u{E9}Q2pLm",
     "Zk7#vQ2pLm\u{416}\u{44F}",
-    "Zk7#v\u{800C}\u{8020}Q2pLm",
+    "Zk7#v\u{8020}\u{4E2D}Q2pLm",
 ];
 
 #[test]

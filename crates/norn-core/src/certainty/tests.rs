@@ -505,6 +505,21 @@ fn an_order_two_clocks_do_not_give() {
             Active,
             0,
         ),
+        // that one could be before the other success
+        (
+            "open-both-clocks-unsure",
+            vec![
+                (
+                    AGENT,
+                    [agent("09:10:00", "job a done"), failed().1].concat(),
+                ),
+                done("09:00:00"),
+                (TOOL, service("09:30:00", "job a failed")),
+            ],
+            None,
+            Active,
+            1,
+        ),
         // that one is certainly before it, and one of another job says nothing
         (
             "open-one-of-two",
@@ -551,6 +566,11 @@ fn an_order_two_clocks_do_not_give() {
     let notes = ("Logs/Other/notes.log", b"job a failed\r\n".to_vec());
     let r = report("order-no-time", &[notes, done("12:00:00")], None);
     assert!(open(&r, "JOB-FAILED").is_empty());
+    // one file has an order, also where only some of its lines state their zone
+    let at = |file: &str, tz| entry("x", file, 10, tz, "x");
+    let first = at("a.log", TzBasis::Unknown);
+    assert!(open_order(&first, &at("b.log", TzBasis::Explicit)));
+    assert!(!open_order(&first, &at("a.log", TzBasis::Explicit)));
 }
 
 /// The other statements about time: near something, after something, nothing near.
@@ -615,20 +635,22 @@ fn a_connection_in_time_two_clocks_do_not_give() {
         assert!(x.text.contains(&place), "{other}: {}", x.text);
         assert_eq!(x.pairs, 1);
     }
-    // one that is certainly near is enough
-    let near = [
-        service("09:58:00", "job a failed"),
-        service("09:58:00", "other thing"),
-    ]
-    .concat();
-    let mut own = log(&own);
-    own.extend(log(&[
-        ("09:59:00", "job b failed"),
-        ("09:59:00", "other thing"),
-    ]));
-    let r = report("time-both", &[(AGENT, own), (SERVICE, near)], None);
-    assert!(open(&r, "JOB-AFTER").is_empty());
-    assert!(open(&r, "JOB-NEEDED").is_empty());
+    // one that is certainly near is enough, also when another one is closer
+    for (name, open_at, sure_at) in [
+        ("time-both", "09:58:00", "09:59:00"),
+        ("time-both-closer", "09:59:00", "09:58:00"),
+    ] {
+        let near = [
+            service(open_at, "job a failed"),
+            service(open_at, "other thing"),
+        ]
+        .concat();
+        let mut own = log(&own);
+        own.extend(log(&[(sure_at, "job b failed"), (sure_at, "other thing")]));
+        let r = report(name, &[(AGENT, own), (SERVICE, near)], None);
+        assert!(open(&r, "JOB-AFTER").is_empty(), "{name}");
+        assert!(open(&r, "JOB-NEEDED").is_empty(), "{name}");
+    }
 }
 
 /// Whether Windows was restarted afterwards rests on the order as well.
@@ -790,6 +812,14 @@ fn a_restart_during_an_installation_on_two_clocks() {
             Unknown,
             false,
             vec![agent(12), boot(11)],
+            0,
+        ),
+        // the start of the agent is open, the one of Windows is certain
+        (
+            "Windows as well",
+            Explicit,
+            false,
+            vec![agent(11), boot(12)],
             0,
         ),
         ("both ends", Unknown, true, vec![boot(11)], 2),

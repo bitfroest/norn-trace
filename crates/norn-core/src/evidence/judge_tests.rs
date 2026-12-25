@@ -123,22 +123,6 @@ fn an_entry_of_the_same_attempt_confirms_or_rules_out() {
     assert_eq!(labels(f)[2], "Ruled out");
 }
 
-/// It has a cause and no interpretation, so the sentence names the cause.
-#[test]
-fn a_rule_without_an_observation_names_its_cause() {
-    let from = |s: &str| RULE.find(s).unwrap();
-    let rule = [
-        &RULE[..from("  observation:")],
-        &RULE[from("  cause:")..from("  hypotheses:")],
-        &RULE[RULE.rfind("  tests:").unwrap()..],
-    ]
-    .concat();
-    let r = report(&rule, &[("AppWorkload.log", run(APP, 20, 10, &[]))]);
-    let f = (r.findings.iter()).find(|f| f.rule_id == "T-FAILED");
-    let why = &f.unwrap().confidence_reason;
-    assert!(why.contains("the cause given is the usual one"), "{why}");
-}
-
 #[test]
 fn an_entry_of_another_app_confirms_nothing() {
     let log = run(APP, 20, 10, &[]) + &run(OTHER, 20, 11, &["DENIED"]);
@@ -289,9 +273,14 @@ fn a_rule_with_only_a_cause_stays_as_it_was() {
     let md = crate::render::markdown(&r);
     assert!(md.contains(&format!("- **{}:** {}", old.cause_label, old.cause)));
     assert!(!serde_json::to_string(&old).unwrap().contains("statements"));
-    // with hypotheses nothing else about the finding changes
+    // with hypotheses nothing else about the finding changes, except that the reason
+    // names the interpretation
     let (mut new, _) = of(RULE);
     assert!(new.statements.take().is_some());
+    let given = "the interpretation given is the usual one";
+    assert!(new.confidence_reason.contains(given), "{new:?}");
+    assert!(old.confidence_reason.contains("the cause given is"));
+    new.confidence_reason = old.confidence_reason.clone();
     let json = |f: &Finding| serde_json::to_string(f).unwrap();
     assert_eq!(json(&new), json(&old));
 }

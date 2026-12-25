@@ -210,7 +210,8 @@ needs a reason in its pull request.
      Two bytes that hold the end of a line of 8-bit text end it: that text is read as
      it stands. Big endian text is found from its second byte on: its Latin letters
      read the same, any other letter only counts as one that belongs to the text. Not
-     covered there: a value whose first letter is not Latin, it hides the name.
+     covered there: a value whose first letter is not Latin, it hides the name, and
+     one with a letter whose second byte is a blank or a quote before a Latin one.
    - A value that is text only after decoding is scanned then: ETW values
      stay whole (up to 64 KB each) until the event is rendered and are cut to
      600 characters after the scan; registry strings written as bytes
