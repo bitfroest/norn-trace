@@ -10,7 +10,7 @@ use crate::analyze::{Analysis, Hit};
 use crate::assess::{key_of, Standing};
 use crate::evidence::clock;
 use crate::flows::exit_ok;
-use crate::model::{AttemptState, Event, Flow};
+use crate::model::{AttemptState, Event, Flow, FlowStep};
 use crate::rules::Rule;
 use crate::state::AppState;
 use crate::users;
@@ -125,48 +125,69 @@ pub fn find(
     out
 }
 
+/// The attempt a line is in, if it is in one only: where attempts overlap, a line
+/// may be about another one.
+fn only_attempt(f: &Flow) -> impl Fn(usize) -> Option<usize> + '_ {
+    let mut order: Vec<usize> = (0..f.attempts.len()).collect();
+    order.sort_by_key(|&n| f.attempts[n].first);
+    // per attempt the two latest ends so far, and whose the later one is
+    let mut ends: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    for &n in &order {
+        let last = f.attempts[n].last;
+        ends.push(match ends.last() {
+            Some(&(top, ..)) if last > top => (last, n, Some(top)),
+            Some(&(top, of, next)) => (top, of, next.max(Some(last))),
+            None => (last, n, None),
+        });
+    }
+    move |event| {
+        let k = order.partition_point(|&n| f.attempts[n].first <= event);
+        let (top, n, next) = *ends[..k].last()?;
+        (top >= event && next.is_none_or(|e| e < event)).then_some(n)
+    }
+}
+
 /// One run, two results: the toolkit of the package writes its exit code, and the
 /// agent after it the one it got.
 fn exit_codes(f: &Flow) -> Option<Found> {
-    let mut out: Option<Found> = None;
-    for (n, a) in f.attempts.iter().enumerate() {
-        // where attempts overlap, a line may be about another one
-        let alone = |i: usize| {
-            let others = f.attempts.iter().enumerate();
-            !others
-                .filter(|x| x.0 != n)
-                .any(|(_, b)| (b.first..=b.last).contains(&i))
-        };
-        let steps =
-            || (f.steps.iter()).filter(|s| (a.first..=a.last).contains(&s.event) && alone(s.event));
-        let Some(agent) = steps().filter(|s| s.kind == "exit-code").next_back() else {
-            continue;
-        };
-        let package = steps().filter(|s| s.kind == "psadt-exit" && s.event < agent.event);
-        let Some(package) = package.last() else {
-            continue;
-        };
-        if exit_ok(&package.status) == exit_ok(&agent.status)
-            || users::of_line(f, package.event) != users::of_line(f, agent.event)
-        {
-            continue;
-        }
-        let side = |who: &str, s: &crate::model::FlowStep| Side {
-            says: format!("{who} exit code {}", s.status),
-            at: At::Event(s.event),
-        };
-        out = Some(Found {
-            what: What::ExitCodes,
-            subject: Subject::App(f.id.clone()),
-            sides: [
-                side("the log of the package says", package),
-                side("the agent says", agent),
-            ],
-            count: out.map_or(1, |x| x.count + 1),
-            rule: None,
-        });
+    if !f.steps.iter().any(|s| s.kind == "psadt-exit") {
+        return None;
     }
-    out
+    let attempt = only_attempt(f);
+    // per attempt the last code of the agent and the one of the package before it
+    let mut package: HashMap<usize, &FlowStep> = HashMap::new();
+    let mut both: BTreeMap<usize, (&FlowStep, &FlowStep)> = BTreeMap::new();
+    let mut steps: Vec<&FlowStep> = (f.steps.iter())
+        .filter(|s| s.kind == "psadt-exit" || s.kind == "exit-code")
+        .collect();
+    steps.sort_by_key(|s| s.event);
+    for s in steps {
+        let Some(n) = attempt(s.event) else { continue };
+        if s.kind == "psadt-exit" {
+            package.insert(n, s);
+        } else if let Some(&p) = package.get(&n) {
+            both.insert(n, (p, s));
+        }
+    }
+    both.retain(|_, (p, a)| {
+        exit_ok(&p.status) != exit_ok(&a.status)
+            && users::of_line(f, p.event) == users::of_line(f, a.event)
+    });
+    let (_, (package, agent)) = both.last_key_value()?;
+    let side = |who: &str, s: &FlowStep| Side {
+        says: format!("{who} exit code {}", s.status),
+        at: At::Event(s.event),
+    };
+    Some(Found {
+        what: What::ExitCodes,
+        subject: Subject::App(f.id.clone()),
+        sides: [
+            side("the log of the package says", package),
+            side("the agent says", agent),
+        ],
+        count: both.len(),
+        rule: None,
+    })
 }
 
 /// A failure right after a success of the same thing, by the rules that ask for it.

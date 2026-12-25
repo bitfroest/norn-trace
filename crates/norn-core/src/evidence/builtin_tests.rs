@@ -36,7 +36,7 @@ fn zoned(log: String, msi: String) -> Report {
 
 #[test]
 fn a_message_of_the_windows_installer_confirms_why_an_app_ended_with_1603() {
-    let start = format!("Launch Win32AppInstaller in machine session");
+    let start = "Launch Win32AppInstaller in machine session";
     for (message, want) in [
         ("Error 1303. The installer has insufficient privileges to access this directory: C:\\Contoso.", "The installer may not write to a folder or a file it needs"),
         ("Error 1307. There is not enough disk space remaining to install this file: a.dll.", "The disk is full"),
@@ -45,7 +45,7 @@ fn a_message_of_the_windows_installer_confirms_why_an_app_ended_with_1603() {
         ("Error 1500. Another installation is in progress.", "Another installation was in progress"),
         ("Error 1719. The Windows Installer Service could not be accessed.", "The Windows Installer service could not be reached"),
     ] {
-        let r = install(run(APP, 20, 10, &[&start]), msi(20, message));
+        let r = install(run(APP, 20, 10, &[start]), msi(20, message));
         let rights = "The account that ran the installer has no rights to install for all users";
         assert_eq!(
             decided(&r, "WIN32-EXIT-1603"),

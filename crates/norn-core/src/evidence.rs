@@ -278,6 +278,12 @@ struct Case<'a> {
 /// Rule, hypothesis and whether the pattern speaks for it.
 type Side = (usize, usize, bool);
 
+/// An entry on its clock: whether its zone is unknown, time, event.
+type Timed = (bool, DateTime<Utc>, usize);
+
+/// The entries that decide something, by operation and pattern.
+type Decisive<'k, 'a> = HashMap<(&'k Operation<'a>, Side), Vec<Timed>>;
+
 /// The analysis as far as it is needed here.
 pub struct Package<'a> {
     pub rules: &'a [Rule],
@@ -367,8 +373,7 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
     }
     let rules: BTreeSet<usize> = asked().map(|h| h.rule).collect();
     let mut by_source: HashMap<&str, Vec<(Side, &Rule)>> = HashMap::new();
-    // entries that decide something: operation and pattern -> clock, time, event
-    let mut found: HashMap<(&Operation, Side), Vec<(bool, DateTime<Utc>, usize)>> = HashMap::new();
+    let mut found: Decisive = HashMap::new();
     for e in p.events {
         let app = p.subject.get(e.idx).and_then(|s| s.as_deref());
         let of_app = app.is_some_and(|a| apps.contains(a));
@@ -458,13 +463,7 @@ fn cases<'a>(
     out
 }
 
-fn verdicts(
-    p: &Package,
-    rule: usize,
-    c: &Compiled,
-    cases: &[Case],
-    found: &HashMap<(&Operation, Side), Vec<(bool, DateTime<Utc>, usize)>>,
-) -> Judged {
+fn verdicts(p: &Package, rule: usize, c: &Compiled, cases: &[Case], found: &Decisive) -> Judged {
     let mut out = Judged {
         cases: cases.len(),
         verdicts: vec![Verdict::default(); c.hypotheses.len()],
@@ -502,7 +501,7 @@ fn verdicts(
 fn near(
     events: &[Event],
     lines: &[usize],
-    list: &[(bool, DateTime<Utc>, usize)],
+    list: &[Timed],
     before: i64,
     after: i64,
 ) -> Option<usize> {

@@ -62,7 +62,7 @@ fn a_later_success_resolves_and_does_not_contradict() {
     assert_eq!(seen(&r), []);
     let f = r.findings.iter().find(|f| f.rule_id == "T-JOB").unwrap();
     assert_eq!(f.standing, crate::assess::Standing::Resolved);
-    assert!(!crate::report::to_json(&r).contains("\"contradictions\""));
+    assert!(!crate::render::markdown(&r).contains(crate::contradict::TITLE));
 }
 
 #[test]
@@ -184,4 +184,21 @@ fn package_and_agent_with_opposite_exit_codes_are_shown() {
     ] {
         assert_eq!(seen(&both(package, log)), [], "{package}");
     }
+}
+
+/// Two attempts at the same time: whose exit code it is, is not known.
+#[test]
+fn a_line_in_two_attempts_belongs_to_none() {
+    let r = both("0", agent("1603", "NotDetected", 20));
+    assert_eq!(seen(&r).len(), 1);
+    let mut f = r.flows.into_iter().find(|f| f.id.contains(APP)).unwrap();
+    let whole = (f.attempts[0].first, f.attempts[0].last);
+    let at = |f: &crate::model::Flow, i| super::only_attempt(f)(i);
+    assert_eq!((at(&f, whole.0), at(&f, whole.1)), (Some(0), Some(0)));
+    assert_eq!(at(&f, whole.1 + 1), None);
+    let mut inner = f.attempts[0].clone();
+    (inner.first, inner.last) = (whole.0 + 1, whole.0 + 2);
+    f.attempts.push(inner);
+    let of: Vec<_> = (whole.0..=whole.1).map(|i| at(&f, i)).collect();
+    assert_eq!(of[..4], [Some(0), None, None, Some(0)]);
 }

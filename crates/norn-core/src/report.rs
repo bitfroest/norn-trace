@@ -259,7 +259,6 @@ pub struct Report {
     pub summary: Summary,
     pub findings: Vec<Finding>,
     /// Success and failure of the same thing, a stored state against the logs.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contradictions: Vec<crate::contradict::Contradiction>,
     pub flows: Vec<Flow>,
     pub clusters: Vec<ClusterOut>,
