@@ -11,7 +11,7 @@ pub mod reg;
 use crate::input::{BundleFile, FileKind};
 use crate::model::{Event, Level};
 use regex::Regex;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Sources whose every line is kept; for all others only warnings/errors are kept.
 pub const KEEP_ALL: &[&str] = &[
@@ -228,23 +228,25 @@ pub struct Ctx<'a> {
     pub pool: &'a crate::etw::SchemaPool,
 }
 
-pub fn parse_file(f: &BundleFile, ctx: &Ctx) -> Parsed {
+/// `data`: the bytes of the file. A text file gives them back once it is
+/// decoded: the text, the text without secrets and the events come on top.
+pub fn parse_file(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx) -> Parsed {
     let source = source_name(&f.path, f.kind);
     let mut p = Parsed::default();
     let t0 = std::time::Instant::now();
-    parse_inner(f, ctx, source, &mut p);
+    parse_inner(f, data, ctx, source, &mut p);
     if std::env::var_os("NORN_TRACE_TIMING").is_some() && t0.elapsed().as_millis() > 300 {
         eprintln!("[timing]   {} ms {}", t0.elapsed().as_millis(), f.path);
     }
     p
 }
 
-fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
+fn parse_inner(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx, source: String, p: &mut Parsed) {
     let full = ctx.full;
     match f.kind {
         FileKind::Evtx => {
             p.kind = "evtx".into();
-            match evtx::parse(&f.data, &source, &f.path) {
+            match evtx::parse(&data, &source, &f.path) {
                 Ok(r) => {
                     p.note = format!("{} entries read, {} kept", r.total, r.events.len());
                     p.span = r.span;
@@ -263,7 +265,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
         }
         FileKind::Reg => {
             p.kind = "reg".into();
-            let text = clean_text(f, p);
+            let text = clean_text(data, p);
             p.reg = reg::parse_counted(&text, &mut p.secrets);
             p.note = format!("{} values", p.reg.len());
             p.apps = crate::state::apps_from_reg(&p.reg, &f.path);
@@ -271,13 +273,13 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
         }
         FileKind::Data => {
             p.kind = "data".into();
-            let text = clean_text(f, p);
+            let text = clean_text(data, p);
             p.os = crate::state::os_from_text(&text, &f.path);
             p.note = "report file (no events; searchable)".into();
         }
         FileKind::ResultsXml => {
             p.kind = "results.xml".into();
-            let text = clean_text(f, p);
+            let text = clean_text(data, p);
             p.inventory = parse_results_xml(&text);
             p.note = format!("{} collection items", p.inventory.len());
         }
@@ -286,7 +288,7 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
             if !ctx.etl {
                 p.error = Some("ETL not decoded (option --no-etl set)".into());
             } else {
-                match etl::decode(&f.data, ctx.pool, &source, &f.path, full, FULL_CAP) {
+                match etl::decode(&data, ctx.pool, &source, &f.path, full, FULL_CAP) {
                     Ok(r) => {
                         p.filtered = r.filtered;
                         p.note = etl_note(&r);
@@ -330,7 +332,8 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
         }
         FileKind::Log => {
             // the whole file at once: a value may stand in the line below its name
-            let (raw, undecoded) = crate::text::decode_counted(&f.data);
+            let (raw, undecoded) = crate::text::decode_counted(&data);
+            drop(data);
             p.undecoded = undecoded;
             let (text, hits) = crate::secrets::mask_text(&raw);
             let secret = !hits.is_empty();
@@ -403,8 +406,9 @@ fn parse_inner(f: &BundleFile, ctx: &Ctx, source: String, p: &mut Parsed) {
 }
 
 /// Text of a file without its secrets; what was replaced is counted in `p`.
-fn clean_text(f: &BundleFile, p: &mut Parsed) -> String {
-    let (raw, undecoded) = crate::text::decode_counted(&f.data);
+fn clean_text(data: Arc<Vec<u8>>, p: &mut Parsed) -> String {
+    let (raw, undecoded) = crate::text::decode_counted(&data);
+    drop(data);
     p.undecoded = undecoded;
     let (text, hits) = crate::secrets::clean_text(raw);
     p.secrets = hits;
@@ -487,7 +491,7 @@ mod tests {
             path: "Logs/x/tool.log".into(),
             kind: FileKind::Log,
             size: text.len() as u64,
-            data: std::sync::Arc::new(text.into_bytes()),
+            content: Default::default(),
         };
         let pool = crate::etw::SchemaPool::default();
         let ctx = Ctx {
@@ -495,7 +499,7 @@ mod tests {
             full: true,
             pool: &pool,
         };
-        let p = parse_file(&f, &ctx);
+        let p = parse_file(&f, Arc::new(text.into_bytes()), &ctx);
         let at = |line: usize| p.events.iter().find(|e| e.line == line).unwrap();
         let first = at(1).text(true);
         assert!(first.contains("<redacted:private-key>"), "{first}");
@@ -531,9 +535,9 @@ mod tests {
                 path: "Logs/x/tool.log".into(),
                 kind: FileKind::Log,
                 size: data.len() as u64,
-                data: std::sync::Arc::new(data),
+                content: Default::default(),
             };
-            let p = parse_file(&f, &ctx);
+            let p = parse_file(&f, Arc::new(data), &ctx);
             assert_eq!(p.kind, "cmtrace");
             let found: Vec<&str> = p.events.iter().map(|e| e.message.as_str()).collect();
             let want: Vec<String> = (0..8).map(|i| format!("entry {i}")).collect();

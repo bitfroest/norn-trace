@@ -65,6 +65,9 @@
   they are, since they would be replaced all over the logs (#128).
 
 ### Changed
+- **Large packages take less memory** (#125). The bytes of a file are released as
+  soon as it is parsed, not at the end of the analysis. What the Explorer of the
+  window holds is not affected.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

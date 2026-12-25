@@ -870,11 +870,11 @@ fn package_providers(p: &Path) -> Result<Vec<String>, String> {
         .collect();
     let mut pool = etw::SchemaPool::default();
     for f in &etls {
-        pool.collect(&f.data);
+        pool.collect(&f.content.bytes()?);
     }
     let mut set = std::collections::BTreeSet::new();
     for f in &etls {
-        set.extend(etw::manifest_providers(&f.data, &pool));
+        set.extend(etw::manifest_providers(&f.content.bytes()?, &pool));
     }
     Ok(set.into_iter().map(|g| g.to_string()).collect())
 }

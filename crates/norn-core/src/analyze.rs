@@ -387,7 +387,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut pool = crate::etw::SchemaPool::default();
     if opts.etl {
         for f in bundle.files.iter().filter(|f| f.kind == FileKind::Etl) {
-            pool.collect(&f.data);
+            if let Ok(data) = f.content.bytes() {
+                pool.collect(&data);
+            }
         }
         for p in &opts.etw_schemas {
             let text = std::fs::read_to_string(p)
@@ -408,7 +410,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         pool: &pool,
     };
     crate::progress::report(&opts.progress, "parse", 0, bundle.files.len());
-    let parsed = parse_all(&bundle.files, &ctx, &opts.progress);
+    // where the bytes of a file are that the tree holds, too
+    let held: Vec<_> = (bundle.files.iter().map(|f| f.content.address())).collect();
+    let mut held = held.into_iter();
+    let parsed = parse_all(&mut bundle.files, &ctx, &opts.progress);
     phase("parse", &mut t);
     let read: Vec<bool> = parsed.iter().map(parse::Parsed::says_something).collect();
     let failed: Vec<(String, String)> = (bundle.files.iter().zip(&parsed))
@@ -426,8 +431,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
     for (f, mut p) in bundle.files.iter().zip(parsed) {
+        let at = held.next().flatten();
         if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
-            clean.insert(std::sync::Arc::as_ptr(&f.data));
+            clean.extend(at);
         }
         crate::secrets::add_hits(&mut secrets, std::mem::take(&mut p.secrets));
         if f.kind == FileKind::Etl {
@@ -538,7 +544,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut stated = Vec::new();
     for f in &bundle.files {
         if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
-            let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
+            let text = crate::secrets::clean_text(crate::collector::text_of(f)).0;
             gaps.extend(crate::collector::gaps(&text));
             let at = crate::collector::offset(&text);
             stated.extend(at.map(|(local, offset_min)| timeline::Stated {
@@ -578,7 +584,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             .iter()
             .any(|r| crate::collector::is_system(&f.path, r))
         {
-            let text = crate::secrets::clean_text(crate::text::decode(&f.data)).0;
+            let text = crate::secrets::clean_text(crate::collector::text_of(f)).0;
             facts.extend(crate::coords::from_system(&text));
             if let Some(rule) = crate::zone::ZoneRule::read(&text) {
                 let of = |s: &&mut timeline::Stated| crate::collector::is_system(&f.path, &s.root);
@@ -845,11 +851,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     flows::rate(&mut fr.flows, package_period(&events).1);
     phase("states", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);
-    let no_secrets = |t: &input::TreeEntry| match &t.content {
-        input::Content::Mem(d) => clean.contains(&std::sync::Arc::as_ptr(d)),
-        // read again later: it may be another text then
-        _ => false,
-    };
+    // read again later: it may be another text then, and has no address
+    let no_secrets =
+        |t: &input::TreeEntry| t.content.address().is_some_and(|at| clean.contains(&at));
     let mut analysis = Analysis {
         no_secrets: tree.iter().map(no_secrets).collect(),
         inputs: opts
@@ -1157,8 +1161,10 @@ fn registry_facts(
 }
 
 /// Parse all files on a small worker pool; results keep input order.
+/// Parse every file. Its bytes are released then, except those of the notes of
+/// a collector; what the Explorer holds stays in the tree.
 fn parse_all(
-    files: &[crate::input::BundleFile],
+    files: &mut [crate::input::BundleFile],
     ctx: &parse::Ctx,
     progress: &Option<crate::progress::Progress>,
 ) -> Vec<parse::Parsed> {
@@ -1171,6 +1177,14 @@ fn parse_all(
         .min(files.len().max(1));
     let next = AtomicUsize::new(0);
     let finished = AtomicUsize::new(0);
+    let contents: Vec<Mutex<input::Content>> = (files.iter_mut())
+        .map(|f| match crate::collector::is_note(&f.path) {
+            true => f.content.clone(),
+            false => std::mem::take(&mut f.content),
+        })
+        .map(Mutex::new)
+        .collect();
+    let files = &*files;
     let out: Mutex<Vec<Option<parse::Parsed>>> =
         Mutex::new((0..files.len()).map(|_| None).collect());
     std::thread::scope(|sc| {
@@ -1180,7 +1194,10 @@ fn parse_all(
                 if i >= files.len() {
                     break;
                 }
-                let p = parse::parse_file(&files[i], ctx);
+                let content = std::mem::take(&mut *contents[i].lock().expect("contents"));
+                let data = content.bytes().unwrap_or_default();
+                drop(content);
+                let p = parse::parse_file(&files[i], data, ctx);
                 out.lock().expect("parse results")[i] = Some(p);
                 let n = finished.fetch_add(1, Ordering::Relaxed) + 1;
                 crate::progress::report(progress, "parse", n, files.len());
@@ -1866,6 +1883,38 @@ mod tests {
     use crate::parse::cmtrace;
 
     const APP: &str = "33333333-aaaa-4bbb-8ccc-000000000003";
+
+    /// The bytes of a file go when it is parsed; only the tree of the window
+    /// still holds them, and the notes of a collector are read once more (#125).
+    #[test]
+    fn parsed_files_give_their_bytes_back() {
+        let file = |path: &str| input::BundleFile {
+            path: path.into(),
+            kind: input::classify(path).unwrap(),
+            size: 5,
+            content: input::Content::Mem(std::sync::Arc::new(b"Error".to_vec())),
+        };
+        let mut files = vec![
+            file("p.zip/a.log"),
+            file("p.zip/collector-log.json"),
+            file("p.zip/system.json"),
+            file("p.zip/b.txt"),
+        ];
+        let input::Content::Mem(tree) = files[3].content.clone() else {
+            unreachable!()
+        };
+        let pool = Default::default();
+        let ctx = parse::Ctx {
+            etl: true,
+            full: false,
+            pool: &pool,
+        };
+        let parsed = parse_all(&mut files, &ctx, &None);
+        assert_eq!(parsed[0].events.len(), 1);
+        let held: Vec<bool> = files.iter().map(|f| f.content.in_memory()).collect();
+        assert_eq!(held, [false, true, true, false]);
+        assert_eq!(std::sync::Arc::strong_count(&tree), 1);
+    }
 
     /// Of more groups than are kept, those with the same count stay in the
     /// order of the log: the same package gives the same report.

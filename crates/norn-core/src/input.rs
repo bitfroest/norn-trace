@@ -73,6 +73,14 @@ impl Content {
             _ => None,
         }
     }
+    /// Where the bytes in memory are: the same for a file of the bundle and
+    /// its entry in the tree.
+    pub fn address(&self) -> Option<usize> {
+        match self {
+            Content::Mem(d) => Some(Arc::as_ptr(d) as usize),
+            _ => None,
+        }
+    }
     pub fn in_memory(&self) -> bool {
         matches!(self, Content::Mem(_))
     }
@@ -96,8 +104,9 @@ pub struct BundleFile {
     pub path: String,
     pub kind: FileKind,
     pub size: u64,
-    /// Shared with the tree entry of the Explorer (no copy).
-    pub data: Arc<Vec<u8>>,
+    /// Shared with the tree entry of the Explorer (no copy). Gone after the
+    /// analysis has read the file, see [`crate::analyze::run`].
+    pub content: Content,
 }
 
 /// One file of the unpacked package (relevant or not).
@@ -516,7 +525,7 @@ impl Bundle {
                 path: logical.to_string(),
                 kind,
                 size,
-                data: Arc::new(Vec::new()),
+                content: Content::None,
             });
             return true;
         }
@@ -796,7 +805,7 @@ fn add_member_ext(
             path: logical.to_string(),
             kind,
             size: data.len() as u64,
-            data,
+            content: Content::Mem(data),
         });
     }
 }

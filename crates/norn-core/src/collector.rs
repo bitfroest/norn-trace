@@ -36,9 +36,22 @@ const SYSTEM_TEXTS: &[&str] = &[
 pub fn roots(files: &[crate::input::BundleFile]) -> Vec<String> {
     files
         .iter()
-        .filter(|f| is_log(&f.path) && read(&crate::text::decode(&f.data)).is_some())
+        .filter(|f| is_log(&f.path) && read(&text_of(f)).is_some())
         .map(|f| root(&f.path).to_string())
         .collect()
+}
+
+/// The text of a file of a package, "" if it cannot be read.
+pub fn text_of(f: &crate::input::BundleFile) -> String {
+    (f.content.bytes()).map_or(String::new(), |d| crate::text::decode(&d))
+}
+
+/// A file the analysis reads again after the parsers are done with it.
+pub fn is_note(path: &str) -> bool {
+    is_log(path) || {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        name.eq_ignore_ascii_case(SYSTEM_NAME)
+    }
 }
 
 /// The folder of a package, from the path of its log.
