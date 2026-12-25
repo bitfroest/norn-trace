@@ -8,6 +8,7 @@
 
 use crate::analyze::{Analysis, Hit};
 use crate::assess::{key_of, Standing};
+use crate::attempts::NOT_DETECTED;
 use crate::evidence::clock;
 use crate::flows::exit_ok;
 use crate::model::{AttemptState, Event, Flow, FlowStep};
@@ -115,7 +116,7 @@ pub fn find(
     apps: &[AppState],
     hits: &[Hit],
 ) -> Vec<Found> {
-    let mut out: Vec<Found> = flows.iter().filter_map(exit_codes).collect();
+    let mut out: Vec<Found> = (flows.iter().filter_map(|f| exit_codes(events, f))).collect();
     out.extend(entries(rules, events, hits));
     let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
     out.extend(apps.iter().filter_map(|x| {
@@ -149,7 +150,7 @@ fn only_attempt(f: &Flow) -> impl Fn(usize) -> Option<usize> + '_ {
 
 /// One run, two results: the toolkit of the package writes its exit code, and the
 /// agent after it the one it got.
-fn exit_codes(f: &Flow) -> Option<Found> {
+fn exit_codes(events: &[Event], f: &Flow) -> Option<Found> {
     if !f.steps.iter().any(|s| s.kind == "psadt-exit") {
         return None;
     }
@@ -164,7 +165,12 @@ fn exit_codes(f: &Flow) -> Option<Found> {
     for s in steps {
         let Some(n) = attempt(s.event) else { continue };
         if s.kind == "psadt-exit" {
-            package.insert(n, s);
+            // the package can remove another version first, with a log of its own
+            let line = events[s.event].first_line().to_lowercase();
+            let removal = line.contains("uninstall");
+            if removal == f.attempts[n].action.eq_ignore_ascii_case("uninstall") {
+                package.insert(n, s);
+            }
         } else if let Some(&p) = package.get(&n) {
             both.insert(n, (p, s));
         }
@@ -243,7 +249,9 @@ fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
             });
             match at.get(&k) {
                 Some(&n) => {
-                    out[n].count += 1;
+                    // several entries report one failure
+                    let same = matches!(out[n].sides[0].at, At::Event(x) if x == before);
+                    out[n].count += usize::from(!same);
                     out[n].sides = sides;
                 }
                 None => {
@@ -267,7 +275,16 @@ fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
 fn stored(f: &Flow, x: &AppState) -> Option<Found> {
     let code = x.last_error.filter(|_| x.attempt.is_empty())?;
     let a = (f.attempts.iter()).rfind(|a| crate::attempts::same_target(a, x))?;
+    // the agent looked again later and did not find it any more
+    let gone = |s: &FlowStep| s.kind == "detection" && s.status == "NotDetected";
+    if code == NOT_DETECTED && f.steps.iter().any(|s| s.event > a.last && gone(s)) {
+        return None;
+    }
     let ok = exit_ok(&code.to_string());
+    // 1xxx is a success; a new attempt that waits or runs has no error either
+    if ok && !x.status.is_some_and(|s| (1000..2000).contains(&s)) {
+        return None;
+    }
     let differs = match a.state {
         AttemptState::Succeeded => !ok,
         // the installer itself failed; if only the detection did, a stored 0 is right

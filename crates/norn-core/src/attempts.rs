@@ -637,7 +637,7 @@ pub fn not_found(a: &AppAttempt) -> bool {
 }
 
 /// "Not detected after a successful installation", as the agent stores it.
-const NOT_DETECTED: u32 = 0x87D1_041C;
+pub(crate) const NOT_DETECTED: u32 = 0x87D1_041C;
 
 /// Whether both are about the same revision for the same session, as far as known.
 pub(crate) fn same_target(a: &AppAttempt, x: &AppState) -> bool {
