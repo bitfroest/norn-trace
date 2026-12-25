@@ -569,7 +569,7 @@ const investigateFacts = (x) => [["Seen", `${x.count}×, ${x.first || "unknown"}
   ...(x.tied_by ? [["One entry because of", x.tied_by]] : []), ["Why it is here", x.why.join("; ")], ["Check next", x.next.join(" ")], ["Effect on the device", x.effect]];
 function investigateHtml(g) {
   const more = g.omitted ? `<p class="muted">${g.omitted} more error${g.omitted === 1 ? "" : "s"} with enough signs ${g.omitted === 1 ? "is" : "are"} not shown here.</p>` : "";
-  return `<p class="muted">${esc(INVESTIGATE)} ${esc(FULL_LIST)}</p>${g.entries.map((x) => fold(`i:${x.title}`, false, `<b>${esc(x.title)}</b> <span class="muted">${x.count}× · ${esc(x.last || "unknown")}</span><span class="say">${esc(x.why.join("; "))}</span>`,
+  return `<p class="muted">${esc(INVESTIGATE)} ${esc(FULL_LIST)}</p>${g.entries.map((x, k) => fold(`i:${k}:${x.title}`, false, `<b>${esc(x.title)}</b> <span class="muted">${x.count}× · ${esc(x.last || "unknown")}</span><span class="say">${esc(x.why.join("; "))}</span>`,
     `<dl>${investigateFacts(x).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}<dt>Last entry</dt><dd class="mono">${esc(x.example)}</dd></dl>`, "card")).join("")}${more}`;
 }
 function renderFindings() {

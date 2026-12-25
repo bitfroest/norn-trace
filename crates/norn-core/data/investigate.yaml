@@ -8,7 +8,7 @@
 #   parts      a part of Windows, the providers that belong to it, and the rules
 #              that say that it fails
 
-reporters: '^(?:Application (?:Error|Hang|Popup)|Windows Error Reporting|\.NET Runtime|Service Control Manager|MsiInstaller|SideBySide|Microsoft-Windows-DistributedCOM|DCOM)$'
+reporters: '^(?:Application (?:Error|Hang|Popup)|Windows Error Reporting|\.NET Runtime|Service Control Manager|MsiInstaller|SideBySide|Microsoft-Windows-DistributedCOM|DCOM|Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider|Microsoft-Windows-AppXDeployment(?:-Server)?)$'
 
 processes:
   - '(?i)\b(?:Caller)?Process(?:Image)?(?:Name|Path)\s*[=:]\s*([^;\n]+)'

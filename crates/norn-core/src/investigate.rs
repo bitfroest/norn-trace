@@ -196,13 +196,29 @@ struct Input<'a> {
     events: &'a [Event],
     groups: &'a [Raw],
     end: Option<DateTime<Utc>>,
-    /// First and last record of each event log, per source.
+    /// First and last record of each file of an event log, with its source.
     logs: &'a [(String, DateTime<Utc>, DateTime<Utc>)],
     /// Entries before this were left out (`--last-run`).
     from: Option<DateTime<Utc>>,
     open: Vec<Open>,
     /// Entries a finding shows already without counting them.
     shown: HashSet<usize>,
+}
+
+/// Those of the IDs that belong to one request, not to a service that lasts.
+fn of_one_request(events: &[Event], mut ids: HashSet<u128>) -> HashSet<u128> {
+    let mut spans: BTreeMap<u128, (DateTime<Utc>, DateTime<Utc>)> = BTreeMap::new();
+    for e in events {
+        if let (Some(&id), Some(t)) = (e.activity.as_deref(), e.utc) {
+            if ids.contains(&id) {
+                let s = spans.entry(id).or_insert((t, t));
+                *s = (s.0.min(t), s.1.max(t));
+            }
+        }
+    }
+    let lasts = |(a, b): &(DateTime<Utc>, DateTime<Utc>)| *b - *a > ONE_REQUEST;
+    ids.retain(|id| !spans.get(id).is_some_and(lasts));
+    ids
 }
 
 /// The group for a report.
@@ -234,13 +250,19 @@ pub fn build(
                 .collect(),
         }
     });
+    let mut open: Vec<Open> = open.collect();
+    let ids = open.iter().flat_map(|f| f.activities.iter().copied());
+    let ids = of_one_request(&a.events, ids.collect());
+    for f in open.iter_mut() {
+        f.activities.retain(|id| ids.contains(id));
+    }
     let input = Input {
         events: &a.events,
         groups: &all.groups,
         end: around.end,
         logs: &a.log_spans,
         from: a.last_run_from,
-        open: open.collect(),
+        open,
         shown: a.hits.iter().flat_map(|h| h.also.iter().copied()).collect(),
     };
     choose(&input, masked, mask)
@@ -266,7 +288,7 @@ enum Failed {
     /// The entries name this app or update.
     Named(String),
     /// It belongs to a part of Windows that fails according to a finding.
-    Part(&'static str, usize),
+    Part(&'static Part, usize),
 }
 
 impl Candidate {
@@ -311,20 +333,27 @@ fn candidate(x: &Input, tied: Tied) -> Option<Candidate> {
             .is_some_and(|end| end - *t <= Duration::hours(ACTIVE_HOURS))
     };
 
+    // times, not entries: neither the lines of one operation nor a second copy of
+    // the log make a flood
+    let in_last_day = |g: &Raw| {
+        let times = g.events.iter().filter_map(|&i| x.events[i].utc);
+        times.filter(recent).collect::<BTreeSet<_>>().len()
+    };
+
     let provider = |r: &Regex| groups().any(|g| r.is_match(&g.provider));
     let named = groups().find_map(|g| g.named.as_ref()).map(|(_, n)| n);
     let failed = match named {
         Some(n) => Some(Failed::Named(n.clone())),
         None => known().parts.iter().find_map(|p| {
             let f = (x.open.iter()).position(|f| p.rules.contains(&f.rule))?;
-            provider(&p.providers).then_some(Failed::Part(&p.name, f))
+            provider(&p.providers).then_some(Failed::Part(p, f))
         }),
     };
-    // a finding about the same app or the one that says the part fails is no
-    // second sign
+    // a finding about the same app, one that does not say what it is about, or
+    // one that says too that the part fails is no second sign
     let other = |i: usize| match &failed {
-        Some(Failed::Named(n)) => x.open[i].about.as_ref() != Some(n),
-        Some(Failed::Part(_, f)) => i != *f && x.open[i].rule != x.open[*f].rule,
+        Some(Failed::Named(n)) => x.open[i].about.as_ref().is_some_and(|a| a != n),
+        Some(Failed::Part(p, _)) => !p.rules.contains(&x.open[i].rule),
         None => true,
     };
     let historical = matches!((last, x.end), (Some(l), Some(e)) if is_historical(l, e));
@@ -348,7 +377,7 @@ fn candidate(x: &Input, tied: Tied) -> Option<Candidate> {
         .or_else(|| find(&same_provider).map(|i| (i, "same provider as an entry of")));
     let c = Candidate {
         active: last.as_ref().is_some_and(recent),
-        flood: times().filter(recent).count() >= FLOOD,
+        flood: groups().any(|g| in_last_day(g) >= FLOOD),
         historical,
         repeated: runs >= REPEATED,
         failed,
@@ -378,10 +407,22 @@ fn choose(x: &Input, masked: bool, mask: &dyn Fn(&str) -> String) -> Investigate
             c.tied.groups[0],
         )
     });
+    // the same event ID with another code or process waits until each of the
+    // others had a place
+    let mut seen = HashSet::new();
+    let mut list: Vec<(bool, Candidate)> = (list.into_iter())
+        .map(|c| {
+            let ids: BTreeSet<_> = (c.tied.groups.iter())
+                .map(|&g| (&x.groups[g].provider, &x.groups[g].event_id))
+                .collect();
+            (!seen.insert(ids), c)
+        })
+        .collect();
+    list.sort_by_key(|(again, c)| (c.flood, *again));
     Investigate {
         omitted: list.len().saturating_sub(MAX_ENTRIES),
         entries: (list.iter().take(MAX_ENTRIES))
-            .map(|c| entry(x, c, masked, mask))
+            .map(|(_, c)| entry(x, c, masked, mask))
             .collect(),
     }
 }
@@ -430,6 +471,7 @@ fn entry(x: &Input, c: &Candidate, masked: bool, mask: &dyn Fn(&str) -> String) 
         }
         Some(Failed::Part(part, f)) => {
             let title = &x.open[*f].title;
+            let part = &part.name;
             why.push(format!("belongs to {part}, which fails (\"{title}\")"));
             next.push(format!("Compare its times with the finding \"{title}\"."));
         }
@@ -473,7 +515,8 @@ fn entry(x: &Input, c: &Candidate, masked: bool, mask: &dyn Fn(&str) -> String) 
         {
             next.push("Look up the error code, it is not in the database.".into());
         }
-        example = mask(&cut(&e.text(masked).replace(['\r', '\n'], " "), 600));
+        // masked first: a name that is cut in two is no longer found
+        example = cut(&mask(&e.text(masked).replace(['\r', '\n'], " ")), 600);
     }
     Entry {
         title: title(&events),
@@ -564,7 +607,14 @@ fn rate(x: &Input, c: &Candidate) -> (String, Option<f64>) {
         until = until.max(Some(b));
     }
     let hours = reach.num_seconds() as f64 / 3600.0;
-    let n = c.events.len();
+    // a second copy of the log holds the same records
+    let n = match x.logs.len() {
+        1 => c.events.len(),
+        _ => (c.events.iter().map(|&i| &x.events[i]))
+            .map(|e| (e.utc, &e.component, &e.message))
+            .collect::<HashSet<_>>()
+            .len(),
+    };
     if hours < 24.0 {
         return (
             format!("{n} in the {hours:.1} hours its event log reaches"),
@@ -588,7 +638,7 @@ fn rate(x: &Input, c: &Candidate) -> (String, Option<f64>) {
 const TOGETHER_SECONDS: i64 = 5;
 /// An activity ID seen for longer than this is the one of a service, not of one
 /// request.
-const ONE_REQUEST_MINUTES: i64 = 10;
+const ONE_REQUEST: Duration = Duration::minutes(10);
 /// An activity ID or a code in more groups than this ties nothing together.
 const MAX_TIED: usize = 8;
 
@@ -682,7 +732,7 @@ fn same_request(events: &[Event], groups: &[Raw]) -> Vec<(usize, usize)> {
         let (Some(first), Some(last)) = (request.first(), request.last()) else {
             continue;
         };
-        if last.1 - first.1 > Duration::minutes(ONE_REQUEST_MINUTES) {
+        if last.1 - first.1 > ONE_REQUEST {
             continue;
         }
         let mut entries: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1112,6 +1162,9 @@ mod tests {
         };
         assert_eq!(of("Contoso-Disk", 5), 1);
         assert_eq!(of("Service Control Manager", 5), 0);
+        let mdm = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider";
+        assert_eq!(of(mdm, 5), 0);
+        assert_eq!(of("Microsoft-Windows-AppXDeployment-Server", 5), 0);
         // over for more than a week
         assert_eq!(of("Contoso-Disk", 9), 0);
     }
@@ -1209,6 +1262,100 @@ mod tests {
             let all: String = facts(e).iter().map(|f| f.1.to_lowercase()).collect();
             assert!(!all.contains("cause"), "{all}");
         }
+    }
+
+    /// Two findings of one part that fails are one sign.
+    #[test]
+    fn two_findings_of_one_part_are_one_sign() {
+        let wu = "Microsoft-Windows-WindowsUpdateClient";
+        let of = |second: &str| {
+            let mut l = Log::default();
+            many(&mut l, wu, 2, 0, DAY, "[EventID 25] x");
+            let c = Case::new(5, l).open("WU-ERROR", wu, None);
+            c.open(second, wu, None).titles().len()
+        };
+        assert_eq!(of("WU-EVENT-INSTALL-FAILED"), 0);
+        assert_eq!(of("DISK-FULL"), 1);
+    }
+
+    /// A finding that does not say which app it is about can be about the one the
+    /// error names.
+    #[test]
+    fn a_finding_about_nothing_known_is_no_second_sign() {
+        let mut l = Log::default();
+        many(&mut l, "A", 2, 0, DAY, "[EventID 1] Contoso Reader");
+        let c = Case::new(5, l).failed("Contoso Reader");
+        assert!(c.open("MSI-FAILED", "A", None).titles().is_empty());
+    }
+
+    /// The ID of a service is in entries of many requests.
+    #[test]
+    fn an_id_that_lasts_connects_with_no_finding() {
+        let mut l = Log::default();
+        for (id, second) in [(1, 0), (1, 601), (2, 0), (2, 600), (3, 5)] {
+            l.add("A", second, "[EventID 1] x").activity = Some(Box::new(id));
+        }
+        let ids = HashSet::from([1, 2, 3, 4]);
+        assert_eq!(of_one_request(&l.done(), ids), HashSet::from([2, 3, 4]));
+    }
+
+    /// 60 requests with two entries each are 60, and a second copy of the log
+    /// adds none.
+    #[test]
+    fn the_limit_counts_operations() {
+        for (n, there) in [(60, 1), (100, 0)] {
+            let mut l = Log::default();
+            for k in 0..n {
+                for (id, s) in [(142, 0), (161, 1), (161, 1)] {
+                    let at = 9 * DAY + 600 * k + s;
+                    l.add(RM, at, &format!("[EventID {id}] x")).activity =
+                        Some(Box::new(k as u128 + 1));
+                }
+            }
+            assert_eq!(Case::new(10, l).titles().len(), there, "{n}");
+        }
+    }
+
+    /// One event ID with many codes does not take all places.
+    #[test]
+    fn one_event_id_does_not_fill_the_group() {
+        let mut l = Log::default();
+        for k in 0..6 {
+            let text = format!("[EventID 5858] x 0x8004100{k}");
+            many(&mut l, "Wmi", 3, 9 * DAY + 60 * k, 10 * DAY, &text);
+        }
+        many(&mut l, "Disk", 3, DAY, 10 * DAY, "[EventID 7] x");
+        let flood = "[EventID 5858] x Contoso Reader";
+        many(&mut l, "Card", 200, 9 * DAY, 10 * DAY, flood);
+        let c = Case::new(10, l).failed("Contoso Reader");
+        let r = c.run();
+        let t: Vec<&str> = r.entries.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(t[..2], ["Wmi event 5858", "Disk event 7"]);
+        assert_eq!((t.len(), r.omitted), (5, 3));
+        // what comes all the time is still behind the others
+        assert!(!t.contains(&"Card event 5858"), "{t:?}");
+    }
+
+    /// Cut off first, a name loses its end and is no longer found.
+    #[test]
+    fn the_example_is_masked_before_it_is_cut() {
+        let mut l = Log::default();
+        let text = format!("[EventID 1] {}Kim", "x".repeat(586));
+        many(&mut l, "A", 3, 9 * DAY, 10 * DAY, &text);
+        let e = Case::new(10, l).run().entries.remove(0);
+        assert!(!e.example.contains("xK"), "{}", e.example);
+    }
+
+    #[test]
+    fn copies_of_a_log_do_not_raise_the_rate() {
+        let mut l = Log::default();
+        for _ in 0..2 {
+            many(&mut l, "A", 20, 0, 10 * DAY, "[EventID 1] x");
+        }
+        let mut c = Case::new(10, l);
+        c.logs.push(c.logs[0].clone());
+        let e = c.run().entries.remove(0);
+        assert_eq!((e.count, e.per_day), (40, Some(2.0)));
     }
 
     #[test]
