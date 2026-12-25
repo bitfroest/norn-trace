@@ -27,6 +27,12 @@ struct Forms {
     net: Regex,
     user_switch: Regex,
     p_switch: Regex,
+    task_password: Regex,
+    task_account: Regex,
+    task_command: Regex,
+    task_line: Regex,
+    task_option: Regex,
+    task_option_behind: Regex,
     prose: Regex,
     prose_id: Regex,
     prose_here: Regex,
@@ -48,6 +54,19 @@ fn registry(id: &str) -> String {
 
 fn prose_form(id: &str) -> String {
     format!(r#"(?i)({KEYS}){id}(?:[ \t]+(?:is|was|ist|lautet):?[ \t]+|([ \t]+))(\\*["'])?"#)
+}
+
+/// The options of `schtasks /create` and `/change`.
+const TASK_OPTIONS: &str = "s|u|p|ru|rp|sc|mo|d|m|i|tn|tr|st|ri|et|du|k|xml|v1|f|rl|delay|it|np|z|sd|ed|ec|hresult|enable|disable|create|change";
+
+/// A switch of schtasks with the opening quote of its value. The command takes
+/// `/` and `-`, a blank and a colon, no `--` and no `=`. In turn: the switch in
+/// quotes of its own (`"/rp" "x"`, `'/rp','x'`), with its value in the same
+/// quotes (`"/rp:x"`, group 2), and as it is mostly written.
+fn task_switch(name: &str) -> String {
+    format!(
+        r#"(?i)(?:\\*["'][/-]{name}\\*["'](?:[ \t]*,[ \t]*|[ \t]+)(\\*["'])?|(\\*["'])[/-]{name}:|(?:^|[\s"'`(,;]|{MASKED})[/-]{name}(?:[ \t]+|:)(\\*["'])?)"#
+    )
 }
 
 fn forms() -> &'static Forms {
@@ -96,6 +115,17 @@ fn forms() -> &'static Forms {
             &format!(r#"(?i)(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)(?:u|usr|user|user-?name|login)(?:[ \t]|[:=])"#),
         ),
         p_switch: re(&format!(r#"(?i)(?:^|[\s"'`(,;]|{MASKED})(?:--?|/)p(?:[ \t]+|[:=])(\\*["'])?"#)),
+        task_password: re(&task_switch("rp")),
+        task_account: re(&task_switch("ru")),
+        // the command itself, for a password without an account beside it
+        task_command: re(r#"(?i)\bschtasks(?:\.exe)?\\*["']?[ \t]+[/-](?:create|change)\b"#),
+        task_line: re(
+            r#"(?i)\bschtasks|(?:^|[\s"'`(,;])[/-](?:create|change|xml|tn|tr|sc|rp)\b"#,
+        ),
+        task_option: re(&format!(r"(?i)^(?:/\?|[/-](?:{TASK_OPTIONS})(?::|$))")),
+        task_option_behind: re(&format!(
+            r#"(?i)[ \t][/-](?:{TASK_OPTIONS})(?:[\s:"'\\]|$)"#
+        )),
         prose: re(&prose_form("")),
         prose_id: re(&prose_form(ID)),
         prose_here: re(&format!("^(?:{})", prose_form(""))),
@@ -883,7 +913,15 @@ pub(super) fn last_told(line: &str) -> Option<(usize, usize, Option<&str>)> {
 fn line_before_names(v: &str) -> usize {
     let line = &v[..line_len(v)];
     let (p, f) = (super::pats(), forms());
-    let names = [&p.kv, &p.switch, &f.prose, &f.p_switch, &f.user_switch];
+    let names = [
+        &p.kv,
+        &p.switch,
+        &f.prose,
+        &f.p_switch,
+        &f.user_switch,
+        &f.task_password,
+        &f.task_account,
+    ];
     let first = names
         .iter()
         .filter_map(|re| re.find(line))
@@ -963,6 +1001,162 @@ fn behind_inner_commands(s: &str, mut from: usize, mut end: usize) -> usize {
         from = start;
     }
     end
+}
+
+/// Words behind `/ru` or `/rp` in a sentence about the switches.
+const SENTENCE: &[&str] = &[
+    "alone",
+    "and",
+    "are",
+    "can",
+    "for",
+    "in",
+    "is",
+    "ist",
+    "kann",
+    "may",
+    "mit",
+    "must",
+    "muss",
+    "not",
+    "nicht",
+    "oder",
+    "option",
+    "or",
+    "parameter",
+    "sind",
+    "switch",
+    "to",
+    "und",
+    "was",
+    "wenn",
+    "when",
+    "with",
+    "without",
+];
+
+/// A value of a switch of schtasks: where it begins, and its quote.
+pub(crate) struct TaskValue<'a> {
+    pub(crate) start: usize,
+    pub(crate) quote: Option<&'a str>,
+}
+
+/// The next match of `re` (see [`task_switch`]) from `pos` on that is no word of
+/// a sentence.
+fn next_task_value<'a>(s: &'a str, re: &Regex, mut pos: usize) -> Option<TaskValue<'a>> {
+    loop {
+        let c = re.captures_at(s, pos)?;
+        let all = c.get(0)?;
+        let start = all.end();
+        let own = c.get(1).or(c.get(3)).map(|m| m.as_str());
+        // `"/rp:x y"`, but not `"/rp:x /ru bob"`: no further than a value goes
+        let around = c.get(2).map(|m| m.as_str()).filter(|q| {
+            let near = &s[start..];
+            let near = &near[..near.char_indices().nth(256).map_or(near.len(), |(i, _)| i)];
+            let line = &near[..line_len(near)];
+            line.find(q)
+                .is_some_and(|n| !forms().task_option_behind.is_match(&line[..n]))
+        });
+        let quote = own.or(around);
+        let rest = &s[start..];
+        let near = &rest[..rest.char_indices().nth(16).map_or(rest.len(), |(i, _)| i)];
+        let end = near.find(|c: char| !c.is_alphanumeric());
+        let word = near[..end.unwrap_or(near.len())].to_lowercase();
+        let sentence = quote.is_none()
+            && SENTENCE.contains(&word.as_str())
+            && end.is_none_or(|n| near[n..].starts_with([' ', ',', '.', ';', '\r', '\n']));
+        if !sentence {
+            return Some(TaskValue { start, quote });
+        }
+        pos = start;
+    }
+}
+
+/// The accounts scheduled tasks run as (`schtasks /ru bob`), from left to right.
+pub(crate) fn task_accounts(s: &str) -> impl Iterator<Item = TaskValue<'_>> {
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        let v = next_task_value(s, &forms().task_account, pos)?;
+        pos = v.start;
+        Some(v)
+    })
+}
+
+/// Does a line hold schtasks or another of its switches? `-ru` alone is one of
+/// many other tools.
+pub(crate) fn is_task_line(line: &str) -> bool {
+    forms().task_line.is_match(line)
+}
+
+/// The password a scheduled task runs with (`schtasks /ru bob /rp x`): with `/ru`
+/// or the command itself on the same line. Behind the steps for names: the value may
+/// hold the name of another secret, or end at the quote of its value.
+pub(super) fn mask_task_password(s: &str, put: Put) -> Option<String> {
+    let f = forms();
+    let mut out = Out::new(s, put);
+    // where the lines with such a command have a sign of it, from left to right
+    let mut signs: Option<Vec<usize>> = None;
+    let mut line = 0..0;
+    let mut pos = 0;
+    while let Some(v) = next_task_value(s, &f.task_password, pos) {
+        let (start, quote) = (v.start, v.quote);
+        pos = start;
+        let signs = signs.get_or_insert_with(|| {
+            let mut all: Vec<usize> = task_accounts(s).map(|a| a.start).collect();
+            all.extend(f.task_command.find_iter(s).map(|m| m.end()));
+            all.sort_unstable();
+            all
+        });
+        // the line is looked up once for all switches on it
+        if start >= line.end {
+            let end = s[start..].find('\n').map_or(s.len(), |n| start + n);
+            line = s[line.end..start]
+                .rfind('\n')
+                .map_or(line.end, |n| line.end + n)..end;
+        }
+        let i = signs.partition_point(|p| *p < line.start);
+        if !signs.get(i).is_some_and(|p| *p <= line.end) {
+            continue;
+        }
+        let mut end = start + value_len(s, start, quote);
+        // a part of it that looked like a secret of its own went before
+        while quote.is_none() && super::masked_len(&s[end..]).is_some() {
+            end += word_len(&s[end..]);
+        }
+        let v = &s[start..end];
+        // `/rp /sc daily`: without a password the command asks for it
+        if quote.is_none() && f.task_option.is_match(v) {
+            continue;
+        }
+        pos = end;
+        let cut = quote.is_none() && cut_at_name(s, start, end);
+        if is_variable(v, quote) || is_blank_form(v) || !(is_value(v) || (cut && !harmless(v))) {
+            continue;
+        }
+        out.redact(start, end, "password");
+    }
+    out.done()
+}
+
+/// `%NAME%`, `$name`, `$env:NAME`, `$(…)`, `${name}`. In single quotes, and with
+/// a digit or a special character in it, a `$` is one of the password.
+fn is_variable(v: &str, quote: Option<&str>) -> bool {
+    if v.starts_with('%') {
+        return v.len() > 2 && v.ends_with('%');
+    }
+    let single = quote.is_some_and(|q| q.ends_with('\''));
+    v.strip_prefix('$').filter(|_| !single).is_some_and(|n| {
+        n.starts_with(['(', '{'])
+            || (n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && n.chars()
+                    .all(|c| c.is_ascii_alphabetic() || matches!(c, '_' | ':' | '.')))
+    })
+}
+
+/// `[password]` in the help of a command.
+fn is_blank_form(v: &str) -> bool {
+    let inner = v.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
+    inner.is_some_and(|v| v.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
 fn mask_p_switch(s: &str, put: Put) -> Option<String> {

@@ -3726,3 +3726,170 @@ fn a_quote_behind_a_blank_closes_nothing_of_the_line_above() {
         );
     }
 }
+
+// ---- the password of a scheduled task (schtasks /ru <account> /rp <password>)
+
+/// Every way schtasks takes the two: a slash or a dash, a blank or a colon,
+/// either one first, in any case.
+#[test]
+fn the_password_of_a_scheduled_task() {
+    let r = "<redacted:password>";
+    for (before, after) in [
+        ("schtasks /create /tn Demo /ru bob /rp ", " /sc daily"),
+        ("schtasks.exe /Create /RU EX\\bob /RP ", ""),
+        ("schtasks /change /tn Demo /rp ", " /ru bob"),
+        ("schtasks -create -ru bob -rp ", " -sc daily"),
+        ("schtasks /create /ru:bob /rp:", " /sc:daily"),
+        ("/tn Demo /Ru \"EX\\bob lee\" /Rp ", "\r\nnext"),
+        ("cmd /c \"schtasks /create /ru bob /rp ", "\""),
+        ("args: '/ru bob /rp ", "' done"),
+        ("/s srv /u eve /p <redacted:password> /ru bob /rp ", ""),
+        // without /ru: the command itself tells
+        ("schtasks /change /tn Demo /rp ", ""),
+        (
+            "\"C:\\Windows\\schtasks.exe\" /create /xml a.xml /rp ",
+            " /f",
+        ),
+    ] {
+        for quote in ["", "\"", "'", "\\\""] {
+            let in_quotes = before.contains("c \"") || before.contains("args");
+            if in_quotes && !quote.is_empty() {
+                continue;
+            }
+            for value in [
+                S.to_string(),
+                format!("{S} x"),
+                "Sommer".into(),
+                "7391046".into(),
+            ] {
+                if quote.is_empty() && value.contains(' ') {
+                    continue;
+                }
+                becomes(
+                    &format!("{before}{quote}{value}{quote}{after}"),
+                    &format!("{before}{quote}{r}{quote}{after}"),
+                );
+            }
+        }
+    }
+    // as a list of arguments, and with the switch in the same quotes
+    for (before, after) in [
+        ("schtasks '/create','/ru','bob','/rp','", "','/f'"),
+        ("@(\"/ru\", \"bob\", \"/rp\", \"", "\")"),
+        ("schtasks \"/ru\" \"bob\" \"/rp\" \"", "\" /f"),
+        ("schtasks /ru bob \"/rp:", "\" /f"),
+    ] {
+        for value in [S.to_string(), format!("{S} x")] {
+            becomes(
+                &format!("{before}{value}{after}"),
+                &format!("{before}{r}{after}"),
+            );
+        }
+    }
+    // schtasks takes a password that begins like a switch, a path or a variable
+    for v in [
+        "/Zk7vQ2pLm",
+        "-Zk7vQ2pLm",
+        "%Zk7vQ2pLm",
+        "/sommer",
+        "$Zk7#vQ2",
+        "$Zk7vQ2pLm",
+    ] {
+        becomes(
+            &format!("schtasks /create /ru bob /rp {v} /f"),
+            &format!("schtasks /create /ru bob /rp {r} /f"),
+        );
+    }
+    becomes(
+        "schtasks /create /ru bob /rp '$Zk7vQ2' /f",
+        &format!("schtasks /create /ru bob /rp '{r}' /f"),
+    );
+    // however far the two are from each other, and once per command
+    let tr = format!("/tr \"C:\\Tools\\{}.exe\"", "a".repeat(400));
+    becomes(
+        &format!("schtasks /create /ru bob {tr} /rp {S}"),
+        &format!("schtasks /create /ru bob {tr} /rp {r}"),
+    );
+    becomes(
+        &format!("schtasks /create /s srv /u eve /p {S} /ru bob /rp {S}1 /f"),
+        &format!("schtasks /create /s srv /u eve /p {r} /ru bob /rp {r} /f"),
+    );
+    // the value holds what a later step would look for
+    becomes(
+        &format!("schtasks /create /ru bob /rp token={S} /f"),
+        &format!("schtasks /create /ru bob /rp {r} /f"),
+    );
+}
+
+/// No password, or not this switch.
+#[test]
+fn a_switch_like_the_one_of_a_scheduled_task_stays() {
+    for text in [
+        // asked for, a variable, none at all
+        "schtasks /create /ru bob /rp * /sc daily",
+        "schtasks /create /ru bob /rp \"*\" /sc daily",
+        "schtasks /create /ru bob /rp %TASKPW% /sc daily",
+        "schtasks /create /ru bob /rp $taskValue /sc daily",
+        "schtasks /create /ru bob /rp \"$env:TASKVALUE\" /sc daily",
+        "schtasks /create /ru bob /rp $(Get-Value) /sc daily",
+        "schtasks /create /ru bob /rp /sc daily",
+        "schtasks /create /ru bob /rp /RL HIGHEST",
+        "schtasks /create /ru bob /rp /delay:0001:00",
+        "schtasks /create /ru bob /rp",
+        "schtasks /create /ru SYSTEM /rp \"\" /sc daily",
+        "schtasks /create /ru \"\" /tn Demo",
+        // sentences and the help of the command
+        "Can be combined with /RU and /RP switches, or with /RP alone.",
+        "use /rp with /ru to set it, /ru or /rp must be given",
+        "/ru ist gesetzt, /rp fehlt noch immer",
+        "    [/RU username [/RP secretword]] /SC schedule [/MO modifier]",
+        "    /RP  [secretword]  Specifies it for the \"run as\" user, see /RU username",
+        // paths, addresses, other tools
+        "GET https://h.example/ru/index /rp/home1234 200",
+        "https://h.example/rp Folder1234 https://h.example/ru x",
+        r"C:\Data\rp Folder1234 C:\Data\ru x",
+        "copy /ru/a1 /rp/b1234",
+        "tool /rp Folder1234",
+        "cp -rp Folder1234 Target1234",
+        "tool --ru bob --rp Folder1234",
+        "tool /ru=bob /rp=Folder1234",
+        "tool /rpx Folder1234 /ru bob",
+        "schtasks /query /tn Demo",
+        "schtasks /create /ru bob\r\ntool /rp Folder1234",
+    ] {
+        stays(text);
+    }
+}
+
+/// Read once, however many of them stand on a line.
+#[test]
+fn passwords_of_scheduled_tasks_take_linear_time() {
+    for form in [
+        "/ru b /rp ab1cd ",
+        "/rp ab1cd ",
+        "/ru b ",
+        "/rp \"a ",
+        "/ru \"a /rp \"b ",
+        "/rp /sc ",
+        "/ru b\n/rp ab1cd\n",
+        "schtasks /create /rp ab1cd ",
+        "\"/rp\",\"ab1cd\",",
+    ] {
+        takes_linear_time("", form, "");
+        takes_linear_time("/ru b ", form, " /ru b");
+    }
+}
+
+/// What norn-collect wrote is known as a placeholder: nothing is replaced or
+/// counted again.
+#[test]
+fn the_masked_password_of_a_scheduled_task_is_not_counted_again() {
+    for text in [
+        "schtasks /create /ru bob /rp <redacted:password> /sc daily",
+        "schtasks /create /ru \"<domain-1>\\<user-1>\" /rp \"<redacted:password>\"",
+        "schtasks '/ru','bob','/rp','<redacted:password>'",
+        "token=<redacted:token>password=\"<redacted:password>\" next",
+    ] {
+        same(text);
+    }
+}

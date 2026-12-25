@@ -77,7 +77,13 @@ needs a reason in its pull request.
    - The account behind `/user:` or `/u:` is replaced before the addresses and
      the known names, which would take only a part of it. A plain word there
      counts as an account unless it is a path, a variable, a number or one of a
-     few words (`true`, `all`).
+     few words (`true`, `all`). The one behind `/ru` of `schtasks` is taken the same
+     way when the line holds the command or another of its switches (`-ru` belongs to
+     other tools, too); there a word of every log stays even where it is given.
+   - `schtasks` takes `/rp x`, `-rp x` and `/rp:x`, but no `--rp` and no `/rp=x`, and a
+     password that begins with `/` or `-`. The value is masked with `/ru` on the same
+     line, or `schtasks /create` or `/change`, however far apart they are. Only a
+     switch of the command, `*` and a variable are no password.
    - `mask_text` keeps the number of lines; line numbers mean the original
      file.
    - A value that is text only after decoding is scanned then: ETW values

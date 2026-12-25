@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 mod forms;
+pub(crate) use forms::{is_task_line, task_accounts};
 
 /// Hits per kind, for the count in the report. Never holds a value.
 pub type Hits = BTreeMap<String, usize>;
@@ -1773,6 +1774,7 @@ fn scan<'a>(s: &'a str, put: Put) -> Cow<'a, str> {
         late!(mask_values(&out, &p.kv_id, put));
         late!(forms::mask_with_id(&out, put));
     }
+    late!(forms::mask_task_password(&out, put));
     late!(forms::mask_open_positional(&out, put));
     if late {
         if let Some(text) = judge_again(&out, true, put) {

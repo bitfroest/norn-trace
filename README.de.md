@@ -129,7 +129,7 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
 - **Nichts verlässt den Rechner.** Der einzige Netzzugriff ist das ausdrücklich
   gestartete Self-Update gegen die GitHub-Releases.
 - **Maskierung standardmässig an:** UPNs, SIDs, Benutzerpfade, DOMAIN\user,
-  Konten hinter `/user:` und `/u:` auf Kommandozeilen, Seriennummern, Host-/Tenant-Namen (inkl. Werten aus `dsregcmd /status`) und
+  Konten hinter `/user:`, `/u:` und `schtasks /ru` auf Kommandozeilen, Seriennummern, Host-/Tenant-Namen (inkl. Werten aus `dsregcmd /status`) und
   kontextabhängige GUIDs werden durch stabile Platzhalter ersetzt (`<upn-1>` ist
   immer derselbe Benutzer), auch in Versionen, App-IDs, Paketnamen und
   OS-Angaben aus der Registry.

@@ -706,7 +706,7 @@ const NO_ACCOUNT: &[&str] = &[
 /// More bytes than a domain and an account name have together.
 const ACCOUNT_LEN: usize = 1024;
 
-/// The account behind a switch `/user:` or `/u:`: where it stands, its kind and
+/// The account behind a switch `/user:`, `/u:` or `/ru`: where it stands, its kind and
 /// the value as it is known elsewhere in the logs.
 struct SwitchUser<'a> {
     start: usize,
@@ -752,6 +752,11 @@ fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
             found.push(u);
         }
     }
+    let tasks = task_users(s);
+    if !tasks.is_empty() {
+        found.extend(tasks);
+        found.sort_by_key(|u| u.start);
+    }
     // `/user:"CONTOSO\a /user:b"`: the first one holds the second
     let mut end = 0;
     found.retain(|u| {
@@ -762,6 +767,79 @@ fn switch_users(s: &str) -> Vec<SwitchUser<'_>> {
         apart
     });
     found
+}
+
+/// Accounts without a domain of their own a scheduled task often runs as, and
+/// what the help of the command writes in their place.
+const TASK_ACCOUNTS: &[&str] = &[
+    "administratoren",
+    "administrators",
+    "authenticated users",
+    "authentifizierte benutzer",
+    "benutzer",
+    "everyone",
+    "interactive",
+    "interaktiv",
+    "jeder",
+    "local service",
+    "localservice",
+    "lokaler dienst",
+    "network service",
+    "networkservice",
+    "netzwerkdienst",
+    "runasuser",
+    "username",
+];
+
+/// The accounts behind `schtasks /ru`, in order. `-ru` is a switch of other
+/// tools, too: something else on the line has to tell the command. A word of
+/// every log is none, not even where it stands.
+fn task_users(s: &str) -> Vec<SwitchUser<'_>> {
+    let mut found = Vec::new();
+    // the line that was looked at last, and whether it holds the command
+    let (mut line, mut is_task) = (0..0, false);
+    for v in crate::secrets::task_accounts(s) {
+        let start = v.start;
+        if start >= line.end {
+            let from = s[line.end..start].rfind('\n');
+            let to = s[start..].find('\n').map_or(s.len(), |n| start + n);
+            line = from.map_or(line.end, |n| line.end + n)..to;
+            is_task = crate::secrets::is_task_line(&s[line.clone()]);
+        }
+        if !is_task {
+            continue;
+        }
+        let mut to = line.end.min(start + ACCOUNT_LEN);
+        while !s.is_char_boundary(to) {
+            to -= 1;
+        }
+        let near = s[start..to].trim_end_matches('\r');
+        let quoted = v.quote.map(|q| near.find(q).unwrap_or(near.len()));
+        let value = quoted.map_or_else(|| bare_account(near), |end| &near[..end]);
+        // `/ru NT AUTHORITY\SYSTEM` without its quotes
+        let low = near.to_lowercase();
+        let built_in = |names: &[&str]| names.iter().any(|n| starts_with_word(&low, n));
+        if built_in(TASK_ACCOUNTS) || built_in(BUILTIN_DOMAINS) {
+            continue;
+        }
+        let lead = value.len() - value.trim_start().len();
+        if let Some(mut u) = switch_account(value.trim()) {
+            let option = quoted.is_none() && value.starts_with('-');
+            if option || (u.kind == "user" && is_log_word(&u.value)) {
+                continue;
+            }
+            u.start += start + lead;
+            u.end += start + lead;
+            found.push(u);
+        }
+    }
+    found
+}
+
+/// Does `text` begin with `word` as a whole, not as a part of a longer name?
+fn starts_with_word(text: &str, word: &str) -> bool {
+    text.strip_prefix(word)
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || "-_.@$".contains(c)))
 }
 
 /// An account without quotes: up to a blank or a character no account name can
@@ -2422,6 +2500,7 @@ mod tests {
         for text in [
             r#"/user:"FABRIKAM\ann /user:bob" x"#,
             r#""/user:FABRIKAM\ann /u:CONTOSO\kim" x"#,
+            r#"schtasks /ru "FABRIKAM\ann /user:bob" x"#,
         ] {
             let out = Masker::build([text], &[]).mask(text);
             assert!(!out.contains("ann") && !out.contains("FABRIKAM"), "{out}");
@@ -2451,6 +2530,137 @@ mod tests {
             .mask(texts[4])
             .contains(r"/user:%USERDOMAIN%\%USERNAME% *"));
         assert!(m.mask(texts[6]).starts_with("/user:SYSTEM "));
+    }
+
+    /// The account a scheduled task runs as (`schtasks /ru`), given behind a blank
+    /// or a colon (#141).
+    #[test]
+    fn accounts_of_scheduled_tasks() {
+        let known = r"schtasks /create /tn Demo /ru CONTOSO\svc-share /rp <redacted:password>";
+        let m = Masker::build([known], &[]);
+        for (text, want) in [
+            (
+                r"schtasks /create /RU CONTOSO\svc-share /f",
+                "schtasks /create /RU <account-1> /f",
+            ),
+            (
+                r"schtasks -create -ru contoso\svc-share -f",
+                "schtasks -create -ru <account-1> -f",
+            ),
+            (
+                r"/create /ru:CONTOSO\svc-share /sc daily",
+                "/create /ru:<account-1> /sc daily",
+            ),
+            (
+                r#"schtasks /ru "CONTOSO\svc-share" /f"#,
+                r#"schtasks /ru "<account-1>" /f"#,
+            ),
+            (
+                r"/rp <redacted:password> /ru 'CONTOSO\svc-share'",
+                "/rp <redacted:password> /ru '<account-1>'",
+            ),
+            (
+                r#"schtasks /ru \"CONTOSO\\svc-share\" /f"#,
+                r#"schtasks /ru \"<account-1>\" /f"#,
+            ),
+            (
+                r"schtasks '/ru','CONTOSO\svc-share','/f'",
+                "schtasks '/ru','<account-1>','/f'",
+            ),
+            (
+                r#"schtasks "/ru:CONTOSO\svc-share" /f"#,
+                r#"schtasks "/ru:<account-1>" /f"#,
+            ),
+            ("schtasks /ru svc-share /f", "schtasks /ru <user-1> /f"),
+            (
+                r"net use /user:CONTOSO\svc-share & schtasks /ru svc-share",
+                "net use /user:<account-1> & schtasks /ru <user-1>",
+            ),
+            ("ran svc-share", "ran <user-1>"),
+        ] {
+            assert_eq!(m.mask(text), want, "{text}");
+            assert_eq!(m.mask(want), want, "second pass");
+        }
+        let out = Masker::build([], &[]).mask("schtasks /ru \"FABRIKAM\\ann lee\" /f");
+        assert!(out.starts_with("schtasks /ru \"<account-x"), "{out}");
+        let upn = Masker::build([], &[]).mask("schtasks /ru ann@fabrikam /f");
+        assert!(upn.starts_with("schtasks /ru <upn-x"), "{upn}");
+    }
+
+    /// Built-in accounts, words of every log and the same letters elsewhere.
+    #[test]
+    fn a_scheduled_task_without_an_account_of_its_own_stays() {
+        let accounts = [
+            "SYSTEM",
+            "system",
+            "\"\"",
+            "''",
+            "\"SYSTEM\"",
+            r#""NT AUTHORITY\SYSTEM""#,
+            r"NT AUTHORITY\SYSTEM",
+            r#""NT AUTHORITY\LOCAL SERVICE""#,
+            r#""NT-AUTORITÄT\NETZWERKDIENST""#,
+            r"NT-AUTORITÄT\SYSTEM",
+            r"BUILTIN\Administrators",
+            "LOCALSERVICE",
+            "NETWORKSERVICE",
+            "\"LOCAL SERVICE\"",
+            "NETWORK SERVICE",
+            "INTERACTIVE",
+            "Administrators",
+            "Administrator",
+            "Users",
+            "\"Authenticated Users\"",
+            "install",
+            "Service",
+            "Agent",
+            "%USERNAME%",
+            "$env:USERNAME",
+            "S-1-5-18",
+            "/rp",
+            "/sc daily",
+            "<user-3>",
+        ];
+        let texts: Vec<String> = accounts
+            .iter()
+            .map(|a| format!("schtasks /create /tn Demo /ru {a} /f"))
+            .collect();
+        let others = [
+            "Can be combined with /RU and /RP switches.",
+            "schtasks: /ru is set, /ru must be given",
+            "/ru zzword and nothing of a task",
+            "grep -ru zzword folder",
+            "setup.exe /ru zzword",
+            "https://contoso.example/ru zzword /tn",
+        ];
+        let texts: Vec<&str> = texts.iter().map(String::as_str).chain(others).collect();
+        let m = Masker::build(texts.iter().copied(), &[]);
+        for t in &texts {
+            assert_eq!(m.mask(t), *t);
+        }
+        for log in ["the install failed", "Users and Service", "zzword"] {
+            assert_eq!(m.mask(log), log);
+        }
+        // with a domain of its own the account goes, its name is no literal
+        let text = r"schtasks /ru CONTOSO\install /f";
+        let m = Masker::build([text], &[]);
+        assert_eq!(m.mask(text), "schtasks /ru <account-1> /f");
+        assert_eq!(m.mask("the install failed"), "the install failed");
+    }
+
+    #[test]
+    fn accounts_of_scheduled_tasks_on_a_long_line_take_linear_time() {
+        let time = |n: usize| {
+            let text = r"/tn a /ru CONTOSO\kim /rp none ".repeat(n);
+            let runs = (0..3).map(|_| {
+                let t0 = std::time::Instant::now();
+                assert_eq!(switch_users(&text).len(), n);
+                t0.elapsed()
+            });
+            runs.min().unwrap()
+        };
+        let (short, long) = (time(2_000), time(16_000));
+        assert!(long < short * 20, "{short:?} -> {long:?}");
     }
 
     /// A long line is not read to its end for every switch on it.

@@ -124,7 +124,7 @@ Since 0.4.0 the window and the CLI are in English.
 - **Nothing leaves the machine.** The only network access is the explicit
   self-update against GitHub releases.
 - **Masking on by default:** UPNs, SIDs, user paths, DOMAIN\user, accounts
-  behind `/user:` and `/u:` on a command line, serials,
+  behind `/user:`, `/u:` and `schtasks /ru` on a command line, serials,
   host/tenant names (incl. values from `dsregcmd /status`), UNC host and share
   names and context-sensitive GUIDs are replaced by stable placeholders
   (`<upn-1>` is always the same user), also in versions, app IDs, package names
