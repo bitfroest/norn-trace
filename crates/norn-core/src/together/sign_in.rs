@@ -204,6 +204,10 @@ fn a_short_loss_of_the_connection_is_no_warning() {
     // it does not pass, or one of them says something else
     let hours = (0..4).fold(kim(), |p, k| two(p, k * 40));
     assert_eq!(rated(&hours).0, Severity::Warning);
+    // each component alone passes, all of it together goes on for too long
+    let lost = |p, m| wam(p, m, "0xCAA82EE7", Some(KIM));
+    let turns = sync(lost(kim(), 0), 40, "0xcaa82ee2", "0xcaa82ee2");
+    assert_eq!(rated(&lost(turns, 100)).0, Severity::Warning);
     let real = |p: Package, m: i64| prt(mdm(p, m), m + 1, None);
     assert_eq!(
         rated(&real(two(two(kim(), 0), 200), 205)).0,
