@@ -228,6 +228,18 @@ pub struct Ctx<'a> {
     pub pool: &'a crate::etw::SchemaPool,
 }
 
+/// The result of a file that was on disk and could not be read when it was its
+/// turn: a gap of the report, and why the file says nothing.
+pub fn unread(f: &BundleFile, why: String) -> Parsed {
+    Parsed {
+        kind: crate::input::kind_label(Some(f.kind)).into(),
+        note: "not analysed".into(),
+        status: Some("unreadable".into()),
+        error: Some(why),
+        ..Default::default()
+    }
+}
+
 /// `data`: the bytes of the file. A text file gives them back once it is
 /// decoded: the text, the text without secrets and the events come on top.
 pub fn parse_file(f: &BundleFile, data: Arc<Vec<u8>>, ctx: &Ctx) -> Parsed {

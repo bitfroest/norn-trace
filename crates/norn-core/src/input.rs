@@ -3,12 +3,15 @@
 //! on the bytes. Every member of the package is kept for the Explorer view:
 //! in memory up to a budget ([`MemLimits`]), beyond it in a temporary spill
 //! folder that is removed with the analysis; with `--keep-extracted DIR` all
-//! members are written to that folder instead.
+//! members are written to that folder instead. The parsers use the same copy:
+//! what is beyond the budget is read from disk when it is parsed (a spilled or
+//! kept member, a file of an input folder). The command line without `--keep-extracted` writes nothing to
+//! disk: beyond the budget it holds the members of an archive deflated.
 
 use crate::model::{Gap, GapKind};
 use crate::text::decode_name;
 use regex::Regex;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -18,7 +21,8 @@ pub const MAX_FILE: u64 = 400 * 1024 * 1024;
 const MAX_SCRIPT: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 4;
 
-/// Memory budget for the unpacked package (Explorer contents).
+/// Memory budget for the unpacked package (Explorer contents and the bytes the
+/// parsers wait for).
 #[derive(Debug, Clone, Copy)]
 pub struct MemLimits {
     /// All members held in memory together.
@@ -51,6 +55,11 @@ pub enum Content {
     Mem(Arc<Vec<u8>>),
     /// On disk: original input file, spill folder or `--keep-extracted` folder.
     Disk(PathBuf),
+    /// Deflated in memory, and its size: beyond the budget where nothing is
+    /// written to disk.
+    Packed(Arc<Vec<u8>>, usize),
+    /// Was on disk and could not be read; why.
+    Lost(String),
     /// Not available (too big, unreadable, or not kept).
     #[default]
     None,
@@ -63,7 +72,14 @@ impl Content {
             Content::Mem(d) => Ok(d.clone()),
             Content::Disk(p) => std::fs::read(p)
                 .map(Arc::new)
-                .map_err(|e| format!("unreadable: {e}")),
+                .map_err(|e| format!("{UNREADABLE}{e}")),
+            Content::Packed(packed, size) => {
+                let mut data = Vec::with_capacity(*size);
+                (flate2::read::DeflateDecoder::new(&packed[..]).read_to_end(&mut data))
+                    .map(|_| Arc::new(data))
+                    .map_err(|e| format!("{UNREADABLE}{e}"))
+            }
+            Content::Lost(why) => Err(why.clone()),
             Content::None => Err("content not available (too large or not extractable)".into()),
         }
     }
@@ -399,6 +415,8 @@ pub struct Bundle {
     pub limits: MemLimits,
     /// Bytes of members held in memory for the Explorer.
     pub held: u64,
+    /// Bytes held in memory for the parsers alone; the budget covers both.
+    pub waiting: u64,
     /// Spill folder (created on first use).
     pub spill: Option<WorkDir>,
     /// Members written to the spill folder (count, bytes).
@@ -459,7 +477,7 @@ impl Bundle {
             return Content::None;
         }
         let n = data.len() as u64;
-        if n <= self.limits.file && self.held + n <= self.limits.total {
+        if self.has_room(n) {
             self.held += n;
             return Content::Mem(data);
         }
@@ -481,13 +499,14 @@ impl Bundle {
     }
 
     /// Record a member of the package (and keep its bytes for the Explorer).
+    /// Returns the kept copy.
     fn record(
         &mut self,
         logical: &str,
         kind: Option<FileKind>,
         data: Option<Arc<Vec<u8>>>,
         size: u64,
-    ) {
+    ) -> Content {
         if let Some(d) = &data {
             if d.len() <= MAX_SCRIPT && crate::remediations::is_script_path(logical) {
                 self.scripts.push((logical.to_string(), d.to_vec()));
@@ -501,8 +520,38 @@ impl Bundle {
             path: logical.to_string(),
             size,
             kind: kind_label(kind),
-            content,
+            content: content.clone(),
         });
+        content
+    }
+
+    /// The copy of a member the parsers read: the one that is kept. Where there
+    /// is none (nothing is kept, or the disk is full) and for a member of the
+    /// `--keep-extracted` folder one in memory, while the budget has room.
+    fn for_parsers(&mut self, kept: Content, data: Arc<Vec<u8>>) -> Content {
+        let n = data.len() as u64;
+        match kept {
+            Content::Mem(_) => return kept,
+            Content::Disk(_) if self.workdir.is_none() || !self.has_room(n) => return kept,
+            _ => {}
+        }
+        if self.has_room(n) {
+            self.waiting += n;
+            return Content::Mem(data);
+        }
+        let fast = flate2::Compression::fast();
+        let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), fast);
+        match packed.write_all(&data).and_then(|_| packed.finish()) {
+            Ok(mut packed) => {
+                packed.shrink_to_fit();
+                Content::Packed(Arc::new(packed), data.len())
+            }
+            Err(_) => Content::Mem(data),
+        }
+    }
+
+    fn has_room(&self, n: u64) -> bool {
+        n <= self.limits.file && self.held + self.waiting + n <= self.limits.total
     }
     fn record_on_disk(&mut self, logical: &str, kind: Option<FileKind>, p: &Path, size: u64) {
         if size as usize <= MAX_SCRIPT && crate::remediations::is_script_path(logical) {
@@ -773,39 +822,51 @@ fn read_path_file(p: &Path, logical: &str, b: &mut Bundle, depth: usize) {
         gap_too_big(b, logical, size);
         return;
     }
-    match std::fs::read(p) {
-        Ok(data) => add_member_ext(b, logical, kind, Arc::new(data), depth, true),
+    if is_cab(logical) {
+        match std::fs::read(p) {
+            Ok(data) => read_cab(&data, logical, b, depth),
+            Err(e) => gap_unreadable(b, logical, &e.to_string()),
+        }
+        return;
+    }
+    // beyond the budget it is read when it is parsed; what cannot be opened is no
+    // file of the bundle
+    let content = if b.has_room(size) {
+        std::fs::read(p).map(|d| Content::Mem(Arc::new(d)))
+    } else {
+        std::fs::File::open(p).map(|_| Content::Disk(p.to_path_buf()))
+    };
+    match content {
+        Ok(content) => {
+            if content.in_memory() {
+                b.waiting += size;
+            }
+            b.files.push(BundleFile {
+                path: logical.to_string(),
+                kind,
+                size,
+                content,
+            });
+        }
         Err(e) => gap_unreadable(b, logical, &e.to_string()),
     }
 }
 
 fn add_member(b: &mut Bundle, logical: &str, kind: FileKind, data: Vec<u8>, depth: usize) {
-    add_member_ext(b, logical, kind, Arc::new(data), depth, false)
-}
-
-/// `recorded`: the member was already entered into the tree (files of input folders).
-fn add_member_ext(
-    b: &mut Bundle,
-    logical: &str,
-    kind: FileKind,
-    data: Arc<Vec<u8>>,
-    depth: usize,
-    recorded: bool,
-) {
     if is_cab(logical) {
         read_cab(&data, logical, b, depth);
     } else if is_zip(logical) {
         read_zip(Cursor::new(&data[..]), logical, b, depth);
     } else {
-        if !recorded {
-            let n = data.len() as u64;
-            b.record(logical, Some(kind), Some(data.clone()), n);
-        }
+        let data = Arc::new(data);
+        let size = data.len() as u64;
+        let kept = b.record(logical, Some(kind), Some(data.clone()), size);
+        let content = b.for_parsers(kept, data);
         b.files.push(BundleFile {
             path: logical.to_string(),
             kind,
-            size: data.len() as u64,
-            content: Content::Mem(data),
+            size,
+            content,
         });
     }
 }
@@ -1121,7 +1182,6 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = Cursor::new(Vec::new());

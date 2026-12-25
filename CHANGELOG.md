@@ -66,8 +66,12 @@
 
 ### Changed
 - **Large packages take less memory** (#125). The bytes of a file are released as
-  soon as it is parsed, not at the end of the analysis. What the Explorer of the
-  window holds is not affected.
+  soon as it is parsed, not at the end of the analysis. Files beyond the memory
+  budget (`NORN_TRACE_MEM_LIMIT_MB`) are read from the spill folder when it is
+  their turn, those of a folder and of `--keep-extracted` from where they are; the
+  budget covered the Explorer only. A file that cannot be read then is a gap with
+  its reason. The command line still writes nothing of an archive to disk: what is
+  beyond the budget waits compressed in memory.
 - **A package that cannot be read no longer looks like a healthy device** (#129).
   A ZIP that is cut off, an empty file, a file that is no archive, an archive or
   folder without files and files without a single entry get a head of their own,

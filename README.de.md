@@ -200,12 +200,16 @@ norn-trace version
   überspringt sie (sie stehen dann als Lücke in der Liste). Unter Windows wird
   `tracerpt.exe` nur als Rückfall genutzt, wenn eine Datei nicht nativ lesbar ist.
 - Archive (verschachtelte ZIP/CAB) werden im Speicher entpackt; die Parser lesen
-  die Bytes direkt, nichts wird auf die Platte geschrieben. `--keep-extracted DIR`
+  die Bytes direkt, nichts wird auf die Platte geschrieben. Was über das
+  Speicherbudget (siehe unten) hinausgeht, wartet komprimiert. `--keep-extracted DIR`
   schreibt den entpackten Baum nach `DIR` (muss leer oder neu sein) und behält ihn.
 - Das Fenster behält jedes Element des Pakets für den Explorer: im Speicher bis
   insgesamt 512 MB (eine Datei höchstens 128 MB); was darüber hinausgeht, kommt in
   einen privaten Auslagerungsordner im Temp-Verzeichnis, der beim Schliessen der
-  Analyse entfernt wird. `NORN_TRACE_MEM_LIMIT_MB` ändert das Budget.
+  Analyse entfernt wird. Die Auswertung liest sie von dort, eine nach der
+  anderen, statt eine zweite Kopie zu halten. `NORN_TRACE_MEM_LIMIT_MB` ändert
+  das Budget. Fehlt dort eine Datei, bevor sie an der Reihe ist, steht sie als
+  Lücke im Bericht.
   Auslagerungsordner, die ein Absturz zurückgelassen hat, entfernt der nächste
   Lauf nach einem Tag.
 

@@ -198,12 +198,15 @@ norn-trace version
   skips them (they are then listed as a gap). On Windows `tracerpt.exe` is
   used only as fallback when a file cannot be read natively.
 - Archives (nested ZIP/CAB) are unpacked in memory; the parsers read the
-  bytes directly, nothing is written to disk. `--keep-extracted DIR` writes the
+  bytes directly, nothing is written to disk. What goes beyond the memory
+  budget (see below) waits compressed. `--keep-extracted DIR` writes the
   unpacked tree to `DIR` (must be empty or new) and keeps it.
 - The window keeps every member of the package for the Explorer: in memory up
   to 512 MB in total (one file at most 128 MB); members beyond that go to a
   private spill folder in the temp directory that is removed when the analysis
-  is closed. `NORN_TRACE_MEM_LIMIT_MB` changes the budget. Spill folders left
+  is closed. The analysis reads them from there, one after the other, instead of
+  holding a second copy. `NORN_TRACE_MEM_LIMIT_MB` changes the budget. A file
+  that is gone from there before its turn is listed as a gap. Spill folders left
   behind by a crash are removed by the next run after one day.
 
 ## What it reads

@@ -354,6 +354,154 @@ fn spill_folder_beyond_budget_is_removed() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A file beyond the budget is on disk only until it is parsed (#125).
+#[test]
+fn files_beyond_the_budget_are_not_held_in_memory() {
+    let dir = tmp("budget");
+    let (folder, zpath) = (dir.join("in"), dir.join("p.zip"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("c.log"), [b'c'; 300]).unwrap();
+    std::fs::write(folder.join("d.log"), [b'd'; 300]).unwrap();
+    std::fs::write(folder.join("e.log"), [b'e'; 401]).unwrap();
+    std::fs::write(folder.join("f.log"), [b'f'; 600]).unwrap();
+    let small = zip_with(&[("b.log", vec![b'b'; 300])]);
+    let zip = zip_with(&[("a.log", vec![b'a'; 600]), ("small.zip", small)]);
+    std::fs::write(&zpath, zip).unwrap();
+    let limits = crate::input::MemLimits {
+        total: 1300,
+        file: 500,
+    };
+    let collect = |keep: Option<crate::input::WorkDir>, contents: bool| {
+        let inputs = [zpath.clone(), folder.clone()];
+        let b = crate::input::collect_into(&inputs, true, keep, contents, limits, None).unwrap();
+        let of = |f: &crate::input::BundleFile| {
+            let name = f.path.rsplit('/').next().unwrap().to_string();
+            (name, f.content.in_memory())
+        };
+        let list: Vec<_> = b.files.iter().map(of).collect();
+        (b, list)
+    };
+    // a and f are too large for one file, e does not fit any more
+    let in_memory = ["b.log", "c.log", "d.log"];
+    let list: Vec<_> = ["a.log", "b.log", "c.log", "d.log", "e.log", "f.log"]
+        .map(|n| (n.to_string(), in_memory.contains(&n)))
+        .into();
+    // the window: the copy of the Explorer is the one the parsers read
+    let (b, found) = collect(None, true);
+    assert_eq!(found, list);
+    assert_eq!((b.held, b.waiting, b.spilled), (300, 600, (1, 600)));
+    assert!(b.files[0].content.disk().is_some());
+    assert!(b.files[0]
+        .content
+        .bytes()
+        .unwrap()
+        .iter()
+        .all(|x| *x == b'a'));
+    // --keep-extracted: everything is on disk, the small one waits in memory
+    let keep = crate::input::WorkDir::keep_at(&dir.join("keep")).unwrap();
+    let (b, found) = collect(Some(keep), false);
+    assert_eq!(found, list);
+    assert_eq!((b.held, b.waiting), (0, 900));
+    // the command line writes nothing to disk: the large one waits deflated
+    let (b, found) = collect(None, false);
+    assert_eq!(found, list);
+    assert!(b.spill.is_none());
+    assert_eq!((b.held, b.waiting), (0, 900));
+    let crate::input::Content::Packed(packed, 600) = &b.files[0].content else {
+        panic!("{:?}", b.files[0].content);
+    };
+    assert!(packed.len() < 100);
+    assert!(b.files[0].content.bytes().unwrap()[..] == [b'a'; 600]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_budget_does_not_change_the_result() {
+    let dir = tmp("budget-same");
+    let zip = dir.join("s.zip");
+    crate::sample::generate(&zip, 2).unwrap();
+    let result = |mem_limit_mb: u64, extract: bool| {
+        let a = analyze::run(&Options {
+            inputs: vec![zip.clone()],
+            mem_limit_mb,
+            extract,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(a.held == 0, mem_limit_mb == 0 || !extract);
+        let mut r = crate::report::build(&a, false);
+        r.summary.duration_ms = 0;
+        r.generated_utc = String::new();
+        crate::report::to_json(&r)
+    };
+    let whole = result(512, true);
+    assert!(result(0, true) == whole);
+    assert!(result(0, false) == whole && result(512, false) == whole);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What is gone from disk before it is parsed is named, never left out in
+/// silence: a gap, and the head when nothing else was read (#125).
+#[test]
+fn a_file_lost_before_it_is_parsed_is_named() {
+    for name in ["lost-9c41.log", "lost-9c41.etl"] {
+        let dir = tmp(&format!("lost-{}", &name[10..]));
+        let zpath = dir.join("p.zip");
+        let zip = zip_with(&[(name, b"2026-12-20 10:00:00 Error x\n".to_vec())]);
+        std::fs::write(&zpath, zip).unwrap();
+        // it is there again when the parsers begin: a trace stays lost all the
+        // same, as its schemas are missing
+        let etl = name.ends_with(".etl");
+        let remove = move |p: crate::progress::Step| {
+            let back = etl && p.phase == "parse" && p.done == 0;
+            if p.phase != "schemas" && !back {
+                return;
+            }
+            let own = format!("norn-trace-{}-", std::process::id());
+            let spill = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+            for d in spill.filter(|d| d.file_name().to_string_lossy().starts_with(&own)) {
+                let (from, to) = (d.path().join("p.zip").join(name), d.path().join("gone"));
+                let (from, to) = if back { (to, from) } else { (from, to) };
+                std::fs::rename(from, to).ok();
+            }
+        };
+        let a = analyze::run(&Options {
+            inputs: vec![zpath],
+            mem_limit_mb: 0,
+            progress: Some(crate::progress::Progress::new(remove)),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(a.spilled.0, 1);
+        let r = crate::report::build(&a, true);
+        let gap = r.gaps.iter().find(|g| g.what.ends_with(name)).unwrap();
+        assert!(gap.why.starts_with("unreadable: "), "{}", gap.why);
+        assert_eq!(gap.impact, "content is missing from the analysis");
+        assert!(!r.summary.analysed);
+        assert!(r.summary.not_analysed[0].reason.contains(name));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// A member that cannot be written to disk is parsed all the same.
+#[test]
+fn a_member_that_cannot_be_written_is_still_parsed() {
+    let dir = tmp("no-room");
+    let zpath = dir.join("p.zip");
+    // the first member stands where the second one needs a folder
+    let zip = zip_with(&[("a", b"x".to_vec()), ("a/b.log", b"x failed\n".to_vec())]);
+    std::fs::write(&zpath, zip).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![zpath],
+        mem_limit_mb: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(a.events.iter().any(|e| e.message.contains("x failed")));
+    assert!((a.gaps.iter()).any(|g| g.what.contains("while writing to the spill folder")));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn stale_spill_folders_are_swept() {
     let base = tmp("sweep");

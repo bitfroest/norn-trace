@@ -35,8 +35,8 @@ pub struct Options {
     /// `mem_limit_mb`, beyond it in a temporary spill folder removed with the
     /// analysis). The CLI does not need them.
     pub extract: bool,
-    /// Memory budget for the Explorer contents in MB (one file at most a
-    /// quarter of it). Default 512, environment `NORN_TRACE_MEM_LIMIT_MB`.
+    /// Memory budget in MB for the Explorer contents and what the parsers wait
+    /// for (one file at most a quarter of it). Default 512, environment `NORN_TRACE_MEM_LIMIT_MB`.
     pub mem_limit_mb: u64,
     /// Progress callback (window progress bar).
     pub progress: Option<crate::progress::Progress>,
@@ -386,9 +386,12 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // Schemas embedded in merged traces apply to every ETL file of the bundle.
     let mut pool = crate::etw::SchemaPool::default();
     if opts.etl {
-        for f in bundle.files.iter().filter(|f| f.kind == FileKind::Etl) {
-            if let Ok(data) = f.content.bytes() {
-                pool.collect(&data);
+        for f in (bundle.files.iter_mut()).filter(|f| f.kind == FileKind::Etl) {
+            match f.content.bytes() {
+                Ok(data) => pool.collect(&data),
+                // without its schemas other files may miss a name: it stays lost,
+                // even if it could be read again
+                Err(why) => f.content = input::Content::Lost(why),
             }
         }
         for p in &opts.etw_schemas {
@@ -1178,32 +1181,43 @@ fn parse_all(
     let next = AtomicUsize::new(0);
     let finished = AtomicUsize::new(0);
     let contents: Vec<Mutex<input::Content>> = (files.iter_mut())
-        .map(|f| match crate::collector::is_note(&f.path) {
-            true => f.content.clone(),
-            false => std::mem::take(&mut f.content),
-        })
-        .map(Mutex::new)
+        .map(|f| Mutex::new(std::mem::take(&mut f.content)))
         .collect();
-    let files = &*files;
+    let list = &*files;
     let out: Mutex<Vec<Option<parse::Parsed>>> =
         Mutex::new((0..files.len()).map(|_| None).collect());
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= files.len() {
+                if i >= list.len() {
                     break;
                 }
                 let content = std::mem::take(&mut *contents[i].lock().expect("contents"));
-                let data = content.bytes().unwrap_or_default();
-                drop(content);
-                let p = parse::parse_file(&files[i], data, ctx);
+                let p = match content.bytes() {
+                    Ok(data) => {
+                        drop(content);
+                        if crate::collector::is_note(&list[i].path) {
+                            let note = input::Content::Mem(data.clone());
+                            *contents[i].lock().expect("contents") = note;
+                        }
+                        parse::parse_file(&list[i], data, ctx)
+                    }
+                    // not to be read (--no-etl)
+                    Err(_) if matches!(content, input::Content::None) => {
+                        parse::parse_file(&list[i], Default::default(), ctx)
+                    }
+                    Err(why) => parse::unread(&list[i], why),
+                };
                 out.lock().expect("parse results")[i] = Some(p);
                 let n = finished.fetch_add(1, Ordering::Relaxed) + 1;
-                crate::progress::report(progress, "parse", n, files.len());
+                crate::progress::report(progress, "parse", n, list.len());
             });
         }
     });
+    for (f, content) in files.iter_mut().zip(contents) {
+        f.content = content.into_inner().expect("contents");
+    }
     out.into_inner()
         .expect("parse results")
         .into_iter()
@@ -1888,11 +1902,13 @@ mod tests {
     /// still holds them, and the notes of a collector are read once more (#125).
     #[test]
     fn parsed_files_give_their_bytes_back() {
+        let quiet = "2026-12-20 10:00:00 all is well\n".repeat(2000);
+        let log = format!("{quiet}2026-12-20 10:00:01 Error x\n").into_bytes();
         let file = |path: &str| input::BundleFile {
             path: path.into(),
             kind: input::classify(path).unwrap(),
             size: 5,
-            content: input::Content::Mem(std::sync::Arc::new(b"Error".to_vec())),
+            content: input::Content::Mem(std::sync::Arc::new(log.clone())),
         };
         let mut files = vec![
             file("p.zip/a.log"),
