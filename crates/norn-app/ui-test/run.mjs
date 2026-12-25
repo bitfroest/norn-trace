@@ -221,6 +221,25 @@ const tests = {
     }
     return bad;
   } },
+  "all fields for text look alike and are readable": { run: async () => {
+    const bad = [];
+    await load("a.zip");
+    for (const dark of [true, false]) {
+      setTheme(dark);
+      const theme = dark ? "dark" : "light";
+      const want = getComputedStyle(byId("ev-ids"));
+      const fields = [...document.querySelectorAll("input:not([type=checkbox]), select, textarea")];
+      if (fields.length < 9) bad.push(`only ${fields.length} fields found`);
+      for (const f of fields) {
+        const s = getComputedStyle(f);
+        for (const p of ["backgroundColor", "color", "borderTopColor", "borderTopWidth", "borderTopLeftRadius", "paddingLeft"])
+          if (s[p] !== want[p]) bad.push(`${theme} ${f.id}: ${p} ${s[p]} instead of ${want[p]}`);
+        const c = contrast(s.color, s.backgroundColor);
+        if (c < 4.5) bad.push(`${theme} ${f.id}: contrast ${c.toFixed(2)}`);
+      }
+    }
+    return bad;
+  } },
 };
 
 // ---------- Chrome over the DevTools protocol

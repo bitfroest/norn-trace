@@ -17,7 +17,7 @@ button, select, input { font: inherit; color: inherit; }
 button { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 9px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
-input[type=search], select { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; }
+input:not([type=checkbox]), select { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; }
 .muted { color: var(--muted); }
 .top { display: flex; align-items: center; gap: 14px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 600; white-space: nowrap; }

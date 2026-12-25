@@ -96,6 +96,8 @@
   file); it did not answer until the dialog was closed. One file dialog at a time: a
   second click says so. An export holds the package and the Mask setting of the click,
   also when something else is opened before the file is saved (#131).
+- "from" and "to" of the Event Logs look like the fields beside them; in the dark
+  theme they were white with almost white text (#132).
 - A known name (host, user, company, ...) directly behind `<` or behind an escape
   that is written out (`\n`, `\r`, `\t`, `\u003c`, `%20`) is masked, too. It stayed
   readable there. Placeholders such as `<user-3>` stay as they are (#124).
