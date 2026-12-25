@@ -333,7 +333,10 @@ Regeln können auch trennen, was die Zeilen zeigen (`observation`) und was der G
 sein kann (`hypotheses`), je mit einem Muster, das ihn bestätigt oder ausschliesst.
 Es zählt nur ein Eintrag desselben Vorgangs, nicht einer, der bloss zeitlich nah ist.
 Sagt das Paket über dieselbe Sache zweierlei, zeigt der Bericht beides mit Datei und
-Zeile. Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
+Zeile.
+
+`fix` einer Regel ist ein Text oder eine Liste von Schritten mit Aufwand und Risiko.
+Die Grundsätze dazu stehen in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Berichtsabschnitte für den nächsten Schritt
 

@@ -549,6 +549,8 @@ function partsHtml(f) {
   return `<div class="muted">${(f.components || []).length ? "Also a finding of its own" : "Also reported for this failed installation"}:</div>${parts.map((i) => findingCard(report.findings[i], i)).join("")}`;
 }
 // observation, interpretation and hypotheses in the words of the reports (evidence/report.rs)
+// what to do in this package in the words of the reports (advice.rs)
+const adviceHtml = (rows) => rows.map((x) => `<dt>${esc(x.label)}</dt><dd>${esc(x.text)}</dd>`).join("");
 const causeRows = (f) => f.statements ? f.statements.rows : [{ label: f.cause_label, text: f.cause }];
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}${f.belongs_to ? "|" + f.belongs_to.rule_id : ""}`;
@@ -561,7 +563,7 @@ function findingCard(f, i) {
       ${f.codes.length ? `<dt>Codes</dt><dd>${codesHtml(f.codes)}</dd>` : ""}
       ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}
     </dl>`;
-  const body = `${groupsHtml(f)}<div class="todo">${esc(actionText(f))}</div><dl>${causeRows(f).map((x) => `<dt>${esc(x.label)}</dt><dd>${esc(x.text)}</dd>`).join("")}<dt>Fix</dt><dd>${esc(f.fix)}</dd><dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
+  const body = `${groupsHtml(f)}<div class="todo">${esc(actionText(f))}</div><dl>${causeRows(f).map((x) => `<dt>${esc(x.label)}</dt><dd>${esc(x.text)}</dd>`).join("")}${adviceHtml(f.advice.rows)}<dt>Evidence</dt><dd>${esc(f.confidence)}: ${esc(f.confidence_reason)}</dd>${perDayHtml(f)}${f.gaps.length ? `<dt>Gaps</dt><dd>${esc(f.gaps.join("; "))}</dd>` : ""}${f.source_line ? `<dt>Source</dt><dd>${esc(f.source_line)}</dd>` : ""}</dl>
     ${f.evidence.length ? fold("fe:" + id, f.severity === "blocker", `Evidence <span class="badge">${f.evidence.length}</span> <span class="muted">click a line to open it in the Explorer</span>`, evidenceHtml(f.evidence), "sub") : ""}
     ${fold("fd:" + id, false, `Details <span class="muted">rule, period, sources${f.codes.length ? ", codes" : ""}${f.refs.length ? ", links" : ""}</span>`, details, "sub")}
     ${partsHtml(f)}`;
@@ -1315,7 +1317,7 @@ function renderRowDetail(d) {
   ex.selLine = d.line;
   const fs = d.findings.map((f) => `<div class="card ${f.severity}"><h3><span class="sev ${f.severity}">${sevLabel(f.severity)}</span>${esc(f.title)}</h3>
     <dl><dt>Rule</dt><dd>${esc(f.rule_id)}${f.finding != null ? ` · <a class="ref-finding ref" data-finding="${f.finding}">go to finding</a>` : ""}</dd>
-    <dt>Usual cause</dt><dd>${esc(f.cause)}</dd><dt>Fix</dt><dd>${esc(f.fix)}</dd>
+    <dt>Usual cause</dt><dd>${esc(f.cause)}</dd>${adviceHtml(f.advice)}
     ${f.refs.length ? `<dt>References</dt><dd>${refsHtml(f.refs)}</dd>` : ""}</dl></div>`).join("");
   $("ex-detail").innerHTML = `<div class="muted">Row ${d.line}${d.event != null ? ` · <a class="ref" data-log="${d.event}">in the Logs view</a>` : ""}</div>
     <pre>${withCodes(d.text)}</pre>

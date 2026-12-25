@@ -251,7 +251,10 @@ pub struct Finding {
     pub severity_reason: String,
     pub title: String,
     pub cause: String,
+    /// The text of the rule, whatever the package says; see `advice`.
     pub fix: String,
+    /// What to do about it in this package.
+    pub advice: crate::advice::Advice,
     pub refs: Vec<String>,
     /// App or script the finding belongs to, if any.
     pub subject: Option<String>,

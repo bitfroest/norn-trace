@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- **The fix of a rule can be a list of steps** (#49), each with `effort` and `risk`.
+  The built-in rules for the network, disk space and restarts have such lists, as
+  have exit code 1603, the failed action of the Windows Installer, the hotpatch
+  problem and Patch My PC. A rule with one text stays as it is, also in your own rule
+  files. A faulty list is refused when the rules are loaded, with rule, step and reason.
+  The JSON report has them as `advice` of a finding, `fix` is still the text of the rule.
 - **The JSON report says what the time of an entry rests on** (#51): `time_basis`
   at each line of evidence, in `timeline` and in `key_events`. `stated`: the entry
   names UTC or its offset. `assumed_user`: the offset of `--tz`. `assumed_package`:

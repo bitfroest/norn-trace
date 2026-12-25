@@ -351,6 +351,8 @@ pub struct RowFinding {
     pub title: String,
     pub cause: String,
     pub fix: String,
+    /// What to do in this package, as the finding says it.
+    pub advice: Vec<crate::evidence::Row>,
     pub refs: Vec<String>,
     /// Index of the finding in the report (same order as `report.findings`).
     pub finding: Option<usize>,
@@ -391,7 +393,8 @@ pub fn row_detail(a: &Analysis, v: &FileView, pos: usize, masked: bool) -> Optio
                 severity: severity.as_str(),
                 title: r.title.clone(),
                 cause: r.cause.clone(),
-                fix: r.fix.clone(),
+                fix: r.fix.text(),
+                advice: crate::advice::build(a, k).rows,
                 refs: r.refs.clone(),
                 // report::build keeps the order of `hits`
                 finding: Some(k),

@@ -96,6 +96,8 @@ needs a reason in its pull request.
      are listed in an answer is marked (`answered_by`) and shown there only; one side
      that a newer result replaced is not listed. `Remark` says what else has to be
      known, such as a newer attempt without a result.
+   - `fix` (`advice.rs`) is one text or a list of steps with `effort` and `risk`.
+     The report lists them with both. A rule with one text stays as it is.
    Detectors (Rust) are reserved for checks a regex cannot express (state
    across lines, clock arithmetic, dsregcmd fields).
 3. **Noise is suppressed by rules and data.** False positives are fixed with

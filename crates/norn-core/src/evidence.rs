@@ -635,7 +635,7 @@ fn near(
 
 mod report;
 pub(crate) use report::place;
-pub use report::{cause_rows, statements, Once, Statements, OPEN};
+pub use report::{cause_rows, statements, Once, Row, Statements, OPEN};
 
 #[cfg(test)]
 mod builtin_tests;

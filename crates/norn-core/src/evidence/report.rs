@@ -186,11 +186,25 @@ pub struct Once(std::collections::HashMap<String, String>);
 
 impl Once {
     pub fn text(&mut self, x: &Row, rule: &str) -> String {
-        if x.label != OPEN {
-            return x.text.clone();
+        match x.label == OPEN {
+            true => self.first(x, rule, "the same reasons as"),
+            false => x.text.clone(),
         }
-        match self.0.get(&x.text) {
-            Some(first) => format!("the same reasons as at the first finding of rule {first}"),
+    }
+
+    /// The same for advice, which every finding of a rule has.
+    pub fn advice(&mut self, x: &Row, rule: &str) -> String {
+        self.first(x, rule, "the same as")
+    }
+
+    fn first(&mut self, x: &Row, rule: &str, same: &str) -> String {
+        let again = |first: &String| format!("{same} at the first finding of rule {first}");
+        match self.0.get(&x.text).map(again) {
+            // a short text says as much as the reference to it
+            Some(text) => match x.label != OPEN && x.text.len() <= text.len() {
+                true => x.text.clone(),
+                false => text,
+            },
             None => {
                 self.0.insert(x.text.clone(), rule.into());
                 x.text.clone()

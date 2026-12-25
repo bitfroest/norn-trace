@@ -174,7 +174,7 @@ const tests = {
   "the overview shows what has to be done": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
-    const f = (title, severity, action, effect, group, more) => ({ rule_id: "R-" + title, title, severity, severity_reason: "", cause: "c", fix: "f", cause_label: "Cause", refs: [], subject: null,
+    const f = (title, severity, action, effect, group, more) => ({ rule_id: "R-" + title, title, severity, severity_reason: "", cause: "c", fix: "f", advice: { rows: [{ label: "Fix", text: "f" }] }, cause_label: "Cause", refs: [], subject: null,
       count: 1, first: null, last: null, last_success: null, per_day: [], earlier_hits: 0, codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
       confidence: "probable", confidence_reason: "", gaps: [], assessment: "", action, effect, action_reason: `Why ${title}.`, group, ...more });
     const open = MOCK.cmds.open_paths;
@@ -227,7 +227,7 @@ const tests = {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
     const days = [["2026-12-01", 2, true], ["2026-12-02", 1, true], ["2026-12-03", 0, false]].map(([date, count, covered]) => ({ date, count, covered }));
-    const f = (more) => ({ rule_id: "R", title: "t", severity: "blocker", severity_reason: "", cause: "c", fix: "f", cause_label: "Cause", refs: [], subject: null, count: 26, first: null, last: null, last_success: null,
+    const f = (more) => ({ rule_id: "R", title: "t", severity: "blocker", severity_reason: "", cause: "c", fix: "f", advice: { rows: [{ label: "Fix", text: "f" }] }, cause_label: "Cause", refs: [], subject: null, count: 26, first: null, last: null, last_success: null,
       per_day: days, earlier_hits: 0, later_hits: 0, untimed_hits: 0, per_day_unit: "hits", codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
       confidence: "probable", confidence_reason: "", gaps: [], assessment: "", action: "yes", effect: "blocks", action_reason: "", group: "action required", ...more });
     const open = MOCK.cmds.open_paths;
@@ -244,7 +244,7 @@ const tests = {
   "a finding keeps what it shows apart from what may have caused it": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
-    const f = (more) => ({ rule_id: "R", title: "t", severity: "blocker", severity_reason: "", cause: "the cause", fix: "f", cause_label: "Possible cause", refs: [], subject: null, count: 1, first: null, last: null, last_success: null,
+    const f = (more) => ({ rule_id: "R", title: "t", severity: "blocker", severity_reason: "", cause: "the cause", fix: "f", advice: { rows: [{ label: "Fix", text: "f" }] }, cause_label: "Possible cause", refs: [], subject: null, count: 1, first: null, last: null, last_success: null,
       per_day: [], earlier_hits: 0, later_hits: 0, untimed_hits: 0, per_day_unit: "hits", codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
       confidence: "possible", confidence_reason: "", gaps: [], assessment: "", action: "yes", effect: "blocks", action_reason: "", group: "action required", ...more });
     const rows = [["Observation", "<b>seen</b>"], ["Interpretation", "the cause"], ["Confirmed cause in 1 of 2 cases", "disk"], ["Ruled out", "rights"]].map(([label, text]) => ({ label, text }));
@@ -259,6 +259,13 @@ const tests = {
     const both = [...document.querySelectorAll("#finding-list > details")].find((g) => g.querySelector(".gt").textContent === "Contradicting evidence");
     eq("both sides", both && [both.open, [...both.querySelectorAll(".line > *")].map((x) => x.textContent)], [true, ["Two results – <i>app</i>", "2×, the last one", "one: a.log:1", "other: b.log:2", "Not known which."]]);
     eq("with a cause only", cards[1].slice(0, 2), ["Possible cause: the cause", "Fix: f"]);
+    // the rows of the advice as they come, in their order
+    const steps = [["Answered by the package", "WinHTTP has <b>no</b> proxy"], ["Next step, plausible assumption", "Look"], ["General troubleshooting", "Try"]].map(([label, text]) => ({ label, text }));
+    renderRowDetail({ line: 1, event: null, text: "x", codes: [], findings: [{ rule_id: "R", severity: "warning", title: "t", cause: "c", fix: "f", advice: steps, refs: [], finding: 0 }] });
+    eq("advice in the Explorer", [...document.querySelectorAll("#ex-detail dl dt")].slice(2).map((t) => [t.textContent, t.nextElementSibling.textContent]), steps.map((x) => [x.label, x.text]));
+    const card = document.createElement("div");
+    card.innerHTML = findingCard(f({ advice: { rows: steps } }), 0);
+    eq("advice", [...card.querySelector("dl").querySelectorAll("dt")].slice(1, 4).map((t) => [t.textContent, t.nextElementSibling.textContent]), steps.map((x) => [x.label, x.text]));
     eq("copied", findingFacts(report.findings[0]).split("\n").filter((x) => /^(Obs|Conf)/.test(x)), ["Observation: <b>seen</b>", "Confirmed cause in 1 of 2 cases: disk"]);
     return bad;
   } },
@@ -321,7 +328,7 @@ const tests = {
   "a finding of several groups shows a line for each": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
-    const f = (title, more) => ({ rule_id: "R-" + title, title, severity: "warning", severity_reason: "", cause: "Not established.", fix: "f", cause_label: "Root cause", refs: [], subject: null,
+    const f = (title, more) => ({ rule_id: "R-" + title, title, severity: "warning", severity_reason: "", cause: "Not established.", fix: "f", advice: { rows: [{ label: "Fix", text: "f" }] }, cause_label: "Root cause", refs: [], subject: null,
       count: 1, first: null, last: null, last_success: null, per_day: [], earlier_hits: 0, codes: [], sources: [], source_groups: [], source_line: "", evidence: [], standing: "active",
       confidence: "possible", confidence_reason: "", gaps: [], assessment: "", action: "check first", effect: "unknown", action_reason: "Why.", group: "check first", ...more });
     const text = (name) => ({ name, count: 2, first: null, last: null, text: `${name}: 2×, <b>here</b>` });

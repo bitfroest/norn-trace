@@ -464,5 +464,11 @@ fn a_list_names_the_same_open_reasons_once() {
     assert_eq!(once.text(&row(super::OPEN, "a"), "TWO"), "a");
     for _ in 0..2 {
         assert_eq!(once.text(&row("Ruled out", "a; b"), "TWO"), "a; b");
+        assert_eq!(once.advice(&row("Fix", "Nothing"), "TWO"), "Nothing");
     }
+    // advice is long and every finding of a rule has it
+    let long = row("Fix", &"Look at it. ".repeat(9));
+    assert_eq!(once.advice(&long, "TWO"), long.text);
+    let again = "the same as at the first finding of rule TWO";
+    assert_eq!(once.advice(&long, "THREE"), again);
 }

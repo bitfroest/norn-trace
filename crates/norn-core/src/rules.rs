@@ -99,8 +99,9 @@ pub struct RuleDef {
     pub detector: Option<String>,
     #[serde(default)]
     pub cause: String,
+    /// One text or a list of steps, see [`crate::advice`].
     #[serde(default)]
-    pub fix: String,
+    pub fix: crate::advice::Fix,
     #[serde(default)]
     pub refs: Vec<String>,
     #[serde(default)]
@@ -273,6 +274,8 @@ pub struct Rule {
     pub success_file_re: Option<Regex>,
     pub together: Option<crate::together::Together>,
     pub evidence: Option<Box<crate::evidence::Compiled>>,
+    /// The steps of `fix`, if it is a list.
+    pub steps: Vec<crate::advice::Step>,
 }
 
 pub const DETECTORS: &[&str] = &[
@@ -390,6 +393,7 @@ impl Rule {
         let success_key_re = opt(rb.key.as_ref())?;
         let success_file_re = opt(rb.same_file.as_ref())?;
         let evidence = crate::evidence::compile(&def)?;
+        let steps = crate::advice::compile(&def)?;
         let keyed = success_re.is_some() && success_key_re.is_some();
         let contradicted_not = (def.contradicted_by.as_ref())
             .map(|d| crate::contradict::check(d, keyed))
@@ -398,6 +402,7 @@ impl Rule {
             .flatten();
         Ok(Rule {
             evidence,
+            steps,
             success_re,
             success_key_re,
             contradicted_not,
@@ -612,7 +617,7 @@ mod tests {
         assert_eq!(n, ids.len(), "duplicate rule ids");
         for r in &rules {
             assert!(
-                !r.def.title.is_empty() && !r.def.cause.is_empty() && !r.def.fix.is_empty(),
+                !r.def.title.is_empty() && !r.def.cause.is_empty() && !r.def.fix.text().is_empty(),
                 "{}",
                 r.def.id
             );

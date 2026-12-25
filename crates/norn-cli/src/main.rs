@@ -476,6 +476,9 @@ fn run_analyze(
             for x in f.statements.iter().flat_map(|s| &s.rows) {
                 println!("      {}: {}", x.label, once.text(x, &f.rule_id));
             }
+            for x in &f.advice.rows {
+                println!("      {}: {}", x.label, once.advice(x, &f.rule_id));
+            }
             if !f.sources.is_empty() {
                 println!("      source: {}", report::source_line(f));
             }
@@ -486,6 +489,9 @@ fn run_analyze(
                 }
                 for row in x.statements.iter().flat_map(|s| &s.rows) {
                     println!("        {}: {}", row.label, once.text(row, &x.rule_id));
+                }
+                for row in &x.advice.rows {
+                    println!("        {}: {}", row.label, once.advice(row, &x.rule_id));
                 }
             }
         }

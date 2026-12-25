@@ -334,7 +334,10 @@ Rules can also part what the lines show (`observation`) from possible reasons
 (`hypotheses`), each with a pattern that confirms it or rules it out. Only an
 entry of the same operation counts, not one that is merely close in time. Where
 the package says two different things about the same thing, the report shows both
-with file and line. The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
+with file and line.
+
+The `fix` of a rule is one text or a list of steps with effort and risk.
+The design rules behind this are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Report sections for the next step
 

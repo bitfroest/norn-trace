@@ -114,7 +114,11 @@ out = ["# Rules", "",
        "      before: 60               #   minutes before a hit in which the entry can stand (default 60)",
        "      after: 60                #   minutes after it (default 60)",
        "      tests: { confirms: ['...'], rules_out: ['...'], neither: ['...'], source: msi }",
-       "  cause: \"...\"", "  fix: \"...\"", "  refs: [https://...]",
+       "  cause: \"...\"", "  fix: \"...\"                 # one text, or a list of steps:",
+       "  #   - step: \"...\"             #   what to do",
+       "  #     effort: low             #   low | medium | high",
+       "  #     risk: none              #   none | low | medium | high: what it can break",
+       "  refs: [https://...]",
        "  tests: { match: ['...'], no_match: ['...'], source: appworkload, component: '...', context: user }", "```", "",
        "Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `detection_after_success`, "
        "`time_jump`, `dsreg_not_joined`, `dsreg_no_prt`, `dsreg_no_mdm`, `remediation_failed`, `remediation_script_error`, `remediation_failed_before`, `script_stderr`, `script_stderr_exit_0`, `app_repeated_install`, `app_repeated_not_detected`, `app_repeated_failure`, `remediation_repeated_set_back`, `remediation_repeated_unknown`, `msi_newer_version`.", "", "## Built-in rules", ""]
@@ -167,7 +171,23 @@ for r in rules:
                 more = "".join(f", {k} `{p[k]}`" for k in ("not", "source", "component", "level") if p.get(k))
                 out.append(f"  - {word}: `{p['regex']}`{more}")
         out.append("  - Documented: " + " ".join(f"<{x}>" for x in h["refs"]))
-    out.append(f"- Fix: {r['fix']}")
+    if isinstance(r["fix"], str):
+        out.append(f"- Fix: {r['fix']}")
+    else:
+        out.append("- Steps:")
+        for s in r["fix"]:
+            notes = [f"effort {s['effort']}", f"risk {s['risk']}"]
+            notes += [w for k, w in (("workaround", "workaround"), ("general", "general troubleshooting"), ("assumption", "looks for the cause")) if s.get(k)]
+            if s.get("fixes"):
+                notes.append(f"only where confirmed: {s['fixes']}")
+            if s.get("only_with"):
+                notes.append("only with " + ", ".join(f"`{x}`" for x in s["only_with"]))
+            a = s.get("answered_by") or {}
+            if a.get("fact"):
+                notes.append(f"answered by `{a['fact']}` within {a.get('within', 1440)} minutes")
+            if a.get("regex"):
+                notes.append(f"answered by an entry `{a['regex']}`" + (f", source `{a['source']}`" if a.get("source") else ""))
+            out.append(f"  - {s['step']} ({'; '.join(notes)})")
     for ref in r.get("refs") or []:
         out.append(f"- Ref: <{ref}>")
     out.append("")

@@ -79,7 +79,14 @@
       tests:
         source: 'msi'
         confirms: ['Product: Contoso Agent -- Error 1719. The Windows Installer Service could not be accessed.']
-  fix: "Check the installer's MSI log (msiexec /l*v) and find the first line with 'Return value 3'; the action just before it is usually the cause. Test the install command locally as SYSTEM (psexec -s)."
+  fix:
+    - step: "Find the first line with 'Return value 3' in the log of the installer (msiexec /l*v); the action just before it is usually the cause."
+      effort: medium
+      risk: none
+    - &as_system
+      step: "Run the install command by hand as SYSTEM (psexec -s)."
+      effort: medium
+      risk: low
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -140,7 +147,13 @@
   restart: true
   confidence: confirmed
   cause: "ERROR_SUCCESS_REBOOT_REQUIRED: the installation succeeded but only takes effect after a restart."
-  fix: "If the restart is still pending, restart the device. Otherwise nothing to do; to change the behaviour check the app's restart settings in Intune (Device restart behavior; return code 3010 = Soft reboot)."
+  fix:
+    - step: "Restart the device if the restart is still pending."
+      effort: low
+      risk: low
+    - step: "To change the behaviour, check the restart settings of the app in Intune (Device restart behavior; return code 3010 = Soft reboot); otherwise nothing has to be done."
+      effort: low
+      risk: low
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -259,7 +272,10 @@
     - *msi_source
     - *msi_other
     - *msi_service
-  fix: "In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem)."
+  fix:
+    - step: "In the MSI log, read the 20 lines before the first line with 'Return value 3' (often a custom action, a missing file or a permissions problem)."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
   tests:
@@ -422,7 +438,17 @@
   resolved_by: { app: true }
   confidence: confirmed
   cause: "ERROR_DISK_FULL: not enough space on the disk for download, extraction or installation."
-  fix: "Check free space on C: (IMECache and content staging need about twice the package size)."
+  fix:
+    - step: "Free space on the system drive: the content cache of the agent (IMECache) and the unpacking need about twice the size of the package."
+      effort: medium
+      risk: low
+    - &disk_look
+      step: "Check how much space is free on the system drive."
+      effort: low
+      risk: none
+    - step: "Find out how much space the installer needs."
+      effort: low
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
   tests:
@@ -486,7 +512,23 @@
         source: 'appworkload'
         confirms: ['error 0x80070070']
         neither: ['error 0x80070005']
-  fix: "Check reachability of the Intune CDN endpoints and proxy/SSL inspection; review Delivery Optimization events and free disk space."
+  fix:
+    - &net_winhttp
+      step: "Check which proxy WinHTTP has on the device (netsh winhttp show proxy)."
+      effort: low
+      risk: none
+    - &net_user
+      step: "Check which proxy or proxy script the user has set."
+      effort: low
+      risk: none
+    - &net_intune
+      step: "Check from the device that the content servers of Intune can be reached, without SSL inspection on the way."
+      effort: medium
+      risk: none
+    - *disk_look
+    - step: "Read the Delivery Optimization entries of that time."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -525,7 +567,13 @@
   resolved_by: { app: true }
   network: true
   cause: "The connection to the download server timed out (WinINet 12002)."
-  fix: "Check network path, proxy and bandwidth; for large packages review Delivery Optimization and download time windows."
+  fix:
+    - *net_winhttp
+    - *net_user
+    - *net_intune
+    - step: "For large packages look at the bandwidth, Delivery Optimization and the download time windows."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
   tests:
@@ -547,7 +595,15 @@
   network: true
   confidence: possible
   cause: "The component named in the title waited for a server and got no answer in time (12002). The line says which service it was; it is not a download of an app."
-  fix: "See whether the times fall together with other network errors (no connection, VPN, sleep). If it recurs with a connection, check the path to the service named in the evidence."
+  fix:
+    - *net_winhttp
+    - *net_user
+    - step: "See whether the times fall together with other network errors (no connection, VPN, sleep)."
+      effort: low
+      risk: none
+    - step: "If it recurs with a connection, check the path to the service named in the evidence."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/wininet/wininet-errors
   tests:
@@ -568,7 +624,12 @@
   network: true
   confidence: probable
   cause: "The device did not reach the MDM service: no network, sleep, VPN or proxy at that time. During this time it got no policies and apps."
-  fix: "If a later sync succeeded: nothing to do. Otherwise check the connection to the Intune endpoints and the proxy for the system account."
+  fix:
+    - *net_winhttp
+    - *net_user
+    - step: "Check the connection to the Intune endpoints from the device, if no later sync succeeds."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -921,7 +982,12 @@
   match:
     regex: '(?i)(Web Exception occurs when sending network request|Non-retriable web exception)'
   cause: "The Intune Management Extension received an error from the service or could not reach it."
-  fix: "If it recurs, check network/proxy and reachability of the Intune endpoints."
+  fix:
+    - *net_winhttp
+    - *net_user
+    - step: "If it recurs, check from the device that the Intune endpoints can be reached."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/intune-endpoints
   tests:
@@ -1059,7 +1125,15 @@
   code_context: windows-update
   network: true
   cause: "The update scan (WSUS/Windows Update for Business/Store) ended with an error. Common causes: proxy/firewall (0x8024402C, 0x80072EE2), service endpoint unreachable, corrupted database (0x8024A000)."
-  fix: "Check network and proxy reachability of the update endpoints (netsh winhttp show proxy in the bundle), compare update source policies (WSUS vs. WUfB), look up the code in the explanation."
+  fix:
+    - *net_winhttp
+    - *net_user
+    - step: "Look up the code in the explanation, then check that the device reaches its update service."
+      effort: medium
+      risk: none
+    - step: "Compare the policies for the source of updates (WSUS or Windows Update for Business)."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-troubleshooting
@@ -1090,7 +1164,16 @@
   hypotheses:
     - *wu_net
     - *disk_code
-  fix: "Look up the code; check Delivery Optimization and BITS reachability, free disk space and proxy settings."
+  fix:
+    - *net_winhttp
+    - *net_user
+    - *disk_look
+    - step: "Look up the code in the explanation."
+      effort: low
+      risk: none
+    - step: "Check that Delivery Optimization and BITS reach their servers."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference
     - https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq
@@ -1474,7 +1557,16 @@
   needs_sources: [system-log]
   title: "Restart pending after 3010"
   cause: "An installation ended with 3010 (restart required) in the log of the agent, the deployment toolkit or the Windows Installer, but no subsequent restart is visible in the available sources. Dependent apps and detection may fail until the device restarts."
-  fix: "Restart the device or check the restart grace period in Intune; also collect the System event log (6005/6006/1074) if it is missing."
+  fix:
+    - step: "Restart the device."
+      effort: low
+      risk: low
+    - step: "Check the restart grace period of the app in Intune."
+      effort: low
+      risk: none
+    - step: "Collect the System event log as well (6005, 6006, 1074)."
+      effort: low
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/win32/msi/error-codes
 
@@ -1486,7 +1578,13 @@
   detector: restart_pending
   title: "The device waits for a restart"
   cause: "Windows servicing, Windows Update or an installer left a mark that is removed by the next restart. Until then an update or a component is installed only in part, and further installations can fail or be put off."
-  fix: "Restart the device (Restart, not Shut down: with fast startup a shutdown does not count). If the mark is still there afterwards, look at CBS.log and the update history."
+  fix:
+    - step: "Restart the device (Restart, not Shut down: with fast startup a shutdown does not count)."
+      effort: low
+      risk: low
+    - step: "If the mark is still there after a restart, look at CBS.log and the update history."
+      effort: medium
+      risk: none
   refs:
     - https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works
 
@@ -1519,7 +1617,13 @@
   title: "Hotpatch: Windows Installer fails with 0xC0000099 (known issue KB5132043)"
   confidence: confirmed
   cause: "The hotpatch loader could not patch a process (Hotpatch-Loader event 153, NtStatus 0xC0000099 STATUS_ALLOTTED_SPACE_EXCEEDED). Microsoft lists this as a known issue of the November 2026 hotpatch KB5132043 (Windows 11 24H2/25H2/26H2): applications that load the 32-bit msi.dll fail to install or start. The evidence lists Windows Installer and MDM MSI failures (1719, 1603, MDM 1924, EnterpriseDesktopAppManagement LastError/Status) from 2 minutes before to 15 minutes after the hotpatch error."
-  fix: "Microsoft workaround for KB5132043: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\HotPatchTableSize to 0x2000 and restart the device, then retry the installation. Check the Windows release health dashboard for the permanent fix."
+  fix:
+    - step: "Look for the permanent fix of KB5132043 on the Windows release health dashboard and install it, if there is one."
+      effort: low
+      risk: low
+    - step: "Microsoft's workaround for KB5132043: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\HotPatchTableSize to 0x2000 and restart the device, then retry the installation."
+      effort: medium
+      risk: medium
   refs:
     - https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/november-kb5132043-windows-11-24h2-25h2-26h2-security-update
     - https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates
@@ -1859,7 +1963,16 @@
   confidence: confirmed
   title: "Patch My PC installation failed"
   cause: "The Patch My PC ScriptRunner started the installer and it ended with an error. In the period of the logs no later installation of the app succeeded and the target version was not found again."
-  fix: "Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one. Repeat the installation as SYSTEM and check whether the previous version is still present."
+  fix:
+    - step: "Look up the exit code in the vendor's documentation (EXE setups use their own codes) and read the install log in PatchMyPCInstallLogs if there is one."
+      effort: medium
+      risk: none
+    - step: "Check whether the previous version is still present."
+      effort: low
+      risk: none
+    - step: "Repeat the installation as SYSTEM."
+      effort: medium
+      risk: low
   refs:
     - https://docs.patchmypc.com/get-help/log-reference-guide
 
