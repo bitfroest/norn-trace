@@ -332,6 +332,48 @@ fn two_devices_stay_apart() {
     assert!(read(same).chains.is_empty());
 }
 
+/// Two devices below one folder: what lies in the folder of one is of that one only.
+#[test]
+fn the_folder_above_two_devices_is_not_theirs() {
+    let home = |l: &[&str]| -> Vec<Event> {
+        let one = |(i, f): (usize, &&str)| {
+            let mut e = Event::new("appworkload", f, 1, String::new());
+            (e.idx, e.utc) = (i, chrono::DateTime::from_timestamp(i as i64, 0));
+            e
+        };
+        l.iter().enumerate().map(one).collect()
+    };
+    let same = |logs: &[&str], hosts: usize, home_of: &str, file: &str| {
+        let events = home(logs);
+        let x = Input {
+            rules: &[],
+            events: &events,
+            hits: &[],
+            flows: &[],
+            subject: &[],
+            attempts: &Attempts::of(&[], &[]),
+            apart: true,
+            hosts,
+        };
+        Homes::of(&x, |_| true).same_device(home_of, file)
+    };
+    for top in ["", "all/", "d.zip/", "d.zip/all/", "d.zip/all/new/"] {
+        let (one, two) = (format!("{top}PC1/IME"), format!("{top}PC2/IME"));
+        let logs = [format!("{one}/a.log"), format!("{two}/a.log")];
+        let logs = [logs[0].as_str(), logs[1].as_str()];
+        assert!(same(&logs, 0, &one, &format!("{top}PC1/x/S.evtx")), "{top}");
+        assert!(
+            !same(&logs, 0, &one, &format!("{top}PC2/x/S.evtx")),
+            "{top}"
+        );
+        assert!(!same(&logs, 0, &one, &format!("{top}S.evtx")), "{top}");
+    }
+    // one log: everything in the archive is of its device, and nothing beside it
+    let one = ["d.zip/Logs/IME/a.log"];
+    assert!(same(&one, 1, "d.zip/Logs/IME", "d.zip/Events/S.evtx"));
+    assert!(!same(&one, 1, "d.zip/Logs/IME", "Events/S.evtx"));
+}
+
 /// An entry without a time can belong to any attempt.
 #[test]
 fn an_entry_without_a_time_makes_no_chain() {
@@ -394,6 +436,26 @@ fn an_attempt_the_log_cuts_off_is_not_compared() {
         .collect();
     let l = read(vec![package("d", &[(LOG, from_detection)])]).chains;
     assert_eq!((l[0].runs, l[0].not_compared), (4, 0));
+}
+
+/// Another log of the agent that goes back further says nothing about what is missing
+/// at the beginning or the end of this one.
+#[test]
+fn another_log_does_not_make_a_cut_attempt_whole() {
+    let tries = [3600, 7200, 10800, 14400].map(|at| attempt(1, at, &[A, B, C]));
+    let whole = log(&tries);
+    let lines: Vec<&str> = whole.lines().collect();
+    let cut = lines[4..lines.len() - 1].join("\r\n") + "\r\n";
+    let l = read(vec![package(
+        "d",
+        &[
+            (LOG, cut),
+            ("Logs/IME/IntuneManagementExtension.log", log(&[])),
+        ],
+    )])
+    .chains;
+    assert_eq!(l.len(), 1, "{l:#?}");
+    assert_eq!((l[0].runs, l[0].not_compared), (2, 2));
 }
 
 /// Two files that write in the same second: nobody knows which one was first.
@@ -508,6 +570,34 @@ fn an_update_that_fails_the_same_way_is_a_chain() {
     let mut other = rounds(3);
     other[4] = trace(7200, "00000000-1111-4222-8333-000000000002");
     assert!(of_updates(other).is_empty(), "{FAILED}");
+}
+
+/// Two devices install the same update: the result of one is not the beginning on the
+/// other, and does not cut its installation in two.
+#[test]
+fn updates_of_two_devices_stay_apart() {
+    let on = |name: &str, list: Vec<Event>| -> Vec<Event> {
+        let place = |mut e: Event| {
+            e.file = format!("{name}.zip/{}", e.file);
+            e
+        };
+        list.into_iter().map(place).collect()
+    };
+    let round = |at| vec![trace(at, UPD), wu(at + 60, "20", UPD)];
+    // two on the second device: one of them has no beginning
+    let mut events = on("one", vec![wu(0, "20", UPD)]);
+    events.extend(on("two", [round(3600), round(7200)].concat()));
+    let l = of_updates(events);
+    assert!(l.is_empty(), "{l:#?}");
+    // three on each, one between the steps of the other
+    let mut events = Vec::new();
+    for at in [0, 3600, 7200] {
+        let (a, b) = (on("one", round(at)), on("two", round(at + 30)));
+        events.extend([a[0].clone(), b[0].clone(), a[1].clone(), b[1].clone()]);
+    }
+    let l = of_updates(events);
+    let runs: Vec<_> = l.iter().map(|f| (f.runs.len(), f.not_compared)).collect();
+    assert_eq!(runs, [(2, 2), (2, 2)], "{l:#?}");
 }
 
 // ---- the reports

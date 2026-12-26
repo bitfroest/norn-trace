@@ -248,11 +248,14 @@ fn folder(path: &str) -> &str {
     path.rsplit_once(['/', '\\']).map_or("", |(d, _)| d)
 }
 
-/// The folders the logs of this kind are in, with their first and last entry.
+/// The places of the logs of this kind.
 struct Homes<'a> {
-    of: HashMap<&'a str, (usize, usize)>,
-    /// Archives ("" for none) that can hold more than one device.
-    crowded: BTreeSet<&'a str>,
+    /// First and last entry of each log. A rotated one counts for itself: nothing says
+    /// that it begins where the one before it ends.
+    logs: HashMap<&'a str, (usize, usize)>,
+    /// Archives ("" for none) that can hold more than one device, and how long the path
+    /// is that the folders of the logs in it have in common.
+    crowded: BTreeMap<&'a str, usize>,
 }
 
 /// The archive of the files in a folder; the folder can be the archive itself.
@@ -270,38 +273,66 @@ fn archive(path: &str) -> (&str, &str) {
     at.map_or(("", path), |i| (&path[..i], &path[i + 1..]))
 }
 
+/// Length of the folder two folders are in.
+fn shared(a: &str, b: &str) -> usize {
+    let mut n = 0;
+    for (x, y) in a.split_inclusive('/').zip(b.split_inclusive('/')) {
+        if x != y || !x.ends_with('/') {
+            break;
+        }
+        n += x.len();
+    }
+    n
+}
+
 impl<'a> Homes<'a> {
     fn of(x: &Input<'a>, is: impl Fn(&Event) -> bool) -> Homes<'a> {
-        let mut of: HashMap<&str, (usize, usize)> = HashMap::new();
+        let mut logs: HashMap<&str, (usize, usize)> = HashMap::new();
         for e in x.events.iter().filter(|e| e.utc.is_some() && is(e)) {
-            of.entry(folder(&e.file)).or_insert((e.idx, e.idx)).1 = e.idx;
+            logs.entry(&e.file).or_insert((e.idx, e.idx)).1 = e.idx;
         }
-        let mut homes: BTreeMap<&str, usize> = BTreeMap::new();
-        for home in of.keys() {
-            *homes.entry(archive_of(home)).or_default() += 1;
+        let folders: BTreeSet<&str> = logs.keys().map(|f| folder(f)).collect();
+        let mut homes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for home in folders {
+            homes.entry(archive_of(home)).or_default().push(home);
         }
         let more_hosts = x.hosts > homes.len().max(1);
-        let crowded = homes.iter().filter(|(_, n)| more_hosts || **n > 1);
+        let crowded = homes.iter().filter(|(_, l)| more_hosts || l.len() > 1);
+        let below = |l: &[&str]| match l {
+            [first, more @ ..] if !more.is_empty() => {
+                let all = more.iter().map(|b| shared(first, b));
+                all.min().unwrap_or(0)
+            }
+            // one log and several names: only what lies beside it is known
+            [one] => archive_of(one).len(),
+            _ => 0,
+        };
         Homes {
-            crowded: crowded.map(|(a, _)| *a).collect(),
-            of,
+            crowded: crowded.map(|(a, l)| (*a, below(l))).collect(),
+            logs,
         }
     }
 
     /// What a file came with: its archive; where that can hold several devices also the
-    /// folder below it.
+    /// folder below the one their logs have in common.
     fn package<'b>(&self, path: &'b str) -> (&'b str, &'b str) {
-        let (archive, rest) = archive(path);
-        let first = rest.split_once('/').map_or("", |x| x.0);
-        match self.crowded.contains(archive) {
-            true => (archive, first),
-            false => (archive, ""),
-        }
+        let (archive, _) = archive(path);
+        let Some(&n) = self.crowded.get(archive) else {
+            return (archive, "");
+        };
+        let rest = path.get(n..).unwrap_or_default().trim_start_matches('/');
+        (archive, rest.split_once('/').map_or("", |x| x.0))
     }
 
     /// Whether a file can be of the device whose log is in `home`.
     fn same_device(&self, home: &str, file: &str) -> bool {
         self.package(&format!("{home}/")) == self.package(file)
+    }
+
+    /// Whether the log with this entry goes on before it, and behind it.
+    fn goes_on(&self, x: &Input, event: usize) -> Option<(bool, bool)> {
+        let (from, to) = *self.logs.get(x.events.get(event)?.file.as_str())?;
+        Some((from < event, to > event))
     }
 }
 
@@ -387,10 +418,9 @@ fn attempt(
     // the log of the agent goes on before and behind it, or it has the stage an
     // attempt begins or ends with
     let home = folder(&x.events.get(a.first)?.file);
-    let (from, to) = *homes.of.get(home)?;
     let stage = |s: Option<&crate::model::Stage>, name: &str| s.is_some_and(|s| s.name == name);
-    let begins = from < a.first || stage(a.stages.first(), attempts::DETECTION);
-    let ends = to > a.last || stage(a.stages.last(), attempts::AFTERWARDS);
+    let begins = homes.goes_on(x, a.first)?.0 || stage(a.stages.first(), attempts::DETECTION);
+    let ends = homes.goes_on(x, a.last)?.1 || stage(a.stages.last(), attempts::AFTERWARDS);
     if !begins || !ends {
         return None;
     }
@@ -475,7 +505,7 @@ fn update_title(text: &str) -> Option<String> {
 
 /// Windows says how an installation ended (19, 20) but its beginning is no entry that
 /// is kept. So one goes from the result before it to its own, and the first one of each
-/// update is not compared: nobody knows what is missing in front of it.
+/// update on a device is not compared: nobody knows what is missing in front of it.
 fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Left) {
     let is_system = |e: &Event| e.source.starts_with("evtx:system");
     let ends = |e: &Event| {
@@ -483,22 +513,23 @@ fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Lef
         own && matches!(e.thread.as_str(), "19" | "20")
     };
     let homes = Homes::of(x, is_system);
-    let mut lines: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut lines: BTreeMap<(String, (&str, &str)), Vec<usize>> = BTreeMap::new();
     for e in x.events {
         if (reported.contains_key(&e.idx) || ends(e)) && e.utc.is_some() {
             if let Some(id) = update_id(&e.message) {
-                lines.entry(id).or_default().push(e.idx);
+                let device = homes.package(&e.file);
+                lines.entry((id, device)).or_default().push(e.idx);
             }
         }
     }
-    for (id, lines) in lines {
+    for ((id, _), lines) in lines {
         let mut begun = false;
         for list in lines.split_inclusive(|&i| ends(&x.events[i])) {
             let Some(&last) = list.last().filter(|&&i| ends(&x.events[i])) else {
                 continue; // no result yet
             };
             let case = begun
-                .then(|| update(x, reported, &homes, &id, list, last))
+                .then(|| update(x, reported, &id, list, last))
                 .flatten();
             begun = true;
             match case {
@@ -509,20 +540,9 @@ fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Lef
     }
 }
 
-fn update(
-    x: &Input,
-    reported: &Reported,
-    homes: &Homes,
-    id: &str,
-    list: &[usize],
-    last: usize,
-) -> Option<Case> {
+fn update(x: &Input, reported: &Reported, id: &str, list: &[usize], last: usize) -> Option<Case> {
     let result = &x.events[last];
     let home = folder(&result.file);
-    let of = |&i: &usize| homes.same_device(home, &x.events[i].file);
-    if !list.iter().all(of) {
-        return None;
-    }
     let local = one_clock(x.events, list.iter().copied())?;
     let hits: Vec<usize> = (list.iter().copied())
         .filter(|i| reported.contains_key(i))
