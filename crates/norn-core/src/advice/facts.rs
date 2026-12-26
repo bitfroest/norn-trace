@@ -208,7 +208,7 @@ pub fn winhttp(file: &str, text: &str) -> Noted {
     let [head, none, server, date] = R.get_or_init(|| {
         [
             r"(?i)^\s*(?:Current WinHTTP proxy settings|Aktuelle WinHTTP-Proxyeinstellungen)\s*:?\s*$",
-            r"(?i)^\s*(?:Direct access \(no proxy server\)|Direkt\w* ?Zugriff \(kein Proxyserver\))\.?\s*$",
+            r"(?i)^\s*(?:Direct access \(no proxy server\)|(?:Direct ?Access|Direkt\w* ?Zugriff) \(kein Proxyserver\))\.?\s*$",
             r"(?i)^\s*Proxy Server\(s\)\s*:\s*(\S+)",
             r"\b\d{4}-\d\d?-\d\d?\b|\b\d\d?[./]\d\d?[./]\d{4}\b",
         ]

@@ -280,7 +280,7 @@ fn only_the_output_of_netsh_is_read_without_its_times() {
         assert!(with(&list, "WinHTTP has no proxy").is_none(), "{text}");
         assert!(with(&list, WINHTTP).is_some(), "{text}");
     }
-    let german = "\r\nAktuelle WinHTTP-Proxyeinstellungen:\r\n\r\n    Direktzugriff (kein Proxyserver).\r\n\r\n";
+    let german = "\r\nAktuelle WinHTTP-Proxyeinstellungen:\r\n\r\n    DirectAccess (kein Proxyserver).\r\n\r\n";
     let list = of(vec![(LOG, timeout()), (NETSH, german.into())]);
     assert!(with(&list, "WinHTTP has no proxy").is_some());
 }
