@@ -126,7 +126,8 @@ needs a reason in its pull request.
      name of the image both were installed from. If one does not name its device they
      count as two, and a hypothesis stays open. Folders side by side without a name of
      the device count as one: a single folder must not lose anything. The step of an
-     answer that another device would give stays, and says so.
+     answer that another device would give stays, and says so. A fact that is no entry
+     (a setting, a restart) needs more, see above: one input, one archive, one name.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
