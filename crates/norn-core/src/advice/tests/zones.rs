@@ -103,8 +103,10 @@ fn two_packages_of_one_device_share_the_zone() {
             assert!(zone_gaps(&x).is_empty());
         }
         // the same package of a device with another name
-        let x = read(&behind("PC-2"), &b);
-        assert_eq!(hours(&times(&x, 19)), ["10"]);
+        for x in [read(&behind("PC-2"), &b), read(&b, &behind("PC-2"))] {
+            assert_eq!(hours(&times(&x, 19)), ["10"]);
+            assert_eq!(hours(&times(&x, 20)), ["15"]);
+        }
     }
 }
 
@@ -145,6 +147,24 @@ fn a_log_next_to_a_single_package_takes_its_zone() {
     assert_eq!(hour(&[pack.clone(), other, log.clone()]), "10");
     let name = ("dsregcmd.txt", dsreg("PC-2").into_bytes());
     assert_eq!(hour(&[pack, log, name]), "10");
+}
+
+/// A file that names the device of a package is of it; the package stays one.
+#[test]
+fn a_named_file_next_to_its_package_brings_no_other_one_its_clock() {
+    let files = [
+        ("p.zip", zip_of(&behind("PC-1"))),
+        ("dsregcmd.txt", dsreg("PC-1").into_bytes()),
+        ("q.zip", zip_of(&[(LOG, silent())])),
+    ];
+    for inputs in [
+        ["p.zip", "dsregcmd.txt", "q.zip"],
+        ["q.zip", "dsregcmd.txt", "p.zip"],
+    ] {
+        let x = read_disk(&files, &inputs);
+        assert_eq!(hours(&times(&x, 19)), ["10"]);
+        assert_eq!(hours(&times(&x, 20)), ["15"]);
+    }
 }
 
 #[test]
