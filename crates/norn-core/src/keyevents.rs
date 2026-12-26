@@ -342,18 +342,23 @@ fn remediations(a: &Analysis, out: &mut Vec<Happened>) {
     }
 }
 
-/// First and last hit of every finding that is not noise.
+/// First and last hit of every finding that is not noise, on each device it is about.
 fn findings(a: &Analysis, out: &mut Vec<Happened>) {
     for h in &a.hits {
         if h.severity(&a.rules) == Severity::Noise {
             continue;
         }
-        let timed = |i: &&usize| a.events.get(**i).is_some_and(|e| e.utc.is_some());
-        let first = h.events.iter().filter(timed).min();
-        let last = h.events.iter().filter(timed).max();
-        let (Some(&first), Some(&last)) = (first, last) else {
-            continue;
-        };
+        // the first and the last with a time, and how many there are
+        let mut on: BTreeMap<u32, (Option<[usize; 2]>, usize)> = BTreeMap::new();
+        for (&i, e) in h.events.iter().filter_map(|i| Some((i, a.events.get(*i)?))) {
+            let (ends, n) = on.entry(e.device).or_default();
+            *n += 1;
+            if e.utc.is_some() {
+                let [first, last] = ends.unwrap_or([i, i]);
+                *ends = Some([first.min(i), last.max(i)]);
+            }
+        }
+        let several = on.len() > 1;
         let def = &a.rule(h).def;
         let mut add = |event: usize, which: &str| {
             out.push(Happened {
@@ -366,11 +371,15 @@ fn findings(a: &Analysis, out: &mut Vec<Happened>) {
                 rule: Some(def.id.clone()),
             });
         };
-        if h.count < 2 || first == last {
-            add(first, "seen");
-        } else {
-            add(first, "first seen");
-            add(last, &format!("last seen, {} hits", h.count));
+        for (ends, n) in on.into_values() {
+            let Some([first, last]) = ends else { continue };
+            let count = if several { n } else { h.count };
+            if count < 2 || first == last {
+                add(first, "seen");
+            } else {
+                add(first, "first seen");
+                add(last, &format!("last seen, {count} hits"));
+            }
         }
     }
 }

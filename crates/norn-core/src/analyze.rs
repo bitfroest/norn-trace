@@ -741,9 +741,22 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     for e in all.iter_mut() {
         e.device = devices.of[e.device as usize];
     }
-    for a in apps.iter_mut() {
-        a.device = devices.of[a.device as usize];
-    }
+    // two packages of one device have the same state: it is there once. One that is
+    // different, because it changed in between, is an entry of its own
+    let mut known: HashMap<String, usize> = HashMap::new();
+    apps.retain_mut(|a| {
+        let n = a.device as usize;
+        let input = (bundle.inputs.iter()).position(|x| x.files.contains(&n));
+        let input = input.unwrap_or_default();
+        a.device = devices.of[n];
+        let state = crate::state::AppState {
+            file: String::new(),
+            line: 0,
+            ..a.clone()
+        };
+        *known.entry(format!("{state:?}")).or_insert(input) == input
+    });
+    drop(known);
     let on = sidecar.iter_mut().map(|x| &mut x.0).chain(&mut dsreg_on);
     let on = on.chain(&mut settings_on);
     on.for_each(|device| *device = devices.of[*device as usize]);

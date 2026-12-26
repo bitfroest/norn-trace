@@ -308,7 +308,7 @@ fn the_error_output_of_a_script_is_no_part_of_a_failure_elsewhere() {
         l.count()
     };
     let (failure, script) = (vec![(HS, check(10, false))], vec![(AGENT, output())]);
-    let alone = open(&analyse("", &[script.clone()]));
+    let alone = open(&analyse("", std::slice::from_ref(&script)));
     assert_eq!(
         rules(&alone),
         1,
@@ -326,4 +326,118 @@ fn the_error_output_of_a_script_is_no_part_of_a_failure_elsewhere() {
         assert_eq!(rules(&open(&read(&failure, &script))), 1);
         assert_eq!(rules(&open(&read(&script, &failure))), 1);
     }
+}
+
+/// The folder that tells two archives apart can be the one of a user.
+#[test]
+fn a_folder_of_a_user_in_front_of_a_path_is_masked() {
+    let one = || zip_of(&[(LOG, failed(20, 10))]);
+    let files = [
+        ("Users/kimberly/logs.zip", one()),
+        ("Users/leonard/logs.zip", one()),
+    ];
+    let a = read_disk(
+        &files,
+        &["Users/kimberly/logs.zip", "Users/leonard/logs.zip"],
+    );
+    assert!(a
+        .events
+        .iter()
+        .any(|e| e.file.starts_with("kimberly/logs.zip/")));
+    let r = crate::report::build(&a, true);
+    use crate::render::{html, llm, markdown};
+    for text in [markdown(&r), html(&r), llm(&r), crate::report::to_json(&r)] {
+        assert!(!text.contains("kimberly") && !text.contains("leonard"));
+    }
+    // what is no folder of a user stays as it is
+    let files = [("kimberly/logs.zip", one()), ("leonard/logs.zip", one())];
+    let a = read_disk(&files, &["kimberly/logs.zip", "leonard/logs.zip"]);
+    let r = crate::report::build(&a, true);
+    assert!(crate::report::to_json(&r).contains("kimberly/logs.zip/"));
+}
+
+#[test]
+fn a_finding_on_two_devices_is_seen_on_each_of_them() {
+    let two = |a: u32, b: u32| vec![(LOG, failed(20, a) + &failed(20, b))];
+    let rows = |r: &Report| -> Vec<(String, String)> {
+        let own = r
+            .key_events
+            .iter()
+            .filter(|k| k.rule.as_deref() == Some("WIN32-EXIT-1603"));
+        own.map(|k| (k.time.clone().unwrap()[11..13].to_string(), k.text.clone()))
+            .collect()
+    };
+    let ends = |l: &[(String, String)]| -> Vec<String> {
+        l.iter()
+            .map(|(at, t)| format!("{at} {}", t.rsplit(": ").next().unwrap()))
+            .collect()
+    };
+    let r = open(&analyse("", &[two(8, 14)]));
+    assert_eq!(ends(&rows(&r)), ["08 first seen", "14 last seen, 2 hits"]);
+    let r = open(&analyse("", &[two(8, 14), two(9, 12)]));
+    let want = [
+        "08 first seen · on d0.zip",
+        "09 first seen · on d1.zip",
+        "12 last seen, 2 hits · on d1.zip",
+        "14 last seen, 2 hits · on d0.zip",
+    ];
+    assert_eq!(ends(&rows(&r)), want);
+}
+
+#[test]
+fn a_stored_state_in_two_packages_of_one_device_is_there_once() {
+    let reg = |code: u32| {
+        let state = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\APP_1\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{\\\"EnforcementState\\\":5000,\\\"ErrorCode\\\":CODE}\"\r\n";
+        state.replace("APP", APP).replace("CODE", &code.to_string())
+    };
+    let of = |host, code| named(host, vec![(LOG, failed(20, 10)), ("ime.reg", reg(code))]);
+    let states = |r: &Report| {
+        let q = r.questions.iter().find(|q| q.id == "app-installed");
+        (r.apps.len(), q.map_or(0, |q| q.answers.len()))
+    };
+    let alone = states(&open(&analyse("", &[of("PC-1", 1603)])));
+    assert_eq!(alone, (1, 1));
+    for read in WAYS {
+        assert_eq!(
+            states(&open(&read(&of("PC-1", 1603), &of("PC-1", 1603)))),
+            alone
+        );
+        assert_eq!(
+            states(&open(&read(&of("PC-1", 1603), &of("PC-2", 1603)))),
+            (2, 2)
+        );
+        // it changed in between
+        assert_eq!(
+            open(&read(&of("PC-1", 1603), &of("PC-1", 1618))).apps.len(),
+            2
+        );
+    }
+}
+
+/// The paths differ since each input has its own. Two devices stay two without that.
+#[test]
+fn runs_in_logs_of_one_path_are_told_apart_by_the_device() {
+    let on = |device: u32, compliant: bool| {
+        let text = check(10, compliant);
+        let mut l =
+            crate::parse::cmtrace::parse(&text, "healthscripts", "x/HealthScripts.log", false);
+        l.iter_mut().for_each(|e| e.device = device);
+        l
+    };
+    let (a, b) = (on(0, false), on(1, true));
+    // line by line, as two runners write at the same time
+    let mut events: Vec<crate::model::Event> = Vec::new();
+    for i in 0..a.len().max(b.len()) {
+        events.extend(a.get(i).into_iter().chain(b.get(i)).cloned());
+    }
+    for (i, e) in events.iter_mut().enumerate() {
+        e.idx = i;
+        e.utc = e.local.map(|t| t.and_utc());
+    }
+    let l = crate::remediations::build(&events, &[], &[], &Default::default());
+    let got: Vec<_> = l
+        .iter()
+        .map(|x| (x.device, x.state.as_str(), x.runs))
+        .collect();
+    assert_eq!(got, [(0, "remediation failed", 1), (1, "compliant", 1)]);
 }
