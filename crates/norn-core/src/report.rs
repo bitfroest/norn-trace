@@ -915,7 +915,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         });
     }
 
-    let (key_events, key_events_left_out) = crate::keyevents::build(a, &m);
+    let (key_events, key_events_left_out) = crate::keyevents::build(a, &devices, &m);
 
     // main findings: what belongs to one is not counted again
     let main = || findings.iter().filter(|f| f.belongs_to.is_none());

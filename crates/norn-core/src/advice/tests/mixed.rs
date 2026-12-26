@@ -544,3 +544,17 @@ fn the_last_run_is_the_one_of_each_device() {
     let r = crate::report::build(&analyse_with("", &one, true), false);
     assert_eq!(r.flows[0].attempts.len(), 1);
 }
+
+#[test]
+fn a_line_two_devices_wrote_in_the_same_second_is_read_on_both() {
+    let log = || vec![(LOG, failed(20, 10))];
+    let attempts = |inputs: &[Files]| -> Vec<usize> {
+        let r = unmasked(inputs);
+        r.flows.iter().map(|f| f.attempts.len()).collect()
+    };
+    assert_eq!(attempts(&[log(), log()]), [1, 1]);
+    // two packages of one device have the same log
+    let of = |host| named(host, log());
+    assert_eq!(attempts(&[of("PC-1"), of("PC-1")]), [1]);
+    assert_eq!(attempts(&[of("PC-1"), of("PC-2")]), [1, 1]);
+}

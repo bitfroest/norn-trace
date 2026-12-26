@@ -377,6 +377,12 @@
   - A time in the future, and a jump of the clock the System log rules out, are
     measured by the event logs of the same device.
   - The network settings a finding names are those of its device.
+  - The list of restarts and the short timeline: an update of one device was recorded
+    with the restart of another, and two starts in the same minute were one. Each row
+    names its device.
+  - A line that two devices wrote in the same second was taken for a copy of a rotated
+    log and dropped on one of them, for example the start of an installation. It stays
+    on both now; copies in two packages of one device are still read once.
 
   A finding without entries names its device (`findings[].device` in JSON).
 - A restart during an installation names the line of that restart (#51). Where another

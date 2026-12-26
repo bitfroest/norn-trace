@@ -11,7 +11,7 @@ use crate::model::{AttemptState, Event, Severity, Stage};
 use crate::remediations::Run;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 const YAML: &str = include_str!("../data/key-events.yaml");
@@ -185,17 +185,18 @@ fn rows(mut list: Vec<Happened>) -> Vec<Row> {
 
 /// Starts of Windows. One start leaves several entries.
 fn restarts(events: &[Event], out: &mut Vec<Happened>) {
-    // (time, a Kernel-General 12 was seen)
-    let mut open: Option<(chrono::DateTime<chrono::Utc>, bool)> = None;
+    // of each device: (time, a Kernel-General 12 was seen, its row)
+    type Open = (chrono::DateTime<chrono::Utc>, bool, usize);
+    let mut open: BTreeMap<u32, Open> = BTreeMap::new();
     for e in events.iter().filter(|e| crate::assess::boot_marker(e)) {
         let Some(t) = e.utc else { continue };
         let kernel = e.thread == "12";
         let unexpected = matches!(e.thread.as_str(), "41" | "6008");
-        let same = open.is_some_and(|(from, had)| {
+        let same = open.get(&e.device).is_some_and(|&(from, had, _)| {
             t - from <= chrono::Duration::minutes(ONE_START_MINUTES) && !(kernel && had)
         });
         if !same {
-            open = Some((t, false));
+            open.insert(e.device, (t, false, out.len()));
             out.push(Happened {
                 kind: Kind::Restart,
                 event: e.idx,
@@ -206,11 +207,11 @@ fn restarts(events: &[Event], out: &mut Vec<Happened>) {
                 rule: None,
             });
         }
-        if let Some(o) = open.as_mut() {
+        if let Some(o) = open.get_mut(&e.device) {
             o.1 |= kernel;
-        }
-        if let (true, Some(h)) = (unexpected, out.last_mut()) {
-            h.text = "Windows started after an unexpected shutdown".into();
+            if unexpected {
+                out[o.2].text = "Windows started after an unexpected shutdown".into();
+            }
         }
     }
 }
@@ -228,7 +229,11 @@ fn logged(events: &[Event], out: &mut Vec<Happened>) {
         out.push(Happened {
             kind: d.kind,
             event: e.idx,
-            key: Some(key.unwrap_or_default().to_lowercase()),
+            key: Some(format!(
+                "{} {}",
+                e.device,
+                key.unwrap_or_default().to_lowercase()
+            )),
             subject,
             outcome: if failed {
                 Outcome::Failed
@@ -389,8 +394,14 @@ fn limit(rows: Vec<Row>, max: usize) -> (Vec<Row>, usize) {
     (shown.collect(), left_out)
 }
 
-/// The rows of the short timeline, oldest first, and how many are left out. `mask`: applied to every text of the package.
-pub fn build(a: &Analysis, mask: &dyn Fn(&str) -> String) -> (Vec<KeyEvent>, usize) {
+/// The rows of the short timeline, oldest first, and how many are left out.
+/// `names`: of the devices, empty if there is only one;
+/// `mask`: applied to every text of the package.
+pub fn build(
+    a: &Analysis,
+    names: &[String],
+    mask: &dyn Fn(&str) -> String,
+) -> (Vec<KeyEvent>, usize) {
     let mut list = Vec::new();
     restarts(&a.events, &mut list);
     logged(&a.events, &mut list);
@@ -410,7 +421,10 @@ pub fn build(a: &Analysis, mask: &dyn Fn(&str) -> String) -> (Vec<KeyEvent>, usi
         count: r.count,
         last: (r.count > 1).then(|| time(r.last)).flatten(),
         subject: r.of.subject.map(|s| mask(&s)),
-        text: mask(&r.of.text),
+        text: {
+            let name = names.get(a.events[r.of.event].device as usize);
+            mask(&r.of.text) + &crate::render::on_device(name.map_or("", String::as_str))
+        },
         pair: match (r.later.and_then(time), r.before.and_then(time)) {
             (Some(t), _) => format!("succeeded later: {t}"),
             (_, Some(t)) => format!("failed before: {t}"),
@@ -584,6 +598,28 @@ mod tests {
                 (5, "Windows started after an unexpected shutdown"),
             ]
         );
+    }
+
+    #[test]
+    fn starts_of_two_devices_are_two_rows() {
+        const KERNEL: &str = "Microsoft-Windows-Kernel-General";
+        let texts = |device: u32| -> Vec<String> {
+            let mut events = [
+                system(0, KERNEL, "12", 0, ""),
+                system(1, KERNEL, "12", 1, ""),
+                system(2, "EventLog", "6008", 2, ""),
+            ];
+            events[1].device = device;
+            events[1].thread = "6005".into();
+            events[1].component = "EventLog".into();
+            let mut out = Vec::new();
+            restarts(&events, &mut out);
+            out.into_iter().map(|h| h.text).collect()
+        };
+        const CRASH: &str = "Windows started after an unexpected shutdown";
+        assert_eq!(texts(0), [CRASH]);
+        // the crash stays with the device it is of
+        assert_eq!(texts(1), [CRASH, "Windows started"]);
     }
 
     #[test]

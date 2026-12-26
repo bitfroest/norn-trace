@@ -5,12 +5,12 @@
 //! update needs one. An update that was merely installed around the same time is
 //! named as that; it is never called the reason.
 
-use super::shutdown::{starts, Start};
+use super::shutdown::{starts_on, Start};
 use crate::model::{cut, Event};
 use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 const YAML: &str = include_str!("../../data/restarts.yaml");
@@ -212,9 +212,10 @@ struct Updates {
 }
 
 impl Updates {
-    fn of(events: &[Event]) -> Updates {
+    fn of(events: &[Event], device: u32) -> Updates {
         let mut u = Updates::default();
-        for e in events.iter().filter(|e| e.source.starts_with("evtx:")) {
+        let own = events.iter().filter(|e| e.device == device);
+        for e in own.filter(|e| e.source.starts_with("evtx:")) {
             let servicing = e.component.ends_with("Windows-Servicing");
             let agent = e.component.contains("WindowsUpdateClient");
             let Some(t) = e.utc.filter(|_| servicing || agent) else {
@@ -324,14 +325,42 @@ impl Updates {
 }
 
 /// The restarts in the order of time, the newest ones, and how many older ones
-/// are left out. `time`: the time of an entry as the report shows it, `m` masks.
+/// are left out. `names`: of the devices, empty if there is only one; `time`: the
+/// time of an entry as the report shows it, `m` masks. Shutdown, request and updates
+/// are those of the device that started.
 pub fn of(
     events: &[Event],
+    names: &[String],
     time: &dyn Fn(usize) -> Option<String>,
     m: &dyn Fn(&str) -> String,
 ) -> (Vec<Restart>, usize) {
-    let all = starts(events);
-    let updates = Updates::of(events);
+    let logs = events.iter().filter(|e| e.source.starts_with("evtx:"));
+    let devices: BTreeSet<u32> = logs.map(|e| e.device).collect();
+    let mut left_out = 0;
+    let mut all: Vec<Restart> = Vec::new();
+    for device in devices {
+        let (mut own, more) = on(events, device, time, m);
+        if let Some(name) = names.get(device as usize) {
+            own.iter_mut()
+                .for_each(|r| r.text = format!("On {name}: {}", r.text));
+        }
+        all.extend(own);
+        left_out += more;
+    }
+    // the events are in the order of time
+    all.sort_by_key(|r| r.event);
+    let more = all.len().saturating_sub(MAX_RESTARTS);
+    (all.split_off(more), left_out + more)
+}
+
+fn on(
+    events: &[Event],
+    device: u32,
+    time: &dyn Fn(usize) -> Option<String>,
+    m: &dyn Fn(&str) -> String,
+) -> (Vec<Restart>, usize) {
+    let all = starts_on(events, Some(device));
+    let updates = Updates::of(events, device);
     let skip = all.len().saturating_sub(MAX_RESTARTS);
     let one = |(i, s): (usize, &Start)| {
         let asked = s.request.map(|i| &events[i]);
@@ -440,7 +469,11 @@ pub(crate) mod tests {
             e.idx = i;
         }
         let time = |i: usize| events[i].utc.map(|t| t.format("%H:%M:%S").to_string());
-        of(&events, &time, &|s| s.to_string()).0
+        let names = match events.iter().any(|e| e.device > 0) {
+            true => vec!["PC-1".to_string(), "PC-2".to_string()],
+            false => Vec::new(),
+        };
+        of(&events, &names, &time, &|s| s.to_string()).0
     }
     fn update(name: &str, link: Link, needed: Option<&str>, installed: Option<&str>) -> Update {
         Update {
@@ -449,6 +482,25 @@ pub(crate) mod tests {
             needed: needed.map(String::from),
             installed: installed.map(String::from),
         }
+    }
+
+    #[test]
+    fn a_restart_of_another_device_has_nothing_to_do_with_the_update() {
+        let needs = || vec![servicing("4", "16 09:59:50", "KB5000001")];
+        let on = |mut l: Vec<Event>| {
+            l.iter_mut().for_each(|e| e.device = 1);
+            l
+        };
+        let one = list(&[restart(10, AGENT, "0x80020010"), needs()]);
+        assert_eq!((one.len(), one[0].updates.len()), (1, 1));
+        let two = list(&[on(restart(10, AGENT, "0x80020010")), needs()]);
+        assert_eq!((two.len(), two[0].updates.len()), (1, 0));
+        assert!(two[0].text.starts_with("On PC-2: Asked for by "));
+        // two that restart in the same minute are two restarts, each with its program
+        let other = on(restart(10, r"C:\x\setup.exe", "0x0"));
+        let two = list(&[restart(10, AGENT, "0x80020010"), other]);
+        let by: Vec<_> = two.iter().map(|r| r.requested_by.as_deref()).collect();
+        assert_eq!(by, [Some("MoNotificationUx.exe"), Some("setup.exe")]);
     }
 
     #[test]
@@ -650,7 +702,7 @@ pub(crate) mod tests {
             events.push(e);
         }
         let time = |i: usize| Some(i.to_string());
-        let (l, left_out) = of(&events, &time, &|s| s.to_string());
+        let (l, left_out) = of(&events, &[], &time, &|s| s.to_string());
         assert_eq!((l.len(), left_out), (50, 10));
         assert_eq!(l[49].start.as_deref(), Some("59"));
     }

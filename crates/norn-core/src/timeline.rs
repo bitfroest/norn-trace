@@ -374,7 +374,8 @@ fn nearest(samples: &[Sample], t: NaiveDateTime) -> Option<Sample> {
 
 /// Sort by UTC (events without time last), drop exact duplicates of rotated logs,
 /// and assign indexes. Equal lines within one file are real repetitions and stay:
-/// the n-th of them in one file is the copy of the n-th in another.
+/// the n-th of them in one file is the copy of the n-th in another. On another device
+/// the same line is an entry of its own.
 pub fn merge(mut events: Vec<Event>) -> (Vec<Event>, usize) {
     events.sort_by(|a, b| match (a.utc, b.utc) {
         (Some(x), Some(y)) => x
@@ -395,6 +396,7 @@ pub fn merge(mut events: Vec<Event>) -> (Vec<Event>, usize) {
             return true;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        e.device.hash(&mut h);
         e.source.hash(&mut h);
         e.utc.hash(&mut h);
         e.thread.hash(&mut h);

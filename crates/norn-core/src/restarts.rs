@@ -372,7 +372,7 @@ pub fn for_report(
     for s in r.pending.signs.iter_mut() {
         (s.id, s.text) = (m(&s.id), m(&s.text));
     }
-    (r.list, r.left_out) = list::of(events, time, m);
+    (r.list, r.left_out) = list::of(events, names, time, m);
     r
 }
 

@@ -136,7 +136,7 @@ needs a reason in its pull request.
      there at a time (sign-ins, network, starts of Windows) is asked of that device.
      The same goes for what the package says as a whole: the questions of
      `questions.rs`, a pending restart, dsregcmd, `--last-run`, the network settings
-     behind a finding and what counts as a time in the future. A finding without
+     behind a finding, the list of restarts and what counts as a time in the future. A finding without
      entries carries the number of its device (`Hit::device`), so that two devices
      with the same one have two.
    - The list of apps and scripts has an entry for each device (`of_each_device`), not
