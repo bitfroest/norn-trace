@@ -203,7 +203,7 @@ norn-trace version
   `events` und `search` enden mit `3`, wenn nichts lesbar war; `search` mit `1`,
   wenn es nichts findet.
 - `--last-run`: nur Ereignisse seit dem letzten Start des IME-Agents (sonst die
-  letzten 24 h).
+  letzten 24 h), je Gerät.
 - `--full`: jede Zeile jedes Textlogs behalten (Standard: alle IME/PSADT-Zeilen,
   MSI-Schlüsselzeilen plus die Zeilen vor jedem `Return value 3`,
   Warnungen/Fehler aller anderen).
