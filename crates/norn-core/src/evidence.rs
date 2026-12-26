@@ -363,7 +363,8 @@ impl<'a> Package<'a> {
         let app = self.subject.get(i)?.as_deref()?;
         let n = self.attempts.operation(app, i)?;
         let flow = by_id.get(app)?;
-        let same_user = users::of_line(flow, i) == users::of_attempt(flow, flow.attempts.get(n)?);
+        let own = flow.on(self.events[i].device)?;
+        let same_user = users::of_line(own, i) == users::of_attempt(own, flow.attempts.get(n)?);
         same_user.then(|| self.on(i, What::Attempt(app, n)))
     }
 

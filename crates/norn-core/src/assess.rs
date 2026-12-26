@@ -180,6 +180,7 @@ fn lifecycle(events: &[Event], end: Option<DateTime<Utc>>, h: &mut Hit) {
 }
 
 /// System starts and the part of the time the System event log covers.
+#[derive(Default)]
 pub struct Boots {
     pub starts: Vec<DateTime<Utc>>,
     /// The clean shutdowns whose begin and end are in the log.
@@ -197,8 +198,20 @@ pub fn boot_marker(e: &Event) -> bool {
 
 impl Boots {
     pub fn of(events: &[Event]) -> Boots {
+        Boots::on(events, None)
+    }
+    /// Each device by itself: that one was restarted says nothing about another.
+    pub fn each(events: &[Event]) -> BTreeMap<u32, Boots> {
+        let system = events.iter().filter(|e| e.source.starts_with("evtx:"));
+        let devices: BTreeSet<u32> = system.map(|e| e.device).collect();
+        let on = |d| (d, Boots::on(events, Some(d)));
+        devices.into_iter().map(on).collect()
+    }
+    fn on(events: &[Event], device: Option<u32>) -> Boots {
+        let here = |e: &&Event| device.is_none_or(|d| d == e.device);
         let mut starts: Vec<DateTime<Utc>> = events
             .iter()
+            .filter(here)
             .filter(|e| boot_marker(e))
             .filter_map(|e| e.utc)
             .collect();
@@ -206,12 +219,13 @@ impl Boots {
         let sys = || {
             events
                 .iter()
+                .filter(here)
                 .filter(|e| e.source.starts_with("evtx:system"))
                 .filter_map(|e| e.utc)
         };
         Boots {
             starts,
-            down: (shutdown::starts(events).iter())
+            down: (shutdown::starts_on(events, device).iter())
                 .filter_map(|s| s.shutdown)
                 .collect(),
             log: sys().min().zip(sys().max()),
@@ -254,14 +268,17 @@ pub(crate) fn key_of(re: &Regex, text: &str) -> Option<String> {
     Some(m.as_str().trim().to_lowercase())
 }
 
+/// A device and what a success names on it.
+pub(crate) type Key = (u32, String);
+
 /// Success events of one `resolved_by`: by key, or by file.
 #[derive(Default)]
 struct Successes {
-    by_key: HashMap<String, Vec<usize>>,
-    by_file: HashMap<String, Vec<usize>>,
+    by_key: HashMap<Key, Vec<usize>>,
+    by_file: HashMap<(u32, String), Vec<usize>>,
     /// The last one of each file and clock, by key: whether a later success is certain
     /// is told by these alone.
-    ends: HashMap<String, Vec<usize>>,
+    ends: HashMap<Key, Vec<usize>>,
 }
 
 fn successes(r: &Rule, events: &[Event]) -> Successes {
@@ -273,17 +290,19 @@ fn successes(r: &Rule, events: &[Event]) -> Successes {
         if let (Some(re), Some(key)) = (&r.success_re, &r.success_key_re) {
             if re.is_match(&e.message) {
                 if let Some(k) = key_of(key, &e.message) {
-                    out.by_key.entry(k).or_default().push(e.idx);
+                    out.by_key.entry((e.device, k)).or_default().push(e.idx);
                 }
             }
         } else if let (Some(re), None) = (&r.success_re, &d.key) {
             if re.is_match(&e.message) {
-                out.by_key.entry(String::new()).or_default().push(e.idx);
+                let key = (e.device, String::new());
+                out.by_key.entry(key).or_default().push(e.idx);
             }
         }
         if let Some(re) = &r.success_file_re {
             if re.is_match(&e.message) {
-                out.by_file.entry(e.file.clone()).or_default().push(e.idx);
+                let file = (e.device, e.file.clone());
+                out.by_file.entry(file).or_default().push(e.idx);
             }
         }
     }
@@ -313,7 +332,7 @@ fn resolution(
     let d = r.def.resolved_by.as_ref()?;
     let e = events.get(i)?;
     if d.app {
-        if let Some(f) = flow {
+        if let Some(f) = flow.and_then(|f| f.on(e.device)) {
             if let Some(st) = flows::success_after(f, i, e.utc) {
                 return Some((
                     st.event,
@@ -331,11 +350,7 @@ fn resolution(
         (Some(a), Some(b)) => (b, **x) > (a, i),
         _ => false,
     };
-    let key = match &r.success_key_re {
-        Some(k) => key_of(k, &e.message),
-        None => Some(String::new()),
-    };
-    if let Some(x) = key
+    if let Some(x) = success_key(r, e)
         .and_then(|k| ok.by_key.get(&k))
         .and_then(|v| v.iter().find(later))
     {
@@ -349,17 +364,18 @@ fn resolution(
     }
     // the file's own result: by line, it may have no time
     ok.by_file
-        .get(&e.file)
+        .get(&(e.device, e.file.clone()))
         .and_then(|v| v.iter().find(|x| events[**x].line > e.line))
         .map(|x| (*x, "the same log ends with success".to_string()))
 }
 
 /// What a success has to name to be one of this line.
-fn success_key(r: &Rule, e: &Event) -> Option<String> {
-    match &r.success_key_re {
-        Some(k) => key_of(k, &e.message),
-        None => Some(String::new()),
-    }
+fn success_key(r: &Rule, e: &Event) -> Option<Key> {
+    let name = match &r.success_key_re {
+        Some(k) => key_of(k, &e.message)?,
+        None => String::new(),
+    };
+    Some((e.device, name))
 }
 
 /// The successes of the same thing as line `i` that carry a time, out of `by`: all
@@ -368,13 +384,14 @@ fn same_successes<'a>(
     r: &Rule,
     events: &'a [Event],
     flow: Option<&Flow>,
-    by: &'a HashMap<String, Vec<usize>>,
+    by: &'a HashMap<Key, Vec<usize>>,
     i: usize,
 ) -> impl Iterator<Item = usize> + 'a {
     let key = success_key(r, &events[i]);
     let by_key = key.and_then(|k| by.get(&k)).into_iter().flatten();
     let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
-    let of_app = (flow.filter(|_| app)).and_then(|f| flows::last_success(users::view(f, i)));
+    let own = flow.filter(|_| app).and_then(|f| f.on(events[i].device));
+    let of_app = own.and_then(|f| flows::last_success(users::view(f, i)));
     (by_key.copied())
         .chain(of_app.map(|s| s.event))
         .filter(|&x| events[x].utc.is_some())
@@ -392,7 +409,7 @@ pub fn assess(
     hits: &mut Vec<Hit>,
 ) {
     let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
-    let boots = Boots::of(events);
+    let boots = Boots::each(events);
     let mut extra: Vec<Hit> = Vec::new();
     for h in hits.iter_mut() {
         let r = &rules[h.rule];
@@ -425,7 +442,8 @@ pub fn assess(
     needs(rules, events, hits);
     echoes(rules, events, hits);
     // last: an echo gets a note of its own
-    shutdown::note(rules, events, &boots.down, &at, hits);
+    let down = boots.iter().map(|(d, b)| (*d, &b.down[..])).collect();
+    shutdown::note(rules, events, &down, &at, hits);
     for h in hits.iter_mut() {
         lifecycle(events, end, h);
     }
@@ -484,15 +502,21 @@ fn needs(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
         let Some(n) = &rules[hits[k].rule].def.needs else {
             continue;
         };
+        // on the same device
+        let own = times(&hits[k]);
+        let devices: BTreeSet<u32> = own.iter().map(|t| events[t.0].device).collect();
         let failed: Vec<(usize, DateTime<Utc>)> = hits
             .iter()
             .filter(|h| {
                 n.rules.contains(&rules[h.rule].def.id) && h.severity(rules) <= Severity::Warning
             })
             .flat_map(times)
+            .filter(|f| devices.contains(&events[f.0].device))
             .collect();
-        let own = times(&hits[k]);
-        let all = || own.iter().flat_map(|t| failed.iter().map(move |f| (t, f)));
+        let same = |x: &(&(usize, _), &(usize, _))| {
+            devices.len() == 1 || events[x.0 .0].device == events[x.1 .0].device
+        };
+        let all = || (own.iter().flat_map(|t| failed.iter().map(move |f| (t, f)))).filter(same);
         let pair = |(t, f): (&(usize, _), &(usize, _))| (t.0, f.0);
         let near = || {
             all()
@@ -535,10 +559,12 @@ fn earlier_failure(
         return None;
     }
     let flow = flow?;
-    let mut goods: BTreeMap<Owner, Option<usize>> = BTreeMap::new();
+    let mut goods: BTreeMap<(u32, Owner), Option<usize>> = BTreeMap::new();
     for &i in &h.events {
-        let of = users::of_line(flow, i);
-        let good = *(goods.entry(of)).or_insert_with(|| flows::last_time_good(flow, of));
+        let device = events[i].device;
+        let own = flow.on(device)?;
+        let of = users::of_line(own, i);
+        let good = *(goods.entry((device, of))).or_insert_with(|| flows::last_time_good(own, of));
         let (e, g) = (&events[i], &events[good?]);
         // at the same moment only the order in one file says what came first
         let before = e.utc? < g.utc? || e.utc == g.utc && e.file == g.file && i < good?;
@@ -566,23 +592,20 @@ fn split_resolved(
     let none_at_all = flow.is_none() && ok.by_key.is_empty() && ok.by_file.is_empty();
     let app = r.def.resolved_by.as_ref().is_some_and(|d| d.app);
     let mut good: Vec<usize> = Vec::new();
-    // whose the lines are: each user has a last success of its own
-    let mut owners: BTreeMap<Owner, Vec<usize>> = BTreeMap::new();
+    // whose the lines are: each user has a last success of its own, on each device
+    let mut owners: BTreeMap<(u32, Owner), Vec<usize>> = BTreeMap::new();
+    let on = |i: usize| flow.and_then(|f| f.on(events[i].device));
     for &i in &h.events {
-        let of = flow.map_or(Owner::Unknown, |f| users::of_line(f, i));
-        owners.entry(of).or_default().push(i);
+        let of = on(i).map_or(Owner::Unknown, |f| users::of_line(f, i));
+        owners.entry((events[i].device, of)).or_default().push(i);
     }
-    if let (true, Some(f)) = (app, flow) {
-        let last = |l: &Vec<usize>| flows::last_success(users::view(f, l[0]));
+    if app {
+        let last = |l: &Vec<usize>| flows::last_success(users::view(on(l[0])?, l[0]));
         good.extend(owners.values().filter_map(last).map(|s| s.event));
     }
-    let mut keys: BTreeSet<String> = BTreeSet::new();
-    for &i in &h.events {
-        keys.extend(match &r.success_key_re {
-            Some(k) => key_of(k, &events[i].message),
-            None => Some(String::new()),
-        });
-    }
+    let keys: BTreeSet<Key> = (h.events.iter())
+        .filter_map(|&i| success_key(r, &events[i]))
+        .collect();
     good.extend(keys.iter().filter_map(|k| ok.by_key.get(k)).flatten());
     h.last_success = good
         .into_iter()
@@ -714,11 +737,13 @@ fn split_resolved(
 }
 
 /// Did the restart that was asked for happen?
-fn restart_note(events: &[Event], boots: &Boots, local_only: bool, h: &mut Hit) {
+fn restart_note(events: &[Event], boots: &BTreeMap<u32, Boots>, local_only: bool, h: &mut Hit) {
     let asked = h.events.iter().map(|&i| &events[i]).max_by_key(|e| e.utc);
     let Some((e, t)) = asked.and_then(|e| Some((e, e.utc?))) else {
         return;
     };
+    let none = Boots::default();
+    let boots = boots.get(&e.device).unwrap_or(&none);
     let text = match boots.next(t) {
         Some(b) => format!(
             "The restart took place: Windows started at {} ({} after the request).",
@@ -732,7 +757,7 @@ fn restart_note(events: &[Event], boots: &Boots, local_only: bool, h: &mut Hit) 
         None => "Whether the restart took place cannot be told: the System event log of that time is not in the package.".into(),
     };
     push_note(h, &text);
-    let starts = events.iter().filter(|x| boot_marker(x));
+    let starts = (events.iter()).filter(|x| x.device == e.device && boot_marker(x));
     let (after, before): (Vec<&Event>, Vec<&Event>) =
         (starts.filter(|x| x.utc.is_some())).partition(|x| x.utc > Some(t));
     let pairs = |l: Vec<&Event>| l.iter().map(|x| (e.idx, x.idx)).collect::<Vec<_>>();
@@ -766,27 +791,30 @@ fn echoes(rules: &[Rule], events: &[Event], hits: &mut Vec<Hit>) {
         if def.matters_with.is_empty() {
             continue;
         }
-        // code -> rule that failed with it
-        let mut failed: HashMap<u32, &str> = HashMap::new();
+        // device and code -> rule that failed with it
+        let mut failed: HashMap<(u32, u32), &str> = HashMap::new();
         for h in hits.iter() {
             let id = rules[h.rule].def.id.as_str();
             if def.matters_with.iter().any(|m| m == id) {
-                for c in h.events.iter().flat_map(|&i| codes_of(i)) {
-                    failed.entry(c).or_insert(id);
+                for &i in &h.events {
+                    for c in codes_of(i) {
+                        failed.entry((events[i].device, c)).or_insert(id);
+                    }
                 }
             }
         }
         let (mut same, mut rest) = (Vec::new(), Vec::new());
         let mut shared: BTreeSet<(u32, &str)> = BTreeSet::new();
         for &i in &hits[k].events {
+            let on = events[i].device;
             let c: Vec<u32> = codes_of(i)
                 .into_iter()
-                .filter(|c| failed.contains_key(c))
+                .filter(|c| failed.contains_key(&(on, *c)))
                 .collect();
             if c.is_empty() {
                 rest.push(i);
             } else {
-                shared.extend(c.iter().map(|c| (*c, failed[c])));
+                shared.extend(c.iter().map(|c| (*c, failed[&(on, *c)])));
                 same.push(i);
             }
         }

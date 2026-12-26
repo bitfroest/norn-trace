@@ -125,6 +125,12 @@ needs a reason in its pull request.
      count as two, and a hypothesis stays open. Folders side by side without a name of
      the device count as one: a single folder must not lose anything. The step of an
      answer that another device would give stays, and says so.
+   - The same holds for everything that is put together by app, name, code or time:
+     attempts and what cuts them off, successes that resolve or contradict a failure,
+     `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
+     and restarts. `Flow::on` gives an app as one device had it. Still over all
+     devices: the state of an app in the list of apps and its history, stored results
+     of the registry, the runs of remediations and the questions about sources.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.

@@ -1649,11 +1649,12 @@ fn detectors(
         .filter_map(|i| Some((events.get(i)?.utc?, i)))
         .collect();
     // a restart in that time whose order with each of these entries is certain
-    let sure = |ends: &[usize], from: DateTime<Utc>, to: Option<DateTime<Utc>>| {
-        let told = |r: &Event| !ends.iter().any(|&e| certainty::open_order(&events[e], r));
-        let mut within = (restarts.iter()).filter(|r| r.0 > from && to.is_none_or(|t| r.0 < t));
-        within.any(|r| told(&events[r.1]))
-    };
+    let sure =
+        |restarts: &[Timed], ends: &[usize], from: DateTime<Utc>, to: Option<DateTime<Utc>>| {
+            let told = |r: &Event| !ends.iter().any(|&e| certainty::open_order(&events[e], r));
+            let mut within = (restarts.iter()).filter(|r| r.0 > from && to.is_none_or(|t| r.0 < t));
+            within.any(|r| told(&events[r.1]))
+        };
     // `sure`: another entry settles the order of these
     let mut add = |det: &str, subject: Option<String>, ev: Vec<usize>, sure: bool| {
         if let Some(ri) = rule_index(rules, det) {
@@ -1675,7 +1676,12 @@ fn detectors(
             }
         }
     };
-    for f in &fr.flows {
+    for f in fr.flows.iter().flat_map(|f| f.on_each()) {
+        // a restart of another device interrupts nothing
+        let on = (f.steps.first()).map(|s| events[s.event].device);
+        let restarts = (restarts.iter()).filter(|r| Some(events[r.1].device) == on);
+        let restarts: Vec<Timed> = restarts.copied().collect();
+        let sure = |ends: &[usize], from, to| sure(&restarts, ends, from, to);
         let mut last_success: Option<usize> = None;
         // after an uninstall "not detected" is the wanted result
         let mut uninstall = false;
@@ -1935,25 +1941,27 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
         let own: Vec<(usize, DateTime<Utc>)> = (h.events.iter())
             .filter_map(|&i| Some((i, events.get(i)?.utc?)))
             .collect();
-        let anchors: Vec<DateTime<Utc>> = own.iter().map(|x| x.1).collect();
+        // time and device
+        let of = |x: &(usize, DateTime<Utc>)| (x.1, events[x.0].device);
+        let anchors: Vec<(DateTime<Utc>, u32)> = own.iter().map(of).collect();
         let mut extra: Vec<usize> = Vec::new();
-        let close = |a: &DateTime<Utc>, t: DateTime<Utc>| {
-            t >= *a - Duration::minutes(c.before) && t <= *a + Duration::minutes(c.after)
+        let close = |(a, device): &(DateTime<Utc>, u32), e: &Event| {
+            let near =
+                |t| t >= *a - Duration::minutes(c.before) && t <= *a + Duration::minutes(c.after);
+            e.device == *device && e.utc.is_some_and(near)
         };
         if !c.found.is_empty() || !c.none.is_empty() {
-            let seen: Vec<DateTime<Utc>> = events
-                .iter()
+            let seen: Vec<&Event> = (events.iter())
                 .filter(|e| re.is_match(&e.message))
-                .filter_map(|e| e.utc)
                 .collect();
             let n = anchors
                 .iter()
-                .filter(|a| seen.iter().any(|t| close(a, *t)))
+                .filter(|a| seen.iter().any(|e| close(a, e)))
                 .count();
             let text = if n > 0 { &c.found } else { &c.none };
             if n == 0 && !text.is_empty() {
-                let like = events.iter().filter(|e| re.is_match(&e.message));
-                let like: Vec<usize> = like.map(|e| e.idx).collect();
+                let here = |e: &&&Event| anchors.iter().any(|a| a.1 == e.device);
+                let like: Vec<usize> = seen.iter().filter(here).map(|e| e.idx).collect();
                 certainty::doubt_each(events, h, &like);
             }
             h.note = text
@@ -1961,8 +1969,7 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
                 .replace("{m}", &anchors.len().to_string());
         }
         for e in events.iter().filter(|e| re.is_match(&e.message)) {
-            let Some(t) = e.utc else { continue };
-            let near = anchors.iter().any(|a| close(a, t));
+            let near = anchors.iter().any(|a| close(a, e));
             if near && !h.events.contains(&e.idx) {
                 extra.push(e.idx);
                 if extra.len() >= 30 {
@@ -1971,7 +1978,7 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
             }
         }
         for &e in &extra {
-            let near = |x: &&(usize, DateTime<Utc>)| events[e].utc.is_some_and(|t| close(&x.1, t));
+            let near = |x: &&(usize, DateTime<Utc>)| close(&of(x), &events[e]);
             let pairs: Vec<_> = own.iter().filter(near).map(|x| (x.0, e)).collect();
             certainty::rest_on(events, h, &pairs);
         }
@@ -2008,6 +2015,7 @@ fn link_windows(rules: &[Rule], events: &[Event], hits: &mut [Hit]) {
             let of = times.iter().filter(|(rid, _)| rid == id);
             of.flat_map(|(_, ts)| ts)
                 .filter(|(t, _)| *t >= from && *t <= first)
+                .filter(|(_, i)| events[*i].device == events[own].device)
                 .map(|(_, i)| (own, *i))
                 .collect()
         };

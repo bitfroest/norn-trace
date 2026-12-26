@@ -117,7 +117,7 @@ fn the_right_entry_behind_one_of_another_device_counts() {
 fn an_entry_of_another_device_rules_nothing_out() {
     let room = says("10:05:00", "ROOM");
     let same = vec![(LOG, failed()), (IME, room.clone())];
-    assert_eq!(disk(&[same.clone()]), "ruled out");
+    assert_eq!(disk(std::slice::from_ref(&same)), "ruled out");
     assert_eq!(
         disk(&[vec![(LOG, failed())], vec![(IME, room.clone())]]),
         "open"

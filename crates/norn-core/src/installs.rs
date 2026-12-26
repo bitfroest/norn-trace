@@ -32,6 +32,7 @@ struct Span {
     over: bool,
     /// The user it was for; "" if the logs do not tell.
     user: String,
+    device: u32,
 }
 
 impl Span {
@@ -55,9 +56,11 @@ struct Order {
 }
 
 impl Order {
-    fn of(spans: &[Span]) -> Order {
+    /// The order on one device.
+    fn of(spans: &[Span], device: u32) -> Order {
+        let mine = || (spans.iter().enumerate()).filter(|(_, s)| s.device == device);
         let mut marks: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
-        for (i, s) in spans.iter().enumerate().filter(|(_, s)| s.from <= s.to) {
+        for (i, s) in mine().filter(|(_, s)| s.from <= s.to) {
             marks.entry(s.from).or_default().0.push(i);
             marks.entry(s.to + 1).or_default().1.push(i);
         }
@@ -72,7 +75,7 @@ impl Order {
             out.only.push((at, one));
             out.count.push(open.len());
         }
-        out.ends = spans.iter().enumerate().map(|(i, s)| (s.to, i)).collect();
+        out.ends = mine().map(|(i, s)| (s.to, i)).collect();
         out.ends.sort_unstable();
         out
     }
@@ -93,20 +96,27 @@ impl Order {
 /// The attempts of every app.
 pub struct Attempts {
     spans: HashMap<String, Vec<Span>>,
-    /// The same by app, in the order they are asked for.
-    order: HashMap<String, Order>,
+    /// The same by app and device, in the order they are asked for.
+    order: HashMap<String, BTreeMap<u32, Order>>,
     /// Per line whether it has a time, so that its place in the order means
     /// something.
     timed: Vec<bool>,
+    /// The device of each line; empty if there is only one.
+    device: Vec<u32>,
 }
 
 impl Attempts {
     fn new(spans: HashMap<String, Vec<Span>>, timed: Vec<bool>) -> Attempts {
-        let order = |(app, l): (&String, &Vec<Span>)| (app.clone(), Order::of(l));
+        let order = |(app, l): (&String, &Vec<Span>)| {
+            let devices: BTreeSet<u32> = l.iter().map(|s| s.device).collect();
+            let each = devices.into_iter().map(|d| (d, Order::of(l, d)));
+            (app.clone(), each.collect())
+        };
         Attempts {
             order: spans.iter().map(order).collect(),
             spans,
             timed,
+            device: Vec::new(),
         }
     }
 
@@ -125,24 +135,40 @@ impl Attempts {
             code: crate::attempts::exit_code(a),
             over: success.is_some_and(|s| s >= a.last),
             user: flows::user_of(a).to_string(),
+            device: a.device,
         };
         let list = flows.iter().filter(|f| !f.attempts.is_empty());
         let spans: HashMap<String, Vec<Span>> = list
             .map(|f| {
                 let mut good = HashMap::new();
-                let mut success =
-                    |of| *(good.entry(of)).or_insert_with(|| flows::last_time_good(f, of));
-                let spans = f.attempts.iter();
-                let spans = spans.map(|a| span(a, success(users::of_attempt(f, a))));
-                (f.id.clone(), spans.collect())
+                let mut spans = Vec::new();
+                for a in &f.attempts {
+                    let success = f.on(a.device).and_then(|own| {
+                        let of = users::of_attempt(own, a);
+                        let last = || flows::last_time_good(own, of);
+                        *(good.entry((a.device, of))).or_insert_with(last)
+                    });
+                    spans.push(span(a, success));
+                }
+                (f.id.clone(), spans)
             })
             .collect();
-        Attempts::new(spans, events.iter().map(|e| e.utc.is_some()).collect())
+        let mut out = Attempts::new(spans, events.iter().map(|e| e.utc.is_some()).collect());
+        if events.iter().any(|e| e.device > 0) {
+            out.device = events.iter().map(|e| e.device).collect();
+        }
+        out
+    }
+
+    /// The attempts of the app on the device of a line.
+    fn order(&self, app: &str, event: usize) -> Option<&Order> {
+        let device = self.device.get(event).copied().unwrap_or(0);
+        self.order.get(app)?.get(&device)
     }
 
     /// The attempt of the app a line is in; none if it can be more than one.
     pub(crate) fn at(&self, app: &str, event: usize) -> Option<usize> {
-        self.order.get(app)?.at(event).1
+        self.order(app, event)?.at(event).1
     }
 
     /// The attempt a line belongs to, also as the report of the agent after it.
@@ -176,7 +202,7 @@ impl Attempts {
     /// The agent reports that the app is not there when the attempt is over: the
     /// last one before the line, unless another one has begun.
     fn reported_after(&self, app: &str, event: usize) -> Option<usize> {
-        let (spans, order) = (self.spans.get(app)?, self.order.get(app)?);
+        let (spans, order) = (self.spans.get(app)?, self.order(app, event)?);
         if !*self.timed.get(event)? || order.at(event).0 > 0 {
             return None;
         }
@@ -224,17 +250,18 @@ pub(crate) fn naming<'a>(
 /// names the package folder of the app, or a line of an attempt names the log
 /// and the whole installation in it happened during that attempt.
 pub fn assign_msi_logs(events: &[Event], flows: &[Flow], subject: &mut [Option<String>]) {
-    let mut logs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut logs: BTreeMap<(u32, &str), Vec<usize>> = BTreeMap::new();
     for e in events.iter().filter(|e| e.source == "msi") {
-        logs.entry(e.file.as_str()).or_default().push(e.idx);
+        let file = (e.device, e.file.as_str());
+        logs.entry(file).or_default().push(e.idx);
     }
     if logs.is_empty() {
         return;
     }
     let attempts = Attempts::of(flows, events);
-    let files: BTreeSet<String> = logs.keys().map(|f| base_name(f).to_lowercase()).collect();
+    let files: BTreeSet<String> = logs.keys().map(|f| base_name(f.1).to_lowercase()).collect();
     let named = naming(events, &files);
-    for (file, mut lines) in logs {
+    for ((_, file), mut lines) in logs {
         lines.sort_by_key(|&i| events[i].line);
         let namers = named.get(&base_name(file).to_lowercase());
         // a log can hold several installations, each with a header
@@ -280,6 +307,7 @@ fn named_by(
     let (from, to) = (timed.clone().min()?, timed.max()?);
     let found: BTreeSet<(&str, usize)> = namers?
         .iter()
+        .filter(|e| e.device == events[*from].device)
         .filter_map(|e| {
             let app = subject[e.idx].as_deref()?;
             let i = attempts.at(app, e.idx)?;
@@ -1073,6 +1101,7 @@ mod tests {
             code: Some(0),
             over: false,
             user: String::new(),
+            device: 0,
         }
     }
 

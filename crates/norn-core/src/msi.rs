@@ -154,9 +154,10 @@ struct Failure {
 
 fn failures(events: &[Event], lines: &HashSet<usize>) -> Vec<Failure> {
     let files: HashSet<&str> = lines.iter().map(|&i| events[i].file.as_str()).collect();
-    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_file: BTreeMap<(u32, &str), Vec<usize>> = BTreeMap::new();
     for e in events.iter().filter(|e| files.contains(e.file.as_str())) {
-        by_file.entry(e.file.as_str()).or_default().push(e.idx);
+        let file = (e.device, e.file.as_str());
+        by_file.entry(file).or_default().push(e.idx);
     }
     let mut out: Vec<Failure> = Vec::new();
     for list in by_file.values_mut() {
@@ -269,16 +270,17 @@ fn errors<'a>(events: &'a [Event], h: &Hit) -> Vec<(&'a str, usize)> {
     let files: HashSet<&str> = (h.events.iter())
         .map(|&i| events[i].file.as_str())
         .collect();
-    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_file: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
     for e in events.iter().filter(|e| files.contains(e.file.as_str())) {
-        by_file.entry(e.file.as_str()).or_default().push(e.idx);
+        let file = (e.device, e.file.as_str());
+        by_file.entry(file).or_default().push(e.idx);
     }
     for list in by_file.values_mut() {
         list.sort_by_key(|&i| (events[i].line, i));
     }
     let mut out: Vec<(&str, usize)> = Vec::new();
     for &i in h.events.iter().rev() {
-        let list = &by_file[events[i].file.as_str()];
+        let list = &by_file[&(events[i].device, events[i].file.as_str())];
         let found = (list.iter().position(|&x| x == i))
             .and_then(|p| error_before(events, list, p))
             .and_then(|x| Some((numbered(&events[x].message)?, x)));
