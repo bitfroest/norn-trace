@@ -672,6 +672,10 @@ fn an_update_that_fails_the_same_way_is_a_chain() {
     );
     assert_eq!(l[0].end, "failed with 0x80240016");
     assert_eq!(l[0].name.as_deref(), Some("Contoso Driver"));
+    // the same rule with another code is another step
+    let mut code = rounds(3);
+    code[4].message = code[4].message.replace("0x80190193", "0x80190194");
+    assert!(of_updates(code).is_empty());
     // the trace of another update is no step of this one
     let mut other = rounds(3);
     other[4] = trace(7200, "00000000-1111-4222-8333-000000000002");
