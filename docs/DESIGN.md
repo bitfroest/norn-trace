@@ -153,8 +153,16 @@ needs a reason in its pull request.
      One exception is an assumption: files given one by one next to a single device use its
      clock, and it theirs (`Devices::clocks`), as before. Mostly such a file was copied from
      that device and has no zone of its own. It ends where both name themselves and are
-     two, and with more than one device beside the files. In everything else they still
+     two, with more than one device beside the files, and where the offsets they state are
+     more than an hour apart: that is not summer and winter of one zone. One that has
+     its zone only from the other gets a gap that names both, so that no time
+     has the zone of another device without a word. In everything else they still
      count for themselves.
+     "?" and "local" are two statements: "local" stands only where no time of the
+     whole report has a zone, so all of them can be compared by the clock on the wall.
+     Next to a device with a known zone it is "?", also if the package read alone would show
+     "local": the time is the same, but it must not be compared with those above and
+     below it, and "local" would read as if it could.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs

@@ -324,8 +324,8 @@ pub struct Report {
     pub windows: Vec<crate::handoff::Window>,
 }
 
-/// The devices of several whose text logs have no time zone. Their names are masked
-/// already.
+/// The devices of several whose text logs have no time zone, and those that have the one
+/// of another. Their names are masked already.
 fn zone_gaps(a: &Analysis, devices: &[String]) -> Vec<Gap> {
     let one = |(device, n): (&u32, &usize)| {
         let name = devices.get(*device as usize)?;
@@ -337,9 +337,21 @@ fn zone_gaps(a: &Analysis, devices: &[String]) -> Vec<Gap> {
             impact: "offset to the event logs (UTC) and to the other devices may be off by hours; to correct it read this device alone with --tz +01:00 or similar, because --tz counts for all devices".into(),
         })
     };
+    let taken = |(device, from): (&u32, &u32)| {
+        let (name, from) = (devices.get(*device as usize)?, devices.get(*from as usize)?);
+        Some(Gap {
+            kind: crate::model::GapKind::Time,
+            sources: Vec::new(),
+            what: format!("Time zone of the text logs of {name}"),
+            why: format!("nothing of it states one; the one of {from} is taken, as files read next to a single package are most likely of the same device"),
+            impact: "if they are of different devices these times may be off by hours; then read them alone with --tz +01:00 or similar".into(),
+        })
+    };
     match a.tz.local_only {
         true => Vec::new(),
-        false => a.tz.unknown_on.iter().filter_map(one).collect(),
+        false => (a.tz.unknown_on.iter().filter_map(one))
+            .chain(a.tz.taken_from.iter().filter_map(taken))
+            .collect(),
     }
 }
 

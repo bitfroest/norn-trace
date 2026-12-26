@@ -3,7 +3,7 @@
 use crate::model::{Event, TzBasis};
 use crate::zone::{Offset, ZoneRule};
 use chrono::{DateTime, Datelike, Duration, NaiveDateTime, Timelike, Utc, Weekday};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// A detected backwards jump within one file.
@@ -24,6 +24,9 @@ pub struct TzReport {
     pub unknown_events: usize,
     /// The same by device (see [`Event::device`]).
     pub unknown_on: BTreeMap<u32, usize>,
+    /// Devices that say no zone and have the one of another, see
+    /// [`crate::devices::Devices::clocks`], with that other one.
+    pub taken_from: BTreeMap<u32, u32>,
     pub offsets_seen: Vec<i32>,
     /// An entry took the offset of a log that states one.
     pub from_logs: bool,
@@ -100,7 +103,6 @@ pub fn resolve_utc(
     stated: &[Stated],
     clocks: &[u32],
 ) -> TzReport {
-    let stated = OfDevices::new(stated, clocks);
     let mut rep = TzReport {
         user_offset,
         ..Default::default()
@@ -108,12 +110,20 @@ pub fn resolve_utc(
     // samples of explicit offsets (local time, offset)
     // Only local-time logs that state their offset are evidence for the device
     // zone (PSADT/ConfigMgr bias, "+0100" suffixes); UTC logs ("Z") are not.
-    let mut samples: Vec<(Package, Sample)> = events
-        .iter()
-        .filter(|e| e.utc.is_none())
-        .filter(|e| {
-            e.offset_min.is_some_and(|o| o != 0) || e.source == "psadt" && e.offset_min.is_some()
-        })
+    let says = |e: &&Event| {
+        e.utc.is_none()
+            && (e.offset_min.is_some_and(|o| o != 0)
+                || e.source == "psadt" && e.offset_min.is_some())
+    };
+    // the offsets each device says itself
+    let mut own: BTreeMap<u32, BTreeSet<i32>> = BTreeMap::new();
+    let logs = (events.iter().filter(says)).filter_map(|e| Some((e.device, e.offset_min?)));
+    for (device, off) in logs.chain(stated.iter().map(|s| (s.device, s.offset_min))) {
+        own.entry(device).or_default().insert(off);
+    }
+    let clocks = one_zone(clocks, &own);
+    let stated = OfDevices::new(stated, &clocks);
+    let mut samples: Vec<(Package, Sample)> = (events.iter().filter(says))
         .filter_map(|e| {
             let at = (e.local?, e.offset_min?, false);
             Some((stated.package(e.device, &e.file), at))
@@ -155,6 +165,11 @@ pub fn resolve_utc(
             e.offset_min = Some(off);
             e.tz = TzBasis::Inferred;
             rep.inferred_events += 1;
+            if !own.contains_key(&e.device) {
+                let mut others = own.keys().copied();
+                let from = others.find(|d| stated.clock(*d) == stated.clock(e.device));
+                rep.taken_from.extend(from.map(|d| (e.device, d)));
+            }
             if ruled {
                 rep.ruled_events += 1;
                 rep.offsets_seen.push(off);
@@ -175,6 +190,22 @@ pub fn resolve_utc(
     rep.inferred_days = inferred.is_some_and(|(from, to)| to - from > Duration::days(1));
     rep.local_only = rep.unknown_events > 0 && !known;
     rep
+}
+
+/// `clocks` without those two devices share although they say offsets more than an hour
+/// apart: that is not summer and winter of one zone.
+fn one_zone(clocks: &[u32], own: &BTreeMap<u32, BTreeSet<i32>>) -> Vec<u32> {
+    let near = |a: &BTreeSet<i32>, b: &BTreeSet<i32>| {
+        a.iter().any(|x| b.iter().any(|y| (x - y).abs() <= 60))
+    };
+    let of = |(device, &clock): (usize, &u32)| {
+        let device = device as u32;
+        match (own.get(&device), own.get(&clock)) {
+            (Some(a), Some(b)) if !near(a, b) => device,
+            _ => clock,
+        }
+    };
+    clocks.iter().enumerate().map(of).collect()
 }
 
 fn to_utc(local: NaiveDateTime, off_min: i32) -> DateTime<Utc> {

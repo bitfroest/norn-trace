@@ -429,7 +429,9 @@
   the times stay as they are in the log, marked "?", and the report has a gap that names
   the device. Two packages of one device still share the zone, as does a file next to a
   single package unless it names another device; next to packages of several devices it
-  has none. `--tz` counts for all devices as before. An output of dsregcmd in an archive
+  has none, and neither if both state offsets more than an hour apart. A zone that comes
+  only from what lies next to it is a gap in the report that names both. `--tz` counts for
+  all devices as before. An output of dsregcmd in an archive
   read next to a folder also got the time at which the package in the folder was made.
 - A failure chain names its device as the other lists do (`chains[].device` in JSON), and
   the attempts it says were not compared are those of this device (#148).

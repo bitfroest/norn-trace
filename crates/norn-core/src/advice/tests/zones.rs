@@ -249,3 +249,114 @@ fn a_link_to_a_rule_leads_to_the_finding_of_the_same_device() {
     assert_eq!(link(&one, rule, 0).0, format!("f-{rule}"));
     assert!(!crate::render::html(&one).contains(&format!("id=\"f-{rule}.")));
 }
+
+/// The gap names the device, and with Mask on by its placeholder only.
+#[test]
+fn the_gap_of_a_device_names_it_and_masks_it() {
+    let mut quiet = vec![(LOG, silent())];
+    quiet.push(("dsregcmd.txt", dsreg("PC-2")));
+    for inputs in [[behind("PC-1"), quiet.clone()], [quiet, behind("PC-1")]] {
+        let a = analyse("", &inputs);
+        let gap = |masked: bool| {
+            let r = crate::report::build(&a, masked);
+            let mut l = r.gaps.clone();
+            l.retain(|g| g.kind == GapKind::Time);
+            assert_eq!(l.len(), 1, "{l:?}");
+            let of = r.flows.iter().find(|f| f.last_exit_code == Some(0));
+            (l.remove(0), of.unwrap().device_name.clone(), r)
+        };
+        let (g, _, _) = gap(false);
+        assert_eq!(g.what, "Time zone of the text logs of PC-2");
+        let (g, name, r) = gap(true);
+        assert!(name.starts_with('<') && name.ends_with('>'), "{name}");
+        assert_eq!(g.what, format!("Time zone of the text logs of {name}"));
+        for text in [
+            crate::render::html(&r),
+            crate::render::markdown(&r),
+            crate::render::llm(&r),
+            serde_json::to_string(&r).unwrap(),
+        ] {
+            assert!(!text.contains("PC-2") && !text.contains("PC-1"));
+        }
+    }
+}
+
+/// The clock of the package is taken for a file next to it, and the other way round, but
+/// never without a word.
+#[test]
+fn a_zone_taken_from_what_lies_next_to_it_is_named() {
+    let quiet = ("p.zip", zip_of(&[(LOG, silent())]));
+    let pack = ("p.zip", zip_of(&behind("PC-1")));
+    let west = failed(20, 10).replace("+000", "+300").into_bytes();
+    let west = ("AppWorkload.log", west);
+    let log = ("AppWorkload.log", silent().into_bytes());
+    for (files, of, from) in [
+        ([pack.clone(), log.clone()], "single files", "PC-1"),
+        ([quiet, west], "p.zip", "single files"),
+    ] {
+        for inputs in [[files[0].0, files[1].0], [files[1].0, files[0].0]] {
+            let x = read_disk(&files, &inputs);
+            assert_eq!(hours(&times(&x, 19)), ["15"]);
+            let l = zone_gaps(&x);
+            assert_eq!(l.len(), 1, "{l:?}");
+            assert_eq!(l[0].what, format!("Time zone of the text logs of {of}"));
+            assert!(l[0].why.contains(&format!("the one of {from}")), "{l:?}");
+        }
+    }
+    // a package alone has its own
+    assert!(zone_gaps(&read_disk(&[pack], &["p.zip"])).is_empty());
+}
+
+/// Offsets more than an hour apart are not summer and winter of one clock.
+#[test]
+fn a_file_with_another_zone_is_not_of_the_package_next_to_it() {
+    // the package is at -05:00, the file at +01:00 on the day before
+    let east = good(19, 10).replace("+000", "-060");
+    let more = line(19, "11:00:00", "without a zone").replace("+000", "");
+    let mut files = behind("PC-1");
+    files.push(("Logs/IME/AgentExecutor.log", more.clone()));
+    let files = [
+        ("p.zip", zip_of(&files)),
+        ("AppWorkload.log", east.into_bytes()),
+        ("AgentExecutor.log", more.into_bytes()),
+    ];
+    for inputs in [
+        ["p.zip", "AppWorkload.log", "AgentExecutor.log"],
+        ["AgentExecutor.log", "AppWorkload.log", "p.zip"],
+    ] {
+        let x = read_disk(&files, &inputs);
+        let at = |inside: bool| {
+            let mut l = x.events.iter().filter(|e| e.message == "without a zone");
+            let e = l.find(|e| e.file.contains("p.zip") == inside).unwrap();
+            e.utc.unwrap().format("%H:%M").to_string()
+        };
+        assert_eq!((at(true), at(false)), ("16:00".into(), "10:00".into()));
+    }
+}
+
+/// Summer and winter of one clock: the file knows what the package does not.
+#[test]
+fn summer_and_winter_are_one_zone_for_a_file_next_to_a_package() {
+    let at = |t: &str, month: &str, bias: &str| {
+        t.replace("+000", bias)
+            .replace("12-19-2026", &format!("{month}-19-2026"))
+    };
+    let mut files = collected("PC-1", false, "2026-12-20 15:00:00 +01:00");
+    files.push((LOG, at(&silent(), "8", "")));
+    let files = [
+        ("p.zip", zip_of(&files)),
+        (
+            "AgentExecutor.log",
+            at(&good(19, 11), "8", "-120").into_bytes(),
+        ),
+    ];
+    for inputs in [
+        ["p.zip", "AgentExecutor.log"],
+        ["AgentExecutor.log", "p.zip"],
+    ] {
+        let x = read_disk(&files, &inputs);
+        assert_eq!(hours(&times(&x, 19)), ["08"]);
+        // both say one themselves
+        assert!(zone_gaps(&x).is_empty());
+    }
+}
