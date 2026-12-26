@@ -386,7 +386,7 @@ at most ~190 KB) contain:
   (attempt 2 of 12), which leads to the chain; an attempt there leads to its first
   entry, in the window in the log. The
   JSON report has all of them as `chains`: `number`, `kind` (`app`, `update`), `subject`,
-  `context`, `steps` (`rules`, `text`, `count`), `result`, `runs`, `first`, `last`,
+  `device` (only with several), `context`, `steps` (`rules`, `text`, `count`), `result`, `runs`, `first`, `last`,
   `time_basis`, `other_runs`, `not_compared`, `run_list` (the newest ten: `number`,
   `start`, `events`), `runs_left_out`, and the lines of the other reports as `head`,
   `order` and `note`. A row of `timeline` that is a step has `chain` with the number of

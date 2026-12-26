@@ -403,6 +403,21 @@
     on both now; copies in two packages of one device are still read once.
 
   A finding without entries names its device (`findings[].device` in JSON).
+- **Two inputs with the same names in them are told apart** (#148). Two unpacked
+  packages given as folders, or two archives of the same name, had the same paths. The
+  local times of one were read with the time zone of the other, a pending restart was not
+  seen or was the one of the other package, and entries both had were counted more than
+  once. With several folders, or files of the same name, each path in the report now
+  begins with as much of the folders above as tells them apart. One folder and archives
+  with different names are written as before.
+- **Two masked packages are not one device** (#148) because both call theirs `<host-1>`.
+- **JSON: `id` alone is no key any more** in `flows`, `apps` and `remediations`, it is
+  `id` and `device`. A script that looks an app up by its `id` finds the first of several
+  when more than one device was read. With one device nothing changes.
+- A failure chain names its device as the other lists do (`chains[].device` in JSON), and
+  the attempts it says were not compared are those of this device (#148).
+- An anchor in the HTML report stands there once, also when a rule has several findings:
+  a link to a rule leads to the first one.
 - **Patch My PC is read for each device** (#148). Checks and installations of the same
   app on several devices were one row: a check that found it on one resolved the failed
   installation on another, and two runners at the same time took each other's lines.

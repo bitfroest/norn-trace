@@ -124,10 +124,21 @@ needs a reason in its pull request.
      ID and host name that both state decides. If they share a name and each has another
      one that the other does not know, that proves nothing: event logs can still have the
      name of the image both were installed from. If one does not name its device they
-     count as two, and a hypothesis stays open. Folders side by side without a name of
+     count as two, and a hypothesis stays open. A placeholder of a masked package
+     (`<host-1>`) is no name: the first device of every package is called that. Folders side by side without a name of
      the device count as one: a single folder must not lose anything. The step of an
      answer that another device would give stays, and says so. A fact that is no entry
      (a setting, a restart) needs more, see above: one input, one archive, one name.
+   - The path of an entry begins with its input, or two unpacked packages would have the
+     same paths and the same roots: a rotated copy would count twice, and the clock and
+     the facts of one package would stand for the other. A file is called by its name, one
+     folder by nothing; several folders, and files of the same name, get as much of the
+     folders above as tells them apart (`input.rs`, `labels`).
+   - A log next to its own package stays an input of its own, also where every line of it is
+     in the package too. Its attempts are then listed twice, once for the package and
+     once for "single files". The other way would be to drop equal lines; but then two
+     devices that write the same line in the same second lose one, without a word. A
+     second entry that says where it is from can be seen, a missing one cannot.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
@@ -151,7 +162,8 @@ needs a reason in its pull request.
      only names of apps are taken from all of them. `device` is there only with several
      devices: the host name, else another name of the device, else the package; two that
      would be called the same get their package as well. The names of every device are
-     known to the masker, not only those shown in the head.
+     known to the masker, not only those shown in the head. A chain (`chains.rs`) names its
+     device the same way.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.
@@ -521,7 +533,9 @@ observed, never why: no wording of it names a cause, and it changes no finding.
   folders, all of its entries have to come from the same part of the package (the first
   folder below the one these have in common). Archives inside of a package are of its
   device and make no parts. Two packages that name the same device are one row
-  of attempts. With several devices each chain says which logs it is from.
+  of attempts. With several devices each chain names its own, and counts only the attempts
+  there that were not compared; a chain from one of several places in a package says which
+  logs it is from.
 - **Attempts that end well** are compared as well: a step that fails in each attempt and is
   made good each time is a repetition somebody wants to see, and to leave it out would say
   that the attempts with these steps all failed. The title stays "Failure chains",

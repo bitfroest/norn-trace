@@ -387,7 +387,8 @@ Der Markdown-Bericht und der Export `--format llm`
   Zeitachse auf (20, die übrigen eingeklappt). Eine Zeile, die ein Schritt ist, hat eine
   Doppellinie am Rand und eine Marke wie «chain 1 · 2/12» (Versuch 2 von 12), die zur
   Kette führt; ein Versuch dort führt zu seinem ersten Eintrag, im Fenster im Log. Im JSON stehen alle unter `chains`: `number`,
-  `kind` (`app`, `update`), `subject`, `context`, `steps` (`rules`, `text`, `count`),
+  `kind` (`app`, `update`), `subject`, `device` (nur bei mehreren), `context`,
+  `steps` (`rules`, `text`, `count`),
   `result`, `runs`, `first`, `last`, `time_basis`, `other_runs`, `not_compared`,
   `run_list` (die neuesten zehn: `number`, `start`, `events`), `runs_left_out` und die
   Zeilen der anderen Berichte als `head`, `order` und `note`. Eine Zeile von `timeline`,
