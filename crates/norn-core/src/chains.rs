@@ -29,6 +29,8 @@ use std::sync::OnceLock;
 const MIN_STEPS: usize = 2;
 /// So many attempts make a repetition.
 const MIN_RUNS: usize = 2;
+/// The end of an attempt that did not fail.
+const SUCCEEDED: &str = "succeeded";
 
 pub const TITLE: &str = "Failure chains";
 pub const INTRO: &str = "The same steps in the same order in several attempts of one app or update. This is an observed order, not a cause: what a finding follows from stands at the finding.";
@@ -125,7 +127,8 @@ pub struct Input<'a> {
     pub hosts: usize,
 }
 
-/// The chains of a package, the one with the most attempts first.
+/// The chains of a package: those that fail before those that end well, then the one with
+/// the most attempts first.
 pub fn find(x: &Input) -> Vec<Found> {
     // without it nobody knows which of two devices wrote an entry
     if !x.apart {
@@ -466,7 +469,7 @@ fn attempt(
 
 fn end_of(a: &AppAttempt) -> String {
     if a.state == AttemptState::Succeeded {
-        return "succeeded".into();
+        return SUCCEEDED.into();
     }
     match (a.result_ok, attempts::exit_code(a)) {
         (Some(true), _) if a.action.eq_ignore_ascii_case("uninstall") => {
@@ -563,7 +566,7 @@ fn update(x: &Input, reported: &Reported, id: &str, list: &[usize], last: usize)
         name: update_title(&result.message),
         steps,
         end: match (result.thread.as_str(), code.first()) {
-            ("19", _) => "succeeded".into(),
+            ("19", _) => SUCCEEDED.into(),
             (_, Some(&c)) => format!("failed with {}", code_text(c)),
             _ => "failed".into(),
         },
@@ -611,7 +614,8 @@ fn group(cases: Vec<Case>, left: &Left) -> Vec<Found> {
     }
     let last = |f: &Found| f.runs.last().map(|r| r.first);
     out.sort_by(|a, b| {
-        let by = |f: &Found| (std::cmp::Reverse(f.runs.len()), std::cmp::Reverse(last(f)));
+        use std::cmp::Reverse;
+        let by = |f: &Found| (f.end == SUCCEEDED, Reverse(f.runs.len()), Reverse(last(f)));
         by(a).cmp(&by(b)).then_with(|| a.target.cmp(&b.target))
     });
     out
@@ -745,10 +749,14 @@ fn chain(a: &Analysis, mask: &dyn Fn(&str) -> String, number: usize, f: &Found) 
         number,
         kind: t.kind,
         head: format!(
-            "{} {subject}: {} attempts with the same {} steps",
+            "{} {subject}: {} attempts with the same {} steps{}",
             t.kind.label(),
             f.runs.len(),
-            steps.len()
+            steps.len(),
+            match f.end == SUCCEEDED {
+                true => ", all of them succeeded in the end",
+                false => "",
+            }
         ),
         order: order.join(" → "),
         note: note(f, first_time.as_deref(), last_time.as_deref()),

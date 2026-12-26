@@ -675,6 +675,26 @@ fn another_end_is_another_chain() {
     assert_eq!((l[0].runs, l[0].other_runs), (2, 1));
 }
 
+/// Attempts that end well can have steps as well: the chain says so in its first line and
+/// stands behind those that fail, however often there are.
+#[test]
+fn a_chain_that_ends_well_says_so_and_comes_last() {
+    let mut tries = [3600, 7200, 10800]
+        .map(|at| attempt(1, at, &[A, B, "[Win32App] lpExitCode 0"]))
+        .to_vec();
+    tries.extend([3700, 7300].map(|at| attempt(2, at, &[A, B, C])));
+    let l = of(&tries);
+    let told: Vec<_> = l.iter().map(|c| (c.runs, c.result.as_str())).collect();
+    assert_eq!(told, [(2, "failed with code 1603"), (3, "succeeded")]);
+    assert!(
+        l[0].head.ends_with("with the same 3 steps"),
+        "{}",
+        l[0].head
+    );
+    let want = "with the same 2 steps, all of them succeeded in the end";
+    assert!(l[1].head.ends_with(want), "{}", l[1].head);
+}
+
 /// The log goes on, but nothing says how the attempts ended.
 #[test]
 fn an_attempt_without_a_result_is_not_compared() {
@@ -684,6 +704,16 @@ fn an_attempt_without_a_result_is_not_compared() {
         .map(|l| format!("{l}\r\n"))
         .collect();
     let chains = |t: String| read(vec![package("d", &[(LOG, t)])]).chains;
+    assert_eq!(chains(whole).len(), 1);
+    assert!(chains(open).is_empty());
+    // the exit code is there, but not whether the app was found afterwards: here the
+    // steps are inside of the attempt
+    let ends = [A, B, "[Win32App] lpExitCode 0"];
+    let whole = log(&[3600, 7200, 10800].map(|at| attempt(1, at, &ends)));
+    let open: String = (whole.lines())
+        .filter(|l| !l.contains("detection state: Detected"))
+        .map(|l| format!("{l}\r\n"))
+        .collect();
     assert_eq!(chains(whole).len(), 1);
     assert!(chains(open).is_empty());
 }
