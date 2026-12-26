@@ -110,6 +110,9 @@ needs a reason in its pull request.
      entries of the finding has no time, because that can be the last one; the package
      says different things, also where nobody knows when one of them was so. A rule needs one step that nothing
      can answer or hide, so a finding never ends up without advice.
+   - With several inputs, archives or host names an entry answers only where it and all
+     entries of the finding are in the same archive or folder: the same app can fail on
+     two devices at the same time.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.

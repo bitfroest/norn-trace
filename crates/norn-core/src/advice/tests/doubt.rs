@@ -489,3 +489,45 @@ fn the_handoff_keeps_the_steps_a_finding_does_not_share() {
     // a short text says as much as the reference
     assert_eq!(head.matches("- **Fix:** Look\n").count(), 2);
 }
+
+#[test]
+fn an_entry_of_another_device_is_not_of_the_same_installation() {
+    let rule = "- { id: T-ASK, severity: warning, title: T, cause: C, fix: [{ step: Do it, effort: low, risk: none }, { step: Ask, effort: low, risk: none, answered_by: { regex: 'ANSWER', says: It says, tests: { answers: ['ANSWER'] } } }], match: { source: appworkload, regex: 'lpExitCode 1603' }, tests: { match: ['lpExitCode 1603'] } }";
+    let log = run(APP, 20, 10, &[]);
+    let says = line(
+        20,
+        "10:05:00",
+        &format!("[Win32App] ANSWER for app with id: {APP}"),
+    );
+    let of = |inputs: &[Vec<(&str, String)>]| rows(&json_of(&analyse(rule, inputs)), "T-ASK");
+    // another log of the same device
+    let ime = "Logs/IME/IntuneManagementExtension.log";
+    let list = of(&[vec![(LOG, log.clone()), (ime, says.clone())]]);
+    assert_eq!(with(&list, "It says").unwrap().0, ANSWERED);
+    // the same app at the same time on another one
+    let list = of(&[vec![(LOG, log.clone())], vec![(ime, says.clone())]]);
+    asked(&list, "Ask", DEVICES);
+    // two folders: the paths in them say nothing about the device
+    let dir = std::env::temp_dir().join(format!("norn-advice-dirs-{}", std::process::id()));
+    let mut inputs = Vec::new();
+    for (n, name, text) in [("a", LOG, &log), ("b", ime, &says)] {
+        let path = dir.join(n).join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        inputs.push(dir.join(n));
+    }
+    std::fs::create_dir_all(dir.join("rules")).unwrap();
+    std::fs::write(dir.join("rules/t.yaml"), rule).unwrap();
+    let a = analyze::run(&Options {
+        inputs,
+        rules_dir: Some(dir.join("rules")),
+        ..Default::default()
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    asked(&rows(&json_of(&a.unwrap()), "T-ASK"), "Ask", DEVICES);
+    // two devices, each with its own entry
+    let own = run(APP, 20, 10, &["ANSWER"]);
+    let other = vec![(LOG, run(OTHER, 20, 10, &[]))];
+    let list = of(&[vec![(LOG, own)], other]);
+    assert_eq!(with(&list, "It says").unwrap().0, ANSWERED);
+}

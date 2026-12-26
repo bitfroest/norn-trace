@@ -526,6 +526,10 @@ fn by_entry(
         }
         _ => {}
     }
+    let all = a.hits[at].events.iter().chain(&e.found);
+    if !(a.facts).same_device(all.map(|&i| a.events[i].file.as_str())) {
+        return Err(facts::DEVICES.into());
+    }
     // the last ones, each text once
     let mut seen = BTreeSet::new();
     let list: Vec<usize> = (e.found.iter().rev().copied())

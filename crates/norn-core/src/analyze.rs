@@ -946,7 +946,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         noted: settings,
         collected: stated.len(),
         files: sources.iter().map(|s| s.file.as_str()).collect(),
-        inputs: opts.inputs.len(),
+        inputs: &opts.inputs,
         hosts,
         accounts,
         logs: system_logs,

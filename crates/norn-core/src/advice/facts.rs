@@ -22,7 +22,8 @@ pub(super) const DAY: i64 = 24 * 60;
 pub(super) const MISSING: &str = "The package does not say it.";
 const NO_TIME: &str =
     "The package says something about it, but the entries of the finding carry no certain time.";
-const DEVICES: &str = "The package says something about it, but it may be about another device.";
+pub(super) const DEVICES: &str =
+    "The package says something about it, but it may be about another device.";
 const USERS: &str = "The package says something about it, but it knows more than one user.";
 const ACCOUNT: &str = "The package says something about it, but it may be about another user.";
 const UNDATED: &str = "The package says something about it, but not when that was so.";
@@ -242,6 +243,8 @@ pub struct Facts {
     settings: Vec<Setting>,
     /// All of it is about one device, as far as the package tells.
     one_device: bool,
+    /// The path of a file tells which package it is of.
+    apart: bool,
     one_user: bool,
     account: Account,
     /// The last time of the package.
@@ -269,7 +272,7 @@ pub struct Input<'a> {
     pub collected: usize,
     /// Files of the package, by their path in it.
     pub files: Vec<&'a str>,
-    pub inputs: usize,
+    pub inputs: &'a [std::path::PathBuf],
     /// Host names the package names.
     pub hosts: usize,
     /// Accounts the package names.
@@ -298,8 +301,11 @@ impl Facts {
         let zip = |f: &&str| f.to_ascii_lowercase().ends_with(".zip");
         let beside = packages.iter().any(zip) && x.files.iter().any(|f| archive(f).is_none());
         let account = x.noted.iter().map(|n| n.account).max().unwrap_or_default();
-        let one_device =
-            x.inputs == 1 && x.hosts <= 1 && packages.len() <= 1 && !beside && x.collected <= 1;
+        let one_device = x.inputs.len() == 1
+            && x.hosts <= 1
+            && packages.len() <= 1
+            && !beside
+            && x.collected <= 1;
         let mut settings: Vec<Setting> = x.noted.into_iter().flat_map(|n| n.settings).collect();
         settings.extend(x.events.iter().filter_map(setting));
         // the zone of these times is not known
@@ -315,6 +321,7 @@ impl Facts {
         Facts {
             settings,
             one_device,
+            apart: apart(x.inputs),
             one_user: account != Account::Other && x.accounts <= 1 && users(x.events, x.flows) <= 1,
             account,
             // the logs can end long before the package was made
@@ -402,6 +409,13 @@ impl Facts {
             (Fact::WinhttpDirect, Some(_)) | (Fact::UserProxySet, None) => Err(MISSING),
             _ => Ok(Told::Setting((*newest).clone())),
         }
+    }
+
+    /// Whether these files are of one device: the same app can fail on two of them at
+    /// the same time.
+    pub(super) fn same_device<'a>(&self, files: impl Iterator<Item = &'a str>) -> bool {
+        let package = |f: &'a str| archive(f).or_else(|| f.split('/').next());
+        self.one_device || self.apart && files.map(package).collect::<BTreeSet<_>>().len() <= 1
     }
 
     /// When the output of a tool in this file was read. Without a time of the file or
@@ -612,6 +626,13 @@ fn setting(e: &Event) -> Option<Setting> {
         file: e.file.clone(),
         from: From::Entry(e.idx),
     })
+}
+
+/// Whether paths of several inputs differ: those of the files in a folder start below
+/// it, and two archives can have the same name.
+fn apart(inputs: &[std::path::PathBuf]) -> bool {
+    let names: BTreeSet<_> = inputs.iter().filter_map(|p| p.file_name()).collect();
+    inputs.len() == 1 || names.len() == inputs.len() && !inputs.iter().any(|p| p.is_dir())
 }
 
 /// The outermost archive a file came in.
