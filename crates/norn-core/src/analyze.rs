@@ -234,6 +234,8 @@ pub struct Analysis {
     pub contradictions: Vec<crate::contradict::Found>,
     /// Questions several sources answer, and which one is followed.
     pub answers: Vec<crate::questions::Answer>,
+    /// The devices the package is of, see [`Event::device`].
+    pub devices: crate::devices::Devices,
 }
 
 impl Analysis {
@@ -325,7 +327,7 @@ fn add_hints(
 ) {
     let packages = flows::package_names(events);
     let scripts = crate::remediations::script_logs(events);
-    for f in flows.iter_mut() {
+    let hint = |f: &mut crate::model::Flow| {
         let (text, source) = match f.kind.as_str() {
             "remediation" => {
                 let x = remediations.iter().find(|x| x.id == f.id);
@@ -338,6 +340,10 @@ fn add_hints(
             text: t.clone(),
             source: source.into(),
         });
+    };
+    for f in flows.iter_mut() {
+        f.devices.values_mut().for_each(hint);
+        hint(f);
     }
 }
 
@@ -566,7 +572,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             facts.extend(crate::coords::from_reg(&p.reg, &f.path));
         }
         facts.extend(p.facts.iter().cloned());
-        apps.extend(p.apps.iter().cloned());
+        apps.extend(p.apps.iter().map(|x| crate::state::AppState {
+            device: n as u32,
+            ..x.clone()
+        }));
         os.extend(p.os.iter().cloned());
         inventory.extend(p.inventory.iter().cloned());
         jumps.extend(timeline::detect_jumps(&p.events));
@@ -709,7 +718,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     drop(noted);
     let devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
     for e in all.iter_mut() {
-        e.device = devices[e.device as usize];
+        e.device = devices.of[e.device as usize];
+    }
+    for a in apps.iter_mut() {
+        a.device = devices.of[a.device as usize];
     }
     phase("collect results", &mut t);
     crate::progress::report(&opts.progress, "time", 0, 1);
@@ -846,7 +858,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     facts.push(first.and_then(|t| crate::coords::Fact::new("first", 0, &fmt(t), "events")));
     facts.push(last.and_then(|t| crate::coords::Fact::new("last", 0, &fmt(t), "events")));
     facts.extend(crate::coords::collected(&stated, &input_names));
-    for (k, v) in facts.sensitive() {
+    for (k, v) in facts.sensitive().into_iter().chain(devices.literals()) {
         if !literals.iter().any(|(a, b)| *a == k && *b == v) {
             literals.push((k, v));
         }
@@ -1004,7 +1016,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         if a.name.is_empty() {
             a.name = fr.names.get(&id).cloned().unwrap_or_default();
         }
-        if let Some(f) = fr.flows.iter().find(|f| f.id == id) {
+        let flow = fr.flows.iter().find(|f| f.id == id);
+        if let Some(f) = flow.and_then(|f| f.on(a.device)) {
             let last = flows::last_result(f).and_then(|s| s.time.as_deref());
             a.log_state = format!("{} ({})", f.outcome, last.unwrap_or("no time"));
         }
@@ -1028,6 +1041,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // read again later: it may be another text then, and has no address
     let no_secrets =
         |t: &input::TreeEntry| t.content.address().is_some_and(|at| clean.contains(&at));
+    let flows = flows::of_each_device(fr.flows, package_period(&events).1);
     let mut analysis = Analysis {
         no_secrets: tree.iter().map(no_secrets).collect(),
         inputs: opts
@@ -1038,7 +1052,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         not_analysed,
         incomplete_files,
         events,
-        flows: fr.flows,
+        flows,
         subject: fr.subject,
         names: fr.names,
         rules,
@@ -1080,6 +1094,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         facts: settings,
         contradictions,
         answers,
+        devices,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);

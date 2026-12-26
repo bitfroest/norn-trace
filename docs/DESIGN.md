@@ -129,9 +129,18 @@ needs a reason in its pull request.
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
      and restarts. `Flow::on` gives an app as one device had it. Still over all
-     devices: the state of an app in the list of apps and its history, stored results
-     of the registry, the runs of remediations and the groups of a rule with
-     `together`.
+     devices: stored results of the registry, the runs of remediations and the groups of
+     a rule with `together`.
+   - The list of apps and scripts has an entry for each device (`of_each_device`), not
+     one with several outcomes. An entry is a whole: outcome, standing, attempts,
+     account and last exit code belong together, and everything that lists or counts
+     flows keeps working with it. One entry with the worst outcome would have to say for
+     each of these fields whose it is. The price: `id` alone is no key any more, it is
+     `id` and `device`. The entry is the one the device would have if it was read alone;
+     only names of apps are taken from all of them. `device` is there only with several
+     devices: the host name, else another name of the device, else the package; two that
+     would be called the same get their package as well. The names of every device are
+     known to the masker, not only those shown in the head.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.

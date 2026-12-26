@@ -90,13 +90,25 @@ fn some_not_analysed(list: &[NotAnalysed], of: usize) -> String {
 /// Apps and scripts that failed lately without an open finding about them. No rule
 /// knows why, so the head must not say that there is nothing.
 fn failed_without_finding(a: &Analysis) -> usize {
-    let open: std::collections::HashSet<&str> = (a.hits.iter())
-        .filter(|h| h.rating.as_ref().is_none_or(|r| r.need != Need::No))
-        .filter_map(|h| h.subject.as_deref())
-        .collect();
+    // by app and device; a finding without an entry is about any of them
+    let mut open: std::collections::HashSet<(&str, Option<u32>)> = Default::default();
+    let hits = (a.hits.iter()).filter(|h| h.rating.as_ref().is_none_or(|r| r.need != Need::No));
+    for h in hits {
+        let Some(app) = h.subject.as_deref() else {
+            continue;
+        };
+        let on = h.events.iter().filter_map(|&i| a.events.get(i));
+        open.extend(on.map(|e| (app, Some(e.device))));
+        open.extend(h.events.is_empty().then_some((app, None)));
+    }
+    let known = |f: &Flow| {
+        [Some(f.device), None]
+            .iter()
+            .any(|d| open.contains(&(f.id.as_str(), *d)))
+    };
     (a.flows.iter())
         .filter(|f| crate::render::flow_failed(&f.outcome))
-        .filter(|f| f.standing != Some(Standing::Historical) && !open.contains(f.id.as_str()))
+        .filter(|f| f.standing != Some(Standing::Historical) && !known(f))
         .count()
 }
 
@@ -766,11 +778,14 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
     }
 
+    let devices = a.devices.labels(&m, &mp);
+    let device = |n: u32| devices.get(n as usize).cloned().unwrap_or_default();
     let flows: Vec<Flow> = a
         .flows
         .iter()
         .map(|f| {
             let mut f = f.clone();
+            f.device_name = device(f.device);
             f.name = f.name.map(|n| m(&n));
             if let Some(h) = f.hint.as_mut() {
                 h.text = ms(&h.text);

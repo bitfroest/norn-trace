@@ -10,7 +10,7 @@ use crate::model::{
 use crate::users::{self, Owner};
 use chrono::{DateTime, Utc};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 const G: &str = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
@@ -168,6 +168,7 @@ impl Accounts {
 
 /// Run of a platform script in one thread, up to its result.
 struct ScriptRun {
+    device: u32,
     /// Index into `Accounts::list`.
     account: usize,
     /// None when the run began in another thread.
@@ -183,8 +184,9 @@ struct ScriptRun {
 }
 
 impl ScriptRun {
-    fn new(accounts: &mut Accounts) -> Self {
+    fn new(accounts: &mut Accounts, device: u32) -> Self {
         ScriptRun {
+            device,
             account: accounts.open(),
             policy: None,
             user_id: None,
@@ -365,17 +367,18 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
     }
 
-    // last assignment per app: revision, intent, time
-    let mut assigned: HashMap<String, Stage> = HashMap::new();
-    let mut relations: HashMap<String, Vec<AppRelation>> = HashMap::new();
+    // last assignment per device and app: revision, intent, time
+    let mut assigned: HashMap<(u32, String), Stage> = HashMap::new();
+    let mut relations: HashMap<(u32, String), Vec<AppRelation>> = HashMap::new();
     for e in events
         .iter()
         .filter(|e| is_app_source(&e.source) && e.message.starts_with("Get policies = ["))
     {
         for c in r.policy.captures_iter(&e.message) {
-            relations.remove(&c[1].to_lowercase());
+            let app = (e.device, c[1].to_lowercase());
+            relations.remove(&app);
             assigned.insert(
-                c[1].to_lowercase(),
+                app,
                 Stage {
                     name: "Assignment".into(),
                     state: format!("{} (revision {})", intent_text(&c[3]), &c[2]),
@@ -385,14 +388,17 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
         for c in r.relation.captures_iter(&e.message) {
             let x = relation(&c[4], &c[1], c[3].to_lowercase(), &names);
-            let list = relations.entry(c[2].to_lowercase()).or_default();
+            let list = relations
+                .entry((e.device, c[2].to_lowercase()))
+                .or_default();
             if !list.contains(&x) {
                 list.push(x);
             }
         }
     }
 
-    let mut flows: BTreeMap<String, Flow> = BTreeMap::new();
+    // each device has flows of its own
+    let mut on_devices: BTreeMap<u32, BTreeMap<String, Flow>> = BTreeMap::new();
     let mut subject: Vec<Option<String>> = vec![None; events.len()];
     let mut ctx: HashMap<(String, String), String> = HashMap::new();
     let mut agent_starts = Vec::new();
@@ -427,6 +433,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     for e in events {
         let m = e.first_line();
         let full = e.message.as_str();
+        let flows = on_devices.entry(e.device).or_default();
         if e.source == "intunemanagementextension" && r.agent_start.is_match(full) {
             agent_starts.push(e.idx);
             // on this device
@@ -438,7 +445,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             scripts.retain(|k, run| {
                 let keep = other(k);
                 if !keep {
-                    run.cut_off(&mut flows);
+                    run.cut_off(flows);
                 }
                 keep
             });
@@ -456,7 +463,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             if let Some(id) = psadt_app.get(&(e.device, e.file.as_str())).cloned() {
                 subject[e.idx] = Some(id.clone());
                 if let Some(c) = r.psadt_exit.captures(m) {
-                    step(&mut flows, &id, "win32", e, "psadt-exit", &c[1], "");
+                    step(flows, &id, "win32", e, "psadt-exit", &c[1], "");
                     let what = c[0].to_lowercase();
                     let action = match what.split_whitespace().next() {
                         Some("uninstallation" | "uninstall") => "Uninstall",
@@ -469,7 +476,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                         package: true,
                         signal: Signal::Step("psadt-exit".into(), c[1].into(), action.into()),
                     });
-                    ran(&mut flows, &id, None);
+                    ran(flows, &id, None);
                 }
                 if let (Some(f), Some(x)) = (flows.get_mut(&id), session) {
                     package_account(f, x, events);
@@ -483,7 +490,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             if let Some(c) = r.hs_policy.captures(m) {
                 let id = c[1].to_lowercase();
                 ctx.insert(key.clone(), id.clone());
-                step(&mut flows, &id, "remediation", e, "start", "", "");
+                step(flows, &id, "remediation", e, "start", "", "");
                 subject[e.idx] = Some(id);
                 continue;
             }
@@ -496,11 +503,11 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             };
             subject[e.idx] = Some(id.clone());
             if let Some(c) = r.hs_detect_exit.captures(m) {
-                step(&mut flows, &id, "remediation", e, "detect-exit", &c[1], "");
+                step(flows, &id, "remediation", e, "detect-exit", &c[1], "");
             } else if let Some(c) = r.hs_pre.captures(m) {
                 let ok = &c[2] == "True";
                 step(
-                    &mut flows,
+                    flows,
                     &id,
                     "remediation",
                     e,
@@ -509,19 +516,11 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                     "",
                 );
             } else if let Some(c) = r.hs_rem_exit.captures(m) {
-                step(
-                    &mut flows,
-                    &id,
-                    "remediation",
-                    e,
-                    "remediate-exit",
-                    &c[1],
-                    "",
-                );
+                step(flows, &id, "remediation", e, "remediate-exit", &c[1], "");
             } else if let Some(c) = r.hs_post.captures(m) {
                 let ok = &c[2] == "True";
                 step(
-                    &mut flows,
+                    flows,
                     &id,
                     "remediation",
                     e,
@@ -537,10 +536,10 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 let run = ScriptRun {
                     policy: Some(c[1].to_lowercase()),
                     user_id: c.get(2).map(|u| u.as_str().to_lowercase()),
-                    ..ScriptRun::new(&mut accounts)
+                    ..ScriptRun::new(&mut accounts, e.device)
                 };
                 if let Some(before) = scripts.insert(key.clone(), run) {
-                    before.cut_off(&mut flows);
+                    before.cut_off(flows);
                 }
             }
             let named = r.ps_account.captures(m);
@@ -549,9 +548,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             if named.as_ref().is_some_and(|c| c.get(1).is_some()) {
                 let open = scripts.get(&key);
                 if open.is_none_or(|run| accounts.list[run.account].evidence.is_some()) {
-                    let run = ScriptRun::new(&mut accounts);
+                    let run = ScriptRun::new(&mut accounts, e.device);
                     if let Some(before) = scripts.insert(key.clone(), run) {
-                        before.cut_off(&mut flows);
+                        before.cut_off(flows);
                     }
                 }
             }
@@ -610,7 +609,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                             begun = Some((k.clone(), s.account));
                         } else {
                             // that thread is at the run of another script
-                            s.take_back(&mut flows);
+                            s.take_back(flows);
                             s.policy = None;
                         }
                     }
@@ -622,25 +621,25 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 let is_script = flows.get(&id).is_none_or(|f| f.kind == "script");
                 let moved = run.filter(|run| run.policy.as_ref() != Some(&id));
                 if let Some(run) = &moved {
-                    run.take_back(&mut flows);
+                    run.take_back(flows);
                     for line in &run.lines {
                         subject[*line] = Some(id.clone());
                     }
                     let x = &mut accounts.list[run.account];
                     x.user_id = user_id.filter(|_| x.account == Account::User);
                     if let (Some((at, code)), true) = (&run.exit, is_script) {
-                        step(&mut flows, &id, "script", &events[*at], "exit", code, "");
+                        step(flows, &id, "script", &events[*at], "exit", code, "");
                     }
                 }
                 if is_script {
-                    step(&mut flows, &id, "script", e, "result", &c[3], "");
-                    ran(&mut flows, &id, None);
+                    step(flows, &id, "script", e, "result", &c[3], "");
+                    ran(flows, &id, None);
                 }
                 if let Some(run) = moved {
                     let x = accounts.list[run.account].clone();
                     if x.evidence.is_some() {
                         if is_script {
-                            ran(&mut flows, &id, Some(x.clone()));
+                            ran(flows, &id, Some(x.clone()));
                         }
                         let begun = begun.map(|i| &mut accounts.list[i]);
                         if let Some(b) = begun.filter(|b| b.evidence.is_none()) {
@@ -658,8 +657,8 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 let start = r.ps_start.is_match(m);
                 let known = flows.get(&id).map(|f| f.kind == "script");
                 if known.is_none() || known == Some(true) && start {
-                    step(&mut flows, &id, "script", e, "start", "", "");
-                    ran(&mut flows, &id, Some(ExecContext::default()));
+                    step(flows, &id, "script", e, "start", "", "");
+                    ran(flows, &id, Some(ExecContext::default()));
                 }
                 continue;
             }
@@ -667,7 +666,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 if let Some(id) = ctx.get(&key).cloned() {
                     if flows.get(&id).is_some_and(|f| f.kind == "script") {
                         subject[e.idx] = Some(id.clone());
-                        step(&mut flows, &id, "script", e, "exit", &c[1], "");
+                        step(flows, &id, "script", e, "exit", &c[1], "");
                     }
                 }
                 continue;
@@ -711,15 +710,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                         (_, true) => ("Applicable", String::new()),
                         _ => ("NotApplicable", not_met(unmet.remove(&key))),
                     };
-                    step(
-                        &mut flows,
-                        &o.id,
-                        "win32",
-                        &events[at],
-                        kind,
-                        status,
-                        &detail,
-                    );
+                    step(flows, &o.id, "win32", &events[at], kind, status, &detail);
                     let s = Signal::Step(kind.into(), status.into(), detail);
                     note_at(at, &o.id, s);
                 }
@@ -844,14 +835,14 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             attempts.remove(&here);
         }
         if let Some(c) = r.exec_start.captures(m) {
-            step(&mut flows, &id, "win32", e, "execute-start", &c[1], "");
-            ran(&mut flows, &id, Some(ExecContext::default()));
+            step(flows, &id, "win32", e, "execute-start", &c[1], "");
+            ran(flows, &id, Some(ExecContext::default()));
         } else if r.installer_start.is_match(m) {
             // "Create installer process" follows the launch and names nothing
             let session = launch.as_ref().and_then(|c| c.get(1)).map(|c| c.as_str());
             let detail = session.map(|s| format!("{} session", s.to_lowercase()));
             step(
-                &mut flows,
+                flows,
                 &id,
                 "win32",
                 e,
@@ -860,7 +851,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 detail.as_deref().unwrap_or(""),
             );
             ran(
-                &mut flows,
+                flows,
                 &id,
                 launch.as_ref().map(|_| match session {
                     Some(s) => ExecContext::named(s, Some(e.idx)),
@@ -868,17 +859,17 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 }),
             );
         } else if r.installer_done.is_match(m) {
-            step(&mut flows, &id, "win32", e, "installer-done", "", "");
+            step(flows, &id, "win32", e, "installer-done", "", "");
         } else if let Some(c) = r.exit_code.captures(m) {
-            step(&mut flows, &id, "win32", e, "exit-code", &c[1], "");
+            step(flows, &id, "win32", e, "exit-code", &c[1], "");
             if let Some(f) = flows.get_mut(&id) {
                 f.last_exit_code = c[1].parse().ok();
             }
         } else if let Some(c) = r.exit_mapping.captures(m) {
-            step(&mut flows, &id, "win32", e, "exit-mapping", &c[1], "");
+            step(flows, &id, "win32", e, "exit-mapping", &c[1], "");
         } else if let Some(c) = r.no_mapping.captures(m) {
             step(
-                &mut flows,
+                flows,
                 &id,
                 "win32",
                 e,
@@ -887,25 +878,25 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 &format!("{} (Exit {})", &c[1], &c[2]),
             );
         } else if let Some(c) = r.detection.captures(m) {
-            step(&mut flows, &id, "win32", e, "detection", &c[3], &c[2]);
+            step(flows, &id, "win32", e, "detection", &c[3], &c[2]);
         } else if let Some(c) = r.applicability.captures(m) {
             let detail = match (&c[3], unmet.remove(&key)) {
                 ("Applicable", _) | (_, None) => c[2].to_string(),
                 (_, what) => format!("{}; {}", &c[2], not_met(what)),
             };
-            step(&mut flows, &id, "win32", e, "applicability", &c[3], &detail);
+            step(flows, &id, "win32", e, "applicability", &c[3], &detail);
         } else if r.download_start.is_match(m) {
-            step(&mut flows, &id, "win32", e, "download-start", "", "");
+            step(flows, &id, "win32", e, "download-start", "", "");
         } else if r.hash_fail.is_match(m) {
-            step(&mut flows, &id, "win32", e, "hash", "failed", "");
+            step(flows, &id, "win32", e, "hash", "failed", "");
         } else if r.hash_ok.is_match(m) {
-            step(&mut flows, &id, "win32", e, "hash", "ok", "");
+            step(flows, &id, "win32", e, "hash", "ok", "");
         } else if r.download_ok.is_match(m) {
-            step(&mut flows, &id, "win32", e, "download-ok", "", "");
+            step(flows, &id, "win32", e, "download-ok", "", "");
         } else if let Some(c) = r.download_handler.captures(m) {
-            step(&mut flows, &id, "win32", e, "download", &c[1], "");
+            step(flows, &id, "win32", e, "download", &c[1], "");
         } else if let Some(c) = r.exec_result.captures(m) {
-            step(&mut flows, &id, "win32", e, "execute-result", &c[1], "");
+            step(flows, &id, "win32", e, "execute-result", &c[1], "");
         } else if let Some(c) = r.blocked.captures(m) {
             // (app, state, dependency) of the one or the other line
             let i = if c.get(1).is_some() { 2 } else { 4 };
@@ -914,10 +905,10 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 _ => (&c[6], &c[5]),
             };
             let by = format!("by app {}", by.to_lowercase());
-            step(&mut flows, &id, "win32", e, "dependency", what, &by);
+            step(flows, &id, "win32", e, "dependency", what, &by);
         } else if let Some(c) = r.state_delta.captures(m) {
             step(
-                &mut flows,
+                flows,
                 &id,
                 "win32",
                 e,
@@ -941,11 +932,13 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
     }
     for run in scripts.values() {
-        run.cut_off(&mut flows);
+        if let Some(flows) = on_devices.get_mut(&run.device) {
+            run.cut_off(flows);
+        }
     }
 
     let of = |event: usize| events.get(event).map_or(0, |e| e.device);
-    let all: BTreeSet<u32> = events.iter().map(|e| e.device).collect();
+    let several = events.iter().any(|e| e.device != events[0].device);
     // the steps by time, users apart, and how it ended
     let read = |f: &mut Flow, lines: Option<BTreeMap<usize, Arc<str>>>| {
         if let Some(of_users) = lines.filter(|_| is_app(f)) {
@@ -957,9 +950,17 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         }
         f.outcome = outcome(f);
     };
-    let mut out: Vec<Flow> = flows.into_values().collect();
-    for f in out.iter_mut() {
-        if let Some(list) = noted.get_mut(&f.id).filter(|_| is_app(f)) {
+    let mut apps: BTreeMap<String, BTreeMap<u32, Flow>> = BTreeMap::new();
+    for (device, flows) in on_devices {
+        for (id, mut f) in flows {
+            f.device = device;
+            apps.entry(id).or_default().insert(device, f);
+        }
+    }
+    let mut out: Vec<Flow> = Vec::with_capacity(apps.len());
+    for (id, mut each) in apps {
+        let mut attempts = Vec::new();
+        if let Some(list) = noted.get_mut(&id).filter(|_| each.values().any(is_app)) {
             list.extend(agent_starts.iter().map(|i| Noted {
                 event: *i,
                 user: None,
@@ -967,32 +968,42 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
                 signal: Signal::AgentStart,
             }));
             list.sort_by_key(|n| n.event);
-            f.attempts = attempts::build(list, events, local_only, &|e| accounts.get(e).cloned());
+            attempts = attempts::build(list, events, local_only, &|e| accounts.get(e).cloned());
         }
-        f.name = names.get(&f.id).cloned();
-        let lines = lines.remove(&f.id);
-        if all.len() > 1 {
-            let mine: BTreeSet<u32> = f.steps.iter().map(|s| of(s.event)).collect();
-            for device in mine {
-                let mut one = new_flow(&f.id, &f.kind);
-                let here = |event: usize| of(event) == device;
-                one.steps = (f.steps.iter().filter(|s| here(s.event)).cloned()).collect();
-                one.attempts = (f.attempts.iter())
-                    .filter(|a| a.device == device)
-                    .cloned()
-                    .collect();
-                let mut own = lines.clone();
-                own.iter_mut().for_each(|l| l.retain(|i, _| here(*i)));
-                read(&mut one, own);
-                f.devices.insert(device, one);
+        let name = names.get(&id).cloned();
+        let lines = lines.remove(&id);
+        for (&device, f) in each.iter_mut() {
+            f.attempts = match several {
+                true => (attempts.iter().filter(|a| a.device == device).cloned()).collect(),
+                false => std::mem::take(&mut attempts),
+            };
+            f.name.clone_from(&name);
+            let mut own = lines.clone();
+            own.iter_mut()
+                .for_each(|l| l.retain(|i, _| of(*i) == device));
+            read(f, own);
+            if is_app(f) {
+                f.still_failed = users::still_failed(f, &|i| events[i].time_text(local_only));
+                let app = (device, id.clone());
+                f.relations = relations.remove(&app).unwrap_or_default();
+                history(f, assigned.get(&app), &names);
             }
         }
-        read(f, lines);
-        if is_app(f) {
-            f.still_failed = users::still_failed(f, &|i| events[i].time_text(local_only));
-            f.relations = relations.remove(&f.id).unwrap_or_default();
-            history(f, assigned.get(&f.id), &names);
+        if !several {
+            out.extend(each.into_values());
+            continue;
         }
+        // all devices in one, for what asks by app; the lists show each of them
+        let kind = each.values().map(|f| &f.kind);
+        let kind = kind.max_by_key(|k| (*k != "script", *k == "winget"));
+        let mut f = new_flow(&id, kind.map_or("", |k| k));
+        f.steps = each.values().flat_map(|x| x.steps.clone()).collect();
+        f.steps.sort_by_key(|s| s.event);
+        f.attempts = attempts;
+        f.name = name;
+        read(&mut f, lines);
+        f.devices = each;
+        out.push(f);
     }
     out.retain(|f| !f.steps.is_empty());
     crate::installs::assign_msi_logs(events, &out, &mut subject);
@@ -1035,6 +1046,8 @@ pub(crate) fn new_flow(id: &str, kind: &str) -> Flow {
         still_failed: Vec::new(),
         users: Default::default(),
         devices: Default::default(),
+        device: 0,
+        device_name: String::new(),
         earlier: String::new(),
         steps: Vec::new(),
     }
@@ -1417,7 +1430,11 @@ fn package_account(f: &mut Flow, new: &ExecContext, events: &[Event]) {
 /// Remediation flows take the account from the remediation of the same id,
 /// which reads more of the log.
 pub fn add_remediation_accounts(flows: &mut [Flow], list: &[crate::remediations::Remediation]) {
-    for f in flows.iter_mut().filter(|f| f.kind == "remediation") {
+    let each = flows.iter_mut().flat_map(|f| match f.devices.is_empty() {
+        true => vec![f],
+        false => f.devices.values_mut().collect(),
+    });
+    for f in each.filter(|f| f.kind == "remediation") {
         f.execution = list
             .iter()
             .find(|x| x.id == f.id)
@@ -1649,6 +1666,24 @@ pub fn rate(flows: &mut [Flow], end: Option<DateTime<Utc>>) {
     flows.sort_by_key(|f| (outcome_rank(&f.outcome), f.standing.map(|s| s.order())));
 }
 
+/// The list as it is shown: an app that several devices have is an entry for each of
+/// them, so a success on one does not hide the failure on another.
+pub fn of_each_device(flows: Vec<Flow>, end: Option<DateTime<Utc>>) -> Vec<Flow> {
+    if flows.iter().all(|f| f.devices.is_empty()) {
+        return flows;
+    }
+    let mut out: Vec<Flow> = Vec::new();
+    for mut f in flows {
+        match std::mem::take(&mut f.devices) {
+            each if each.is_empty() => out.push(f),
+            each => out.extend(each.into_values()),
+        }
+    }
+    out.sort_by_key(|f| (outcome_rank(&f.outcome), std::cmp::Reverse(f.steps.len())));
+    rate(&mut out, end);
+    out
+}
+
 fn outcome_rank(o: &str) -> u8 {
     if failed_outcome(o) {
         0
@@ -1699,6 +1734,8 @@ mod tests {
             still_failed: Vec::new(),
             users: Default::default(),
             devices: Default::default(),
+            device: 0,
+            device_name: String::new(),
             earlier: String::new(),
             steps: vec![st("1603")],
         };

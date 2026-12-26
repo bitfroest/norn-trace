@@ -606,7 +606,7 @@ function renderFindings() {
   findings("action required");
   const failed = report.flows.map((f, i) => [f, i]).filter(([f]) => failedOutcome(f.outcome));
   out.push(group({ sev: "blocker", key: "grp:flows", title: "Failed flows", note: "apps and scripts that did not finish" + oldFlows(report.summary.flows_failed_historical), open: true, badge: "b" }, failed.length,
-    failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">· ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
+    failed.map(([f, i]) => `<div class="line${flowOld(f)}" data-flow="${i}"><span class="outcome">${esc(f.outcome)}</span> <b>${esc(flowTitle(f))}</b> ${flowStanding(f)} <span class="muted">${onDevice(f)} · ${esc(f.kind)}${flowContext(f)}${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span></div>`).join("")));
   findings("check first");
   const asked = report.questions || [];
   out.push(group({ key: "grp:questions", title: "Which source the report follows", note: "several sources can answer the same question; no finding changes because of it", open: asked.some((q) => q.answers.some((a) => a.disputed)), badge: "" }, asked.length, asked.map(questionHtml).join("")));
@@ -672,6 +672,8 @@ function contextText(x) {
 }
 // a hint stands next to the id, never as the name
 const flowTitle = (f) => f.name || (f.hint ? `${f.hint.text} (from the ${f.hint.source}) · ${f.id}` : f.id);
+// with several devices in the package an app is there once for each (render.rs, on_device)
+const onDevice = (x) => x.device ? ` · on ${esc(x.device)}` : "";
 // standing and time of the last failure, as at the findings; nothing if it did not fail
 const flowStanding = (f) => f.standing ? `<span class="badge">${esc(f.standing)}</span> <span class="muted">last failed ${esc(f.last_failed || "(no time)")}</span>` : "";
 const flowOld = (f) => f.standing === "historical" ? " old" : "";
@@ -696,9 +698,10 @@ function attemptsHtml(f, key) {
   return rel + older + (n ? head(n - 1) : "") + stagesHtml(f.history);
 }
 function flowHtml(f, i) {
-  return fold("fl:" + f.id, false,
-    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(flowTitle(f))}</b>${flowStanding(f)}<span class="muted">${esc(f.kind)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
-    `<div class="steps">${attemptsHtml(f, "at:" + f.id)}<table class="grid"><tbody>
+  const key = f.id + (f.device || "");
+  return fold("fl:" + key, false,
+    `<span class="outcome">${esc(f.outcome)}</span><b>${esc(flowTitle(f))}</b>${flowStanding(f)}<span class="muted">${esc(f.kind)}${onDevice(f)}${flowContext(f)} · ${f.steps.length} steps${f.last_exit_code != null ? " · Exit " + f.last_exit_code : ""}</span>`,
+    `<div class="steps">${attemptsHtml(f, "at:" + key)}<table class="grid"><tbody>
       ${f.steps.map((s) => `<tr class="click" data-event="${s.event}"><td>${esc(s.time || "")}</td><td>${esc(s.kind)}</td><td>${esc(s.status)}</td><td class="mono">${withCodes(s.detail)}</td></tr>`).join("")}
       </tbody></table></div>`,
     `flow ${failedOutcome(f.outcome) ? "failed" : ""}${flowOld(f)}" data-flow-i="${i}`);

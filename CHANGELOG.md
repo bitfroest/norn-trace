@@ -341,8 +341,15 @@
   installation or a start of the agent on one cut off the attempt on another. The same
   held for `correlate`, `follows`, `needs`, `matters_with`, contradictions and repeated
   installations. Each of them now looks at one device, so a series on two devices is
-  listed once for each. The list of apps, stored results, remediations and rules with
-  `together` still mix all devices.
+  listed once for each.
+- **A success on one device no longer hides the failure on another** (#148). With
+  several devices in one analysis the list of apps and scripts had one entry for all of
+  them, with the outcome of the last attempt anywhere. Now each device has its own
+  entry, with its outcome, attempts, history and account. Every report and the window
+  name the device next to the app (`flows[].device` in JSON, masked as elsewhere): by
+  its host name, else by another name of the device, else by its package. The same `id`
+  can therefore stand in `flows` more than once, and the head counts each entry. With
+  one device nothing changes and the field is not there.
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

@@ -953,11 +953,13 @@ fn md_failed_flows(o: &mut String, r: &Report) {
                 o,
                 "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 f.kind,
-                md_text(&match (&f.name, &f.hint) {
-                    (Some(n), _) => n.clone(),
-                    (None, Some(_)) => format!("{} {}", f.title(), f.id),
-                    (None, None) => f.id.clone(),
-                }),
+                md_text(
+                    &(match (&f.name, &f.hint) {
+                        (Some(n), _) => n.clone(),
+                        (None, Some(_)) => format!("{} {}", f.title(), f.id),
+                        (None, None) => f.id.clone(),
+                    } + &on_device(&f.device_name))
+                ),
                 flow_context(f),
                 md_text(&f.outcome),
                 f.standing.map_or("", |x| x.as_str()),
@@ -1728,6 +1730,14 @@ fn html_badge(s: &SourceRef, loc: bool) -> String {
     )
 }
 
+/// " · on <device>" behind what a device has; "" with one device in the input.
+pub fn on_device(name: &str) -> String {
+    match name {
+        "" => String::new(),
+        name => format!(" · on {name}"),
+    }
+}
+
 /// The account a flow ran with ("" if nothing ran).
 pub fn flow_context(f: &Flow) -> String {
     f.execution.as_ref().map(|x| x.label()).unwrap_or_default()
@@ -1804,9 +1814,10 @@ fn md_attempts(o: &mut String, r: &Report) {
     for f in apps {
         let _ = writeln!(
             o,
-            "- **{}** `{}`: {}",
+            "- **{}** `{}`{}: {}",
             md_text(&f.title()),
             f.id,
+            md_text(&on_device(&f.device_name)),
             md_text(&f.outcome)
         );
         for x in still_failed_texts(f).into_iter().chain(relation_texts(f)) {
@@ -2186,7 +2197,7 @@ pub fn html(r: &Report) -> String {
             "<tr><td>{}</td><td>{}<div class=\"muted mono\">{}</div>{past}</td><td>{}</td><td><span class=\"{}\">{}</span>{standing}</td><td class=\"mono\">{}</td><td><details><summary>{} steps</summary><table>{}</table></details></td></tr>",
             esc(&f.kind),
             esc(&f.title()),
-            esc(&f.id),
+            esc(&(f.id.clone() + &on_device(&f.device_name))),
             flow_context(f),
             match f.standing {
                 Some(Standing::Historical) => "muted",

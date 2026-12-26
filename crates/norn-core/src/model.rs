@@ -576,8 +576,15 @@ pub struct Flow {
     #[serde(skip)]
     pub users: crate::users::Users,
     /// The app as each device had it; empty unless there are several in the input.
+    /// The list of a report has an entry for each ([`crate::flows::of_each_device`]).
     #[serde(skip)]
     pub devices: std::collections::BTreeMap<u32, Flow>,
+    /// The device it is of ([`crate::devices`]), where `devices` is empty.
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name; "" with one device in the input. Filled by the report.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     /// Attempts that failed before a later success ("" if none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub earlier: String,
@@ -597,8 +604,15 @@ impl Flow {
     /// The app on one device; none if this one does not have it.
     pub fn on(&self, device: u32) -> Option<&Flow> {
         match self.devices.is_empty() {
-            true => Some(self),
+            true => (self.device == device).then_some(self),
             false => self.devices.get(&device),
+        }
+    }
+    /// The same to change it.
+    pub fn on_mut(&mut self, device: u32) -> Option<&mut Flow> {
+        match self.devices.is_empty() {
+            true => (self.device == device).then_some(self),
+            false => self.devices.get_mut(&device),
         }
     }
     /// The app on each device.

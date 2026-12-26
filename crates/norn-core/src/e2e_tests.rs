@@ -5525,6 +5525,8 @@ fn tokens_stay_visible_in_rendered_markdown() {
         package: t(),
         key: t(),
         file: t(),
+        device: 0,
+        device_name: t(),
         context: t(),
         log_state: t(),
         attempt: String::new(),

@@ -36,6 +36,12 @@ pub struct AppState {
     /// Line of the value in it, 0 if not known.
     #[serde(skip)]
     pub line: usize,
+    /// The device it is stored on ([`crate::devices`]).
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name; "" with one device in the input. Filled by the report.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     /// Who the state belongs to: "device" or "user <id>" (IME), "" if unknown.
     pub context: String,
     /// Outcome in the app log with its time, "" if the log does not name the app.
@@ -178,6 +184,8 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                 key: key.to_string(),
                 file: file.to_string(),
                 line: 0,
+                device: 0,
+                device_name: String::new(),
                 context: String::new(),
                 log_state: String::new(),
                 attempt: String::new(),
@@ -206,6 +214,8 @@ pub fn apps_from_reg(vals: &[RegValue], file: &str) -> Vec<AppState> {
                     key: key.to_string(),
                     file: file.to_string(),
                     line: v.line,
+                    device: 0,
+                    device_name: String::new(),
                     context: crate::flows::session_text(&c[1]),
                     log_state: String::new(),
                     attempt: String::new(),

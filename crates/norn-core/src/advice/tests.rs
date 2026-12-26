@@ -30,6 +30,7 @@ const WHICH: &str = "Find out whether the service behind this entry uses WinHTTP
 mod apart;
 mod devices;
 mod doubt;
+mod mixed;
 
 /// Each list of files is an input of its own.
 fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {

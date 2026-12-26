@@ -28,45 +28,123 @@ use std::path::{Path, PathBuf};
 const KEYS: [&str; 4] = ["serial", "intune_device_id", "entra_device_id", "host"];
 
 /// The names the files of one package state, by the place of their kind in [`KEYS`].
+/// Each in lower case, with the way it is written.
 #[derive(Debug, Clone, Default)]
-struct Names([BTreeSet<String>; KEYS.len()]);
+struct Names([BTreeMap<String, String>; KEYS.len()]);
 
 impl Names {
     fn add(&mut self, f: &Fact) {
         let Some(k) = KEYS.iter().position(|k| *k == f.key) else {
             return;
         };
-        let name = f.value.to_lowercase();
         let name = match f.key {
             // with or without the domain
-            "host" => name.split('.').next().unwrap_or_default(),
-            _ => name.trim_matches(['{', '}']),
+            "host" => f.value.split('.').next().unwrap_or_default(),
+            _ => f.value.trim_matches(['{', '}']),
         };
         if !name.is_empty() {
-            self.0[k].insert(name.into());
+            let known = self.0[k].entry(name.to_lowercase());
+            known.or_insert_with(|| name.into());
         }
     }
     fn join(&mut self, other: &Names) {
         for (mine, more) in self.0.iter_mut().zip(&other.0) {
-            mine.extend(more.iter().cloned());
+            for (name, written) in more {
+                mine.entry(name.clone()).or_insert_with(|| written.clone());
+            }
         }
     }
     /// Whether both name the same device; none if they have no kind of name in common.
     fn same(&self, other: &Names) -> Option<bool> {
         let mut both = self.0.iter().zip(&other.0);
         let (a, b) = both.find(|(a, b)| !a.is_empty() && !b.is_empty())?;
-        Some(!a.is_disjoint(b))
+        Some(a.keys().any(|name| b.contains_key(name)))
     }
 }
 
-/// The device of each file, as a number. `named`: what the files say about theirs;
+/// The devices of the input.
+#[derive(Debug, Clone, Default)]
+pub struct Devices {
+    /// Per file which one it is of, as a number.
+    pub of: Vec<u32>,
+    list: Vec<Device>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Device {
+    names: Names,
+    /// Where its first package lies: the input, and the place in it.
+    place: String,
+}
+
+impl Devices {
+    /// The names that tell the devices apart, with the kind the masker knows them by;
+    /// none if there is only one.
+    pub fn literals(&self) -> Vec<(String, String)> {
+        let of = |(k, names): (usize, &BTreeMap<String, String>)| {
+            let kind = if KEYS[k] == "host" { "host" } else { "id" };
+            (names.values().map(|n| (kind.to_string(), n.clone()))).collect::<Vec<_>>()
+        };
+        let each = (self.list.iter()).filter(|_| self.list.len() > 1);
+        each.flat_map(|d| d.names.0.iter().enumerate().flat_map(of))
+            .collect()
+    }
+
+    /// What a report calls each of them: the host name, else another name of the
+    /// device, else its package. Two that would be called the same get their package
+    /// as well. Empty if there is only one. `text` and `path` mask what is shown.
+    pub fn labels(
+        &self,
+        text: &dyn Fn(&str) -> String,
+        path: &dyn Fn(&str) -> String,
+    ) -> Vec<String> {
+        if self.list.len() < 2 {
+            return Vec::new();
+        }
+        let twice = |all: &[String], n: usize| all.iter().filter(|x| **x == all[n]).count() > 1;
+        // the parts before they are masked decide what is needed
+        let file = |d: &Device| d.place.rsplit('/').next().unwrap_or_default().to_string();
+        let named = |d: &Device| -> Vec<String> {
+            let kinds = [3, 0, 1, 2].map(|k| &d.names.0[k]);
+            let first = kinds.into_iter().find(|names| !names.is_empty());
+            first
+                .into_iter()
+                .flat_map(|l| l.values().cloned())
+                .collect()
+        };
+        let names: Vec<Vec<String>> = self.list.iter().map(named).collect();
+        let plain: Vec<String> = (self.list.iter().zip(&names))
+            .map(|(d, n)| if n.is_empty() { file(d) } else { n.join(", ") })
+            .collect();
+        let full: Vec<String> = (self.list.iter().zip(&plain))
+            .map(|(d, p)| format!("{p} {}", d.place))
+            .collect();
+        let one = |(n, d): (usize, &Device)| {
+            let shown: Vec<String> = names[n].iter().map(|x| text(x)).collect();
+            let more = twice(&plain, n);
+            let label = match (shown.is_empty(), more) {
+                (true, false) => path(&file(d)),
+                (true, true) => path(&d.place),
+                (false, false) => shown.join(", "),
+                (false, true) => format!("{} ({})", shown.join(", "), path(&d.place)),
+            };
+            match twice(&full, n) {
+                true => format!("{label} [{}]", n + 1),
+                false => label,
+            }
+        };
+        self.list.iter().enumerate().map(one).collect()
+    }
+}
+
+/// The devices of these files. `named`: what the files say about theirs;
 /// `roots`: folders of the packages of a collector ([`crate::collector::roots`]).
 pub fn of(
     files: &[BundleFile],
     inputs: &[InputPart],
     named: &[Vec<Fact>],
     roots: &[String],
-) -> Vec<u32> {
+) -> Devices {
     // the files of each package, by input and place in it
     let mut packages: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
     let names = |list: &[usize]| {
@@ -75,6 +153,7 @@ pub fn of(
         out
     };
     let agent = |i: &usize| of_the_agent(&files[*i]);
+    let input = |n: usize| inputs[n].path.replace('\\', "/");
     // files given one by one, by folder
     let mut loose: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
     for (n, x) in inputs.iter().enumerate() {
@@ -100,24 +179,36 @@ pub fn of(
         }
     }
     let homes = loose.values().filter(|l| l.iter().any(agent)).count();
-    let loose: Vec<Vec<usize>> = match homes > 1 {
-        true => loose.into_values().collect(),
-        false => vec![loose.into_values().flatten().collect()],
+    let loose: Vec<(String, Vec<usize>)> = match homes > 1 {
+        true => (loose.into_iter())
+            .map(|(folder, l)| (folder.display().to_string(), l))
+            .collect(),
+        false => vec![(
+            "single files".into(),
+            loose.into_values().flatten().collect(),
+        )],
     };
-    let mut out = vec![0; files.len()];
-    let mut devices: Vec<Names> = Vec::new();
-    for list in packages.into_values().chain(loose) {
+    let mut out = Devices {
+        of: vec![0; files.len()],
+        list: Vec::new(),
+    };
+    let packages = packages.into_iter().map(|((n, place), list)| {
+        let place = format!("{}/{place}", input(n).trim_end_matches('/'));
+        (place.trim_end_matches('/').to_string(), list)
+    });
+    for (place, list) in packages.chain(loose) {
         if list.is_empty() {
             continue;
         }
         let own = names(&list);
-        let known = devices.iter().position(|d| d.same(&own) == Some(true));
+        let known = (out.list.iter()).position(|d| d.names.same(&own) == Some(true));
         let k = known.unwrap_or_else(|| {
-            devices.push(Names::default());
-            devices.len() - 1
+            let names = Names::default();
+            out.list.push(Device { names, place });
+            out.list.len() - 1
         });
-        devices[k].join(&own);
-        list.iter().for_each(|&i| out[i] = k as u32);
+        out.list[k].names.join(&own);
+        list.iter().for_each(|&i| out.of[i] = k as u32);
     }
     out
 }
