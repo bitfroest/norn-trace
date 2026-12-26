@@ -47,20 +47,29 @@ fn at(minute: i64) -> DateTime<Utc> {
 pub(super) struct Package {
     pub events: Vec<Event>,
     pub signs: Signs,
+    /// The one the next entries are of.
+    pub device: u32,
 }
 
 impl Package {
     pub fn entry(mut self, source: &str, minute: i64, text: &str, user: Option<&str>) -> Self {
         let line = self.events.len() + 1;
         let mut e = Event::new(source, &format!("{source}.evtx"), line, text.into());
+        e.device = self.device;
         e.utc = Some(at(minute));
         e.local = Some(at(minute).naive_utc());
         (e.offset_min, e.tz) = (Some(0), TzBasis::Explicit);
         e.level = crate::model::Level::Error;
         if let Some(u) = user {
-            self.signs.users.push((e.file.clone(), line, u.into()));
+            let named = (e.device, e.file.clone(), line, u.into());
+            self.signs.users.push(named);
         }
         self.events.push(e);
+        self
+    }
+    /// What follows is of this device.
+    fn on(mut self, device: u32) -> Self {
+        self.device = device;
         self
     }
     pub fn last(&mut self) -> &mut Event {
@@ -68,6 +77,7 @@ impl Package {
     }
     pub fn seen(mut self, provider: &str, id: u64, field: &str, value: &str, minute: i64) -> Self {
         self.signs.seen.push(Seen {
+            device: self.device,
             time: at(minute),
             provider: provider.into(),
             id,
@@ -666,4 +676,82 @@ fn every_output_shows_the_same_lines() {
         assert_eq!(md.contains("kim.muster"), !masked);
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- several devices (#148)
+
+#[test]
+fn groups_of_two_devices_are_not_put_together() {
+    let p = Package::default().alpha(0, Some(KIM));
+    assert!(!none(&p.clone().beta(5, Some(KIM))));
+    assert!(none(&p.clone().on(1).beta(5, Some(KIM))));
+    // each device has a finding of its own, whichever is read first
+    let both = |first: u32, second: u32| {
+        let p = Package::default().on(first);
+        let p = p.alpha(0, Some(KIM)).beta(5, Some(KIM)).on(second);
+        joint(&p.alpha(1, Some(KIM)).beta(6, Some(KIM)))
+    };
+    for list in [both(0, 1), both(1, 0)] {
+        let counts: Vec<usize> = list.iter().map(|h| h.count).collect();
+        assert_eq!(counts, [2, 2]);
+    }
+}
+
+#[test]
+fn who_signs_in_on_another_device_says_nothing() {
+    // the entries name nobody: the sign-ins have to tell it
+    let two = |p: Package| p.alpha(0, None).beta(5, None);
+    assert!(!none(&two(Package::default().logon(KIM, -10))));
+    assert!(none(&two(Package::default().on(1).logon(KIM, -10).on(0))));
+    // Alex on the other one makes Kim no less certain
+    let p = Package::default().logon(KIM, -10).on(1).logon(ALEX, -9);
+    let list = joint(&two(p.on(0)));
+    assert_eq!(list[0].subject.as_deref(), Some(KIM));
+    // nor does it end her session, or a start of Windows there
+    let p = Package::default().logon(KIM, -10).on(1).logoff(KIM, -5);
+    let mut p = two(p.entry("evtx:system", -4, "x", None).on(0));
+    let start = &mut p.events[0];
+    (start.component, start.thread) = ("Microsoft-Windows-Kernel-General".into(), "12".into());
+    assert!(!none(&p));
+    p.events[0].device = 0;
+    assert!(none(&p));
+}
+
+#[test]
+fn the_network_of_another_device_does_not_count() {
+    let two = |p: Package| p.on(0).alpha(0, Some(KIM)).beta(5, Some(KIM));
+    let gone = |p: Package| p.net(10, "{a}", -20).net(11, "{a}", -10);
+    assert!(none(&two(gone(Package::default()))));
+    assert!(!none(&two(gone(Package::default().on(1)))));
+}
+
+#[test]
+fn what_is_left_out_is_counted_for_its_device() {
+    let p = Package::default().alpha(0, Some(KIM)).beta(5, Some(KIM));
+    let more = |device: u32| joint(&p.clone().on(device).alpha(3, None)).remove(0).note;
+    assert!(
+        more(0).contains("1 more entry is not counted"),
+        "{}",
+        more(0)
+    );
+    assert!(!more(1).contains("not counted"), "{}", more(1));
+}
+
+#[test]
+fn the_signs_of_two_packages_of_one_device_belong_together() {
+    let of = |p: Package| p.logon(KIM, -10).net(10, "{a}", -20).signs;
+    let users = |sid: &str| Package::default().alpha(0, Some(sid)).signs;
+    // package 1 is read first, package 2 is the same device
+    let mut all = Signs::default();
+    for (n, s) in [of(Package::default()), users(KIM), users(ALEX)]
+        .into_iter()
+        .enumerate()
+    {
+        all.extend(n as u32, s);
+    }
+    all.renumber(|n| [4, 4, 7][n as usize]);
+    assert_eq!(all.seen.len(), 2);
+    assert!(all.seen.iter().all(|x| x.device == 4));
+    let users: Vec<(u32, &str)> = all.users.iter().map(|x| (x.0, x.3.as_str())).collect();
+    assert_eq!(users, [(4, KIM), (7, ALEX)]);
 }

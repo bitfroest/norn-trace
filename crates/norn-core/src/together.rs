@@ -170,6 +170,8 @@ pub struct ComponentOut {
 /// A record that begins or ends a [`StateDef`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Seen {
+    /// Set when the file is taken over ([`Signs::extend`]).
+    pub device: u32,
     pub time: DateTime<Utc>,
     pub provider: String,
     pub id: u64,
@@ -182,14 +184,24 @@ pub struct Seen {
 #[derive(Debug, Clone, Default)]
 pub struct Signs {
     pub seen: Vec<Seen>,
-    /// File and line of an entry, and the SID of the user it names.
-    pub users: Vec<(String, usize, String)>,
+    /// Device, file and line of an entry, and the SID of the user it names.
+    pub users: Vec<(u32, String, usize, String)>,
 }
 
 impl Signs {
-    pub fn extend(&mut self, other: Signs) {
-        self.seen.extend(other.seen);
-        self.users.extend(other.users);
+    /// Take over those of a file of this device.
+    pub fn extend(&mut self, device: u32, other: Signs) {
+        let seen = other.seen.into_iter();
+        self.seen.extend(seen.map(|x| Seen { device, ..x }));
+        let users = other.users.into_iter();
+        self.users
+            .extend(users.map(|(_, file, line, sid)| (device, file, line, sid)));
+    }
+    /// Give the devices other numbers.
+    pub fn renumber(&mut self, device: impl Fn(u32) -> u32) {
+        let seen = self.seen.iter_mut().map(|x| &mut x.device);
+        let users = self.users.iter_mut().map(|x| &mut x.0);
+        seen.chain(users).for_each(|d| *d = device(*d));
     }
 }
 
@@ -437,6 +449,7 @@ fn seen_in(r: &Value, time: DateTime<Utc>, states: &[&State]) -> Option<Seen> {
         d[field.as_str()].as_str().or(below)
     })?;
     Some(Seen {
+        device: 0,
         time,
         provider: provider.into(),
         id,
@@ -522,7 +535,7 @@ pub fn read(data: &[u8], source: &str, events: &[Event], rules: &[Rule]) -> Sign
                 .map(|(_, user)| user)
                 .collect();
             if let (1, Some(Some(user))) = (named.len(), named.first()) {
-                out.users.push((e.file.clone(), e.line, user.clone()));
+                out.users.push((0, e.file.clone(), e.line, user.clone()));
             }
         }
     }
@@ -531,17 +544,18 @@ pub fn read(data: &[u8], source: &str, events: &[Event], rules: &[Rule]) -> Sign
 
 // ---- judging
 
-/// What was there at a time, from the entries that say so.
+/// What was there at a time on one device, from the entries that say so.
 struct Presence {
     /// From when on what was there; nothing is known before the first.
     steps: Vec<(DateTime<Utc>, BTreeSet<String>)>,
 }
 
 impl Presence {
-    fn of(s: &State, signs: &Signs, boots: &[DateTime<Utc>]) -> Presence {
+    fn of(s: &State, signs: &Signs, device: u32, boots: &[DateTime<Utc>]) -> Presence {
         let d = &s.def;
         let mine = |x: &&Seen| {
-            x.provider == d.provider
+            x.device == device
+                && x.provider == d.provider
                 && x.field == d.field
                 && (d.begin.contains(&x.id) || d.end.contains(&x.id))
         };
@@ -632,34 +646,46 @@ struct Line {
     by_sign_in: bool,
 }
 
-/// The entries of the groups, by user, and those that do not count.
+/// The entries of the groups, by device and user, and those that do not count.
+#[derive(Default)]
 struct Lines {
-    of: BTreeMap<String, Vec<Line>>,
+    of: BTreeMap<(u32, String), Vec<Line>>,
     /// Those of the supporting groups, about the device.
-    device: Vec<Line>,
-    out: Vec<(Option<DateTime<Utc>>, LeftOut)>,
+    device: BTreeMap<u32, Vec<Line>>,
+    /// With the device they are of.
+    out: Vec<(u32, Option<DateTime<Utc>>, LeftOut)>,
     /// Rules of the groups whose hits name no entry.
     bare: BTreeSet<String>,
 }
 
 impl Together {
-    fn lines(&self, rules: &[Rule], events: &[Event], signs: &Signs, hits: &[Hit]) -> Lines {
-        let boots = Boots::of(events).starts;
-        let presence = |s: &State| Presence::of(s, signs, &boots);
-        let signed_in = self.user.as_ref().map(presence);
-        let needed: Vec<(&str, Presence)> = (self.only_while.iter())
-            .map(|s| (s.def.name.as_str(), presence(s)))
+    /// Who was signed in on the device, and what of `only_while` it had.
+    fn there(&self, signs: &Signs, device: u32, boots: &BTreeMap<u32, Boots>) -> There<'_> {
+        let boots = boots.get(&device).map_or(&[][..], |b| &b.starts);
+        let presence = |s: &State| Presence::of(s, signs, device, boots);
+        There {
+            signed_in: self.user.as_ref().map(presence),
+            needed: (self.only_while.iter())
+                .map(|s| (s.def.name.as_str(), presence(s)))
+                .collect(),
+        }
+    }
+
+    /// `boots`: the starts of Windows of each device.
+    fn lines(
+        &self,
+        rules: &[Rule],
+        events: &[Event],
+        boots: &BTreeMap<u32, Boots>,
+        signs: &Signs,
+        hits: &[Hit],
+    ) -> Lines {
+        let mut there: BTreeMap<u32, There> = BTreeMap::new();
+        let named: HashMap<(u32, &str, usize), &str> = (signs.users.iter())
+            .filter(|(_, _, _, sid)| is_person(sid))
+            .map(|(device, file, line, sid)| ((*device, file.as_str(), *line), sid.as_str()))
             .collect();
-        let named: HashMap<(&str, usize), &str> = (signs.users.iter())
-            .filter(|(_, _, sid)| is_person(sid))
-            .map(|(file, line, sid)| ((file.as_str(), *line), sid.as_str()))
-            .collect();
-        let mut out = Lines {
-            of: BTreeMap::new(),
-            device: Vec::new(),
-            out: Vec::new(),
-            bare: BTreeSet::new(),
-        };
+        let mut out = Lines::default();
         // the entries of the rules a group names
         let mut by_rule: HashMap<usize, usize> = HashMap::new();
         for h in hits {
@@ -695,7 +721,8 @@ impl Together {
             };
             let at = e.utc.filter(|_| e.tz != TzBasis::Unknown);
             if self.groups[group].def.supporting {
-                out.device.extend(at.map(|at| Line {
+                let device = out.device.entry(e.device).or_default();
+                device.extend(at.map(|at| Line {
                     at,
                     event: e.idx,
                     group,
@@ -704,30 +731,33 @@ impl Together {
                 continue;
             }
             let Some(at) = at else {
-                out.out.push((None, LeftOut::Time));
+                out.out.push((e.device, None, LeftOut::Time));
                 continue;
             };
+            let of_device = || self.there(signs, e.device, boots);
+            let There { signed_in, needed } = there.entry(e.device).or_insert_with(of_device);
             let missing = |p: &Presence| p.at(at).is_some_and(BTreeSet::is_empty);
             if let Some((name, _)) = needed.iter().find(|(_, p)| missing(p)) {
-                out.out.push((Some(at), LeftOut::Missing(name.to_string())));
+                let why = LeftOut::Missing(name.to_string());
+                out.out.push((e.device, Some(at), why));
                 continue;
             }
-            let own = named.get(&(e.file.as_str(), e.line)).copied();
-            let user = match &signed_in {
+            let own = named.get(&(e.device, e.file.as_str(), e.line)).copied();
+            let user = match signed_in {
                 None => Ok((String::new(), false)),
                 Some(p) => self.user_at(p, own, at, group),
             };
             match user {
-                Ok((user, by_sign_in)) => out.of.entry(user).or_default().push(Line {
+                Ok((user, by_sign_in)) => out.of.entry((e.device, user)).or_default().push(Line {
                     at,
                     event: e.idx,
                     group,
                     by_sign_in,
                 }),
-                Err(why) => out.out.push((Some(at), why)),
+                Err(why) => out.out.push((e.device, Some(at), why)),
             }
         }
-        for l in out.of.values_mut().chain([&mut out.device]) {
+        for l in out.of.values_mut().chain(out.device.values_mut()) {
             l.sort_by_key(|x| (x.at, x.event));
         }
         out
@@ -909,7 +939,7 @@ impl Together {
             .collect()
     }
 
-    fn note(&self, parts: usize, all: &Lines, mine: &[Line]) -> String {
+    fn note(&self, parts: usize, all: &Lines, device: u32, mine: &[Line]) -> String {
         let user = match self.user {
             Some(_) => " and the same user",
             None => "",
@@ -923,7 +953,7 @@ impl Together {
             mine.get(i).is_some_and(|l| l.at - *t <= self.within)
         };
         let mut left: BTreeMap<&LeftOut, usize> = BTreeMap::new();
-        for (t, why) in &all.out {
+        for (_, t, why) in all.out.iter().filter(|x| x.0 == device) {
             if t.as_ref().is_none_or(near) {
                 *left.entry(why).or_default() += 1;
             }
@@ -949,6 +979,12 @@ impl Together {
         }
         out
     }
+}
+
+/// What was there on one device ([`Together::there`]).
+struct There<'a> {
+    signed_in: Option<Presence>,
+    needed: Vec<(&'a str, Presence)>,
 }
 
 /// What [`Together::linked`] finds.
@@ -1011,16 +1047,18 @@ pub fn hits(
     hits: &mut Vec<Hit>,
 ) {
     let mut new = Vec::new();
+    let boots = Boots::each(events);
     for (i, r) in rules.iter().enumerate() {
         let Some(t) = &r.together else { continue };
-        let all = t.lines(rules, events, signs, hits);
-        for (user, lines) in &all.of {
+        let all = t.lines(rules, events, &boots, signs, hits);
+        for ((device, user), lines) in &all.of {
+            let of_device = all.device.get(device).map_or(&[][..], Vec::as_slice);
             let mut close = t.close(lines);
             // one group of the user alone: the others are the background at most
             let alone = close.is_empty();
             // a link names entries of the finding, not others of the same user
             let own = if alone { lines } else { &close };
-            let linked = t.linked(own, &all.device, events);
+            let linked = t.linked(own, of_device, events);
             if alone {
                 let mut both = [lines.as_slice(), &linked.lines].concat();
                 both.sort_by_key(|l| (l.at, l.event));
@@ -1039,7 +1077,7 @@ pub fn hits(
             lines.sort_unstable();
             let subject = (!user.is_empty()).then(|| user.clone());
             let mut h = Hit::new(i, subject, lines, close.len());
-            h.note = t.note(components.len(), &all, &mine);
+            h.note = t.note(components.len(), &all, *device, &mine);
             let times: Vec<DateTime<Utc>> = close.iter().map(|l| l.at).collect();
             h.standing = assess::standing_of(&times, end);
             h.components = components;

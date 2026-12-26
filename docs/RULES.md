@@ -64,6 +64,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   # or instead of match: detector: <built-in detector>
   # or instead of match: entries of several components that count only together. Such a rule is a
   # warning or context with confidence possible; what stands close together in time is no cause.
+  # With several devices in the input the groups have to be of the same one.
   together:
     at_least: 2                # different groups that have to stand together (default 2)
     within: 60                 # minutes from the first to the last of them (default 60, at most 1440)

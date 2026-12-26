@@ -25,9 +25,9 @@ needs a reason in its pull request.
    - `rank`: order within a severity, so a root cause is listed before its
      consequences.
    - `together` (`together.rs`): instead of a line match, groups of evidence that
-     mean something only when enough different ones stand within a time window, for
-     the same user. One finding with a line per group. Closeness in time is no
-     cause, so the finding is at most a warning, never more than "possible", and
+     mean something only when enough different ones stand within a time window, on
+     the same device for the same user. One finding with a line per group. Closeness
+     in time is no cause, so the finding is at most a warning, never more than "possible", and
      says that the root cause is not established. Only entries with a certain time
      and a known user count: the user the record itself names (`UserID`), else the
      only one signed in at that time by the event log. The finding tells how many
@@ -132,7 +132,8 @@ needs a reason in its pull request.
      results the registry stores belong to the device of their file and are compared
      only with its logs. A remediation has an entry for each device too, with the runs,
      scripts and stored results of that device; only the name of a policy counts for
-     all. Still over all devices: the groups of a rule with `together`.
+     all. A rule with `together` has its windows for each device and user, and what was
+     there at a time (sign-ins, network, starts of Windows) is asked of that device.
    - The list of apps and scripts has an entry for each device (`of_each_device`), not
      one with several outcomes. An entry is a whole: outcome, standing, attempts,
      account and last exit code belong together, and everything that lists or counts

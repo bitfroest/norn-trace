@@ -360,6 +360,10 @@
   results went to whichever device had runs. State, runs, scripts, results and the
   errors of `AgentExecutor.log` now stay with their device (`remediations[].device` in
   JSON). The name of a policy is still taken from any of them.
+- **Rules with `together` look at one device** (#148). Groups of evidence of the same
+  user on two devices could make one finding, and the sign-ins, the starts of Windows
+  and the network of one device decided what counted on another. Each device has its own
+  windows now, and a finding for each.
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

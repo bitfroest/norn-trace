@@ -489,7 +489,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             clean.extend(at);
         }
         crate::secrets::add_hits(&mut secrets, std::mem::take(&mut p.secrets));
-        signs.extend(std::mem::take(&mut p.signs));
+        signs.extend(n as u32, std::mem::take(&mut p.signs));
         settings.push(std::mem::take(&mut p.settings));
         if f.kind == FileKind::Etl {
             etl_count += 1;
@@ -729,6 +729,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     for (device, _) in sidecar.iter_mut() {
         *device = devices.of[*device as usize];
     }
+    signs.renumber(|n| devices.of[n as usize]);
     let mut scripts = Vec::new();
     for x in &bundle.inputs {
         let own = bundle.scripts[x.scripts.clone()].iter();
