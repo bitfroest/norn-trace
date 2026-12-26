@@ -276,10 +276,21 @@ fn a_later_success_in_the_short_timeline_is_one_of_the_same_device() {
     let a = || vec![(LOG, failed(20, 10)), (HS, check(10, false))];
     let b = || vec![(IME, good(20, 12)), (HS_OLD, check(12, true))];
     let pairs = |r: &Report| r.key_events.iter().filter(|k| !k.pair.is_empty()).count();
-    let one = open(&analyse("", &[[a(), b()].concat()]));
+    // the list shows a run whose remediation script ran
+    let ran = |mut a: crate::analyze::Analysis| {
+        let runs = a.remediations.iter_mut().flat_map(|r| &mut r.run_list);
+        runs.for_each(|x| x.remediation_ran = true);
+        open(&a)
+    };
+    let one = ran(analyse("", &[[a(), b()].concat()]));
+    let of = |kind: &str| {
+        let l = one.key_events.iter().filter(|k| !k.pair.is_empty());
+        l.filter(|k| format!("{:?}", k.kind) == kind).count()
+    };
+    assert_eq!(of("Remediation"), 2, "{:#?}", one.key_events);
     assert!(pairs(&one) >= 4, "{:#?}", one.key_events);
     for read in WAYS {
-        let r = open(&read(&a(), &b()));
+        let r = ran(read(&a(), &b()));
         assert_eq!(pairs(&r), 0, "{:#?}", r.key_events);
         // each row says where it was
         let named = |k: &&crate::keyevents::KeyEvent| k.text.contains(" · on ");
