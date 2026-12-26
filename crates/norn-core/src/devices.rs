@@ -14,7 +14,9 @@
 //!   folder nobody knows whose they are, and they count for themselves.
 //! - Two packages are of one device only if both name it: the first of serial number,
 //!   Intune device ID, Entra device ID and host name that both of them state decides.
-//!   Where one of them names none, they count as two.
+//!   Where one of them names none, they count as two, as do two that share one name while
+//!   each has another one the other does not know: the name of an image is on all devices
+//!   installed from it.
 //!
 //! Two names in one package are no two devices: a host name changes when Autopilot
 //! renames the device.
@@ -54,11 +56,21 @@ impl Names {
             }
         }
     }
-    /// Whether both name the same device; none if they have no kind of name in common.
+    /// Whether both name the same device; none if they have no kind of name in common, or
+    /// each has one the other does not know next to one they share: an event log can
+    /// still have the name of the image both were installed from.
     fn same(&self, other: &Names) -> Option<bool> {
         let mut both = self.0.iter().zip(&other.0);
         let (a, b) = both.find(|(a, b)| !a.is_empty() && !b.is_empty())?;
-        Some(a.keys().any(|name| b.contains_key(name)))
+        match a.keys().any(|name| b.contains_key(name)) {
+            false => Some(false),
+            true => {
+                let within = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+                    a.keys().all(|name| b.contains_key(name))
+                };
+                (within(a, b) || within(b, a)).then_some(true)
+            }
+        }
     }
 }
 
@@ -215,12 +227,18 @@ pub fn of(
         let place = format!("{}/{place}", input(n).trim_end_matches('/'));
         (place.trim_end_matches('/').to_string(), list)
     });
-    for (place, list) in packages.chain(loose) {
-        if list.is_empty() {
-            continue;
-        }
-        let own = names(&list);
-        let known = (out.list.iter()).position(|d| d.names.same(&own) == Some(true));
+    let mut all: Vec<(Names, String, Vec<usize>)> = (packages.chain(loose))
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(place, list)| (names(&list), place, list))
+        .collect();
+    // the one that knows most names first: whether another one fits only that one does
+    // not depend on the order of the inputs
+    all.sort_by_key(|x| std::cmp::Reverse(x.0 .0.iter().map(BTreeMap::len).sum::<usize>()));
+    for (own, place, list) in all {
+        let same = |d: &usize| out.list[*d].names.same(&own) == Some(true);
+        let mut fits = (0..out.list.len()).filter(same);
+        // of two it is none for certain
+        let known = fits.next().filter(|_| fits.next().is_none());
         let k = known.unwrap_or_else(|| {
             let names = Names::default();
             out.list.push(Device { names, place });

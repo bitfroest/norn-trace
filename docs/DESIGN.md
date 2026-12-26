@@ -121,10 +121,13 @@ needs a reason in its pull request.
      by one are of one device unless logs of the agent come from different folders;
      next to a package nobody knows whose they are. Two packages are of the same
      device if both name it: the first of serial number, Intune device ID, Entra device
-     ID and host name that both state decides. If one does not name its device they
+     ID and host name that both state decides. If they share a name and each has another
+     one that the other does not know, that proves nothing: event logs can still have the
+     name of the image both were installed from. If one does not name its device they
      count as two, and a hypothesis stays open. Folders side by side without a name of
      the device count as one: a single folder must not lose anything. The step of an
-     answer that another device would give stays, and says so.
+     answer that another device would give stays, and says so. A fact that is no entry
+     (a setting, a restart) needs more, see above: one input, one archive, one name.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
@@ -481,6 +484,74 @@ Series (`repeats.rs`): installations of one app, revision and session, 5 within
 the name of the package and the user it ran as. If all of a series ended the same
 way, that decides the rule; one way that is a series of its own goes before a
 mixture.
+
+## Failure chains (`chains.rs`)
+
+A chain is the same steps in the same order in several attempts. It says what was
+observed, never why: no wording of it names a cause, and it changes no finding.
+
+- **Subject.** Attempts of one app, or installations of one update. Patterns between
+  components without a common subject are not searched for: with enough entries some
+  repeat by chance. An enrollment has no chain. Its entries name neither an id they
+  share nor where one enrollment ends and the next begins, so the attempts would be a
+  guess. Remediations have their own list of runs and their own rule for repetition.
+- **Step.** An entry a rule reports, noise left out, with the code in it or the failed
+  action of the installer. The same rule with another code is another step. The
+  detectors for a missing detection and a restart in between count once, at their last
+  entry in the attempt. Other detectors are none: a finding about a series
+  depends on how many attempts there are, and would then make the chain it is part of.
+- **Repetition in an attempt.** The same step again right behind itself is one step
+  (`count` has the entries), as is an entry whose rules are all in the step before it, or
+  the other way round: two lines about one exit code. A step that comes back after
+  another one (A, B, A) is a new step. An order with it is not the one without it.
+- **Same moment.** Logs write seconds. Entries of one second in different files have no
+  known order and are one step together. Within a file the order of the lines counts; if
+  it is against the order of the times, the attempt is not compared.
+- **Two steps, two attempts** make a chain. One step has no order, and a repeated single
+  failure is a finding already (`repeats.rs`). Two attempts are enough because nothing is
+  concluded from the number, and the number is in the first line.
+- **Equal means equal.** All steps, their order, their codes and how the attempt ended.
+  An attempt with a step more or less, or in another order, is not part of the chain. It
+  is counted (`other_runs`) and not described as a variant: that a step is missing in the
+  log does not say that it did not happen.
+- **Never together:** another device (`Event::device`), session, account, revision,
+  action, or clock (zone known or not). Packages that lie unpacked side by side and do not
+  name their devices count as one device in `devices.rs`, so that a single folder loses
+  nothing. A chain would put two devices together there, so where such logs lie in several
+  folders, all of its entries have to come from the same part of the package (the first
+  folder below the one these have in common). Archives inside of a package are of its
+  device and make no parts. Two packages that name the same device are one row
+  of attempts. With several devices each chain says which logs it is from.
+- **Attempts that end well** are compared as well: a step that fails in each attempt and is
+  made good each time is a repetition somebody wants to see, and to leave it out would say
+  that the attempts with these steps all failed. The title stays "Failure chains",
+  because every step is something a rule reports. So that nobody reads the
+  attempts as failed, the first line of such a chain says that they succeeded, and it
+  stands behind all chains that fail, however many attempts it has.
+- **Not compared** (`not_compared`): an attempt that only the log of the package shows and
+  not the one of the agent (nobody says for whom it was and which revision; in packages
+  whose agent log is short these are nearly all), one whose state is unknown, whose log begins
+  with it or ends with it (unless it has the detection before or after, the first and the
+  last stage; each file counts for itself, because another log of the agent or a rotated
+  one does not say what is missing in this one), that overlaps with another one of the app, whose user is not named although
+  there are several, or of an app with a reported entry without a time. Rotated copies are
+  merged before (`timeline::merge`), so they count once.
+- **Updates.** Windows says how an installation ended (events 19 and 20), but its start
+  is not kept. So one goes from the result before it to its own, over the entries that
+  name the same update, and the first one of each update on a device is not compared.
+- **In the handoff** five chains stand before the lists of apps and attempts. At the size
+  limit they push out rows at the end of those lists, about 3 KB of 190. That is wanted:
+  a chain says in four lines what a reader would have to put together from many attempts,
+  and the head of the handoff says that the end of the sections was cut.
+- **In the timeline.** A chain adds no row to a timeline that is complete. One that is cut
+  has the oldest rows, and a chain is often at the end: so the entries the listed attempts
+  lead to are there behind the limit as well (at most ten attempts of 20 chains), and the
+  heading says so. Its rows stay where they are and get a mark
+  with the number of the chain, the attempt and all attempts, and a line at the edge, so
+  colour is not needed. What belongs to the chain as a whole stands once above the
+  timeline. Links and buttons only, so the keyboard reaches both directions; folded
+  parts and rows hidden by the filter open when one leads there.
+- **Cost.** One pass over the entries and a sort of the attempts per app.
 
 ## Remediations (IME HealthScripts)
 

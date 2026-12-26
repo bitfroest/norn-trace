@@ -520,6 +520,9 @@ fn run_analyze(
             }
             println!("      {}", c.text);
         }
+        for line in norn_core::chains::console(&rep.chains) {
+            println!("{line}");
+        }
         for line in norn_core::investigate::console(&rep.needs_investigation) {
             println!("{line}");
         }

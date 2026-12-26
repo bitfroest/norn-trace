@@ -2,6 +2,7 @@
 
 use crate::action::{overview_text, Counted, Group, Need};
 use crate::assess::Standing;
+use crate::chains;
 use crate::contradict;
 use crate::investigate;
 use crate::keyevents::{KeyEvent, Outcome};
@@ -190,6 +191,7 @@ pub fn markdown(r: &Report) -> String {
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, usize::MAX, usize::MAX);
     md_key_events(&mut o, r);
+    md_chains(&mut o, r, chains::LISTED);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
@@ -894,6 +896,90 @@ fn md_key_events(o: &mut String, r: &Report) {
     let _ = writeln!(o);
 }
 
+/// `max`: chains listed; the others are counted.
+fn md_chains(o: &mut String, r: &Report, max: usize) {
+    if r.chains.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## {}\n\n{}\n", chains::TITLE, chains::INTRO);
+    for c in r.chains.iter().take(max) {
+        let _ = writeln!(o, "- **{}. {}**", c.number, md_text(&c.head));
+        if !c.context.is_empty() {
+            let _ = writeln!(o, "  - {}", md_text(&c.context));
+        }
+        let _ = writeln!(o, "  - {}", md_text(&c.order));
+        let _ = writeln!(o, "  - {}", c.note);
+    }
+    if r.chains.len() > max {
+        let _ = writeln!(o, "- {}", chains::left_out(r.chains.len() - max));
+    }
+    let _ = writeln!(o);
+}
+
+/// The chains above the timeline. Every attempt leads to its first row there.
+fn html_chains(o: &mut String, r: &Report) {
+    if r.chains.is_empty() {
+        return;
+    }
+    let rows: std::collections::HashSet<usize> = r.timeline.iter().map(|t| t.event).collect();
+    let _ = write!(
+        o,
+        "<h2>{} ({})</h2><p class=\"muted\">{}</p>",
+        chains::TITLE,
+        r.chains.len(),
+        chains::INTRO
+    );
+    for (i, c) in r.chains.iter().enumerate() {
+        if i == chains::LISTED {
+            let _ = write!(o, "<details><summary>{} more</summary>", r.chains.len() - i);
+        }
+        let _ = write!(
+            o,
+            "<div class=\"chain\" id=\"chain-{}\"><b>{}. {}</b><div class=\"muted\">{}</div><div>{}</div><div class=\"muted\">{}</div><div>Attempts:",
+            c.number,
+            c.number,
+            esc(&c.head),
+            esc(&c.context),
+            esc(&c.order),
+            esc(&c.note)
+        );
+        for run in &c.run_list {
+            let text = format!("{} · {}", run.number, run.start.as_deref().unwrap_or("?"));
+            let _ = match run.events.iter().find(|e| rows.contains(e)) {
+                Some(e) => write!(o, " <a href=\"#ev-{e}\">{}</a>", esc(&text)),
+                // behind the limit of the timeline
+                None => write!(o, " <span>{}</span>", esc(&text)),
+            };
+        }
+        let _ = write!(o, "</div>");
+        if c.runs_left_out > 0 {
+            let _ = write!(
+                o,
+                "<div class=\"muted\">{}</div>",
+                chains::older(c.runs_left_out)
+            );
+        }
+        let _ = write!(o, "</div>");
+    }
+    if r.chains.len() > chains::LISTED {
+        let _ = write!(o, "</details>");
+    }
+}
+
+/// The mark of a row that is a step of a chain.
+fn html_chain_mark(r: &Report, row: &crate::report::TimelineRow) -> String {
+    let of = |at: &chains::ChainRef| Some((*at, r.chains.get(at.chain.checked_sub(1)?)?));
+    match row.chain.as_ref().and_then(of) {
+        Some((at, c)) => format!(
+            "<a class=\"chn\" href=\"#chain-{}\" title=\"{}\">{}</a>",
+            at.chain,
+            at.title(c),
+            at.short(c)
+        ),
+        None => String::new(),
+    }
+}
+
 fn html_key_events(o: &mut String, r: &Report) {
     if r.key_events.is_empty() {
         return;
@@ -1310,6 +1396,7 @@ pub fn llm(r: &Report) -> String {
     md_questions(&mut o, r, questions::LISTED_SHORT, true);
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);
+    md_chains(&mut o, r, chains::LISTED_SHORT);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
@@ -1954,6 +2041,8 @@ td.mono,span.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 details>summary{cursor:pointer;color:var(--ctx)}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}
 a{color:var(--ctx)}.code{font-family:ui-monospace,Consolas,monospace}
 .srcs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 4px}.src{display:inline-block;max-width:46em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font:11.5px/1.5 ui-monospace,Consolas,monospace;padding:0 6px;border-radius:4px;border:1px solid var(--line);background:var(--code);color:var(--fg);cursor:help}
+.chain{background:var(--card);border:1px solid var(--line);border-left:5px double var(--ctx);border-radius:8px;padding:8px 12px;margin:8px 0;overflow-wrap:anywhere}.chain a{display:inline-block;margin-right:8px}.chain:target,tr:target{outline:2px solid var(--ctx);outline-offset:-2px}
+tr.ch>td:first-child{border-left:5px double var(--ctx)}.chn{display:block;width:0;min-width:100%;font-size:11px;line-height:1.2}
 tr.old td{color:var(--mut)}td.nw{white-space:nowrap}
 @media (max-width:700px){main{padding:14px}table:not(.stack){display:block;overflow-x:auto}table.stack td:empty{display:none!important}table.stack tr:first-child{display:none}table.stack tr{display:block;border-bottom:1px solid var(--line);padding:6px 0}table.stack td{display:flex;gap:8px;border:0;padding:1px 0;overflow-wrap:anywhere}table.stack td::before{content:attr(data-l);flex:0 0 92px;color:var(--mut);font:12px/1.6 system-ui,sans-serif}}
 .src.evtx{border-color:var(--ctx)}.src.etl{border-color:var(--wrn)}@media(max-width:700px){.src{white-space:normal}}
@@ -1973,6 +2062,11 @@ const JS: &str = r#"
  }
  document.querySelectorAll('input.sevf').forEach(function(c){c.onchange=apply;});
  document.getElementById('q').oninput=apply;apply();
+ // a link to a row the filter hides, or to a chain that is folded, shows it
+ document.addEventListener('click',function(e){
+  var a=e.target.closest&&e.target.closest('a[href]');var to=a&&a.hash&&document.getElementById(a.hash.slice(1));if(!to)return;
+  to.style.display='';for(var d=to.parentElement;d;d=d.parentElement){if(d.tagName==='DETAILS')d.open=true;}
+ });
 })();
 "#;
 
@@ -2269,22 +2363,30 @@ pub fn html(r: &Report) -> String {
         let _ = write!(o, "</table>");
     }
 
+    html_chains(&mut o, r);
     let _ = write!(
         o,
         "<h2>Timeline{}</h2><table><tr><th>Time</th><th>Kind</th><th>Source</th><th>App / script</th><th>Text</th></tr>",
-        if r.timeline_truncated { " (truncated)" } else { "" }
+        match (r.timeline_truncated, r.chains.is_empty()) {
+            (true, true) => " (truncated)",
+            (true, false) => " (truncated; behind that only steps of the chains above)",
+            (false, _) => "",
+        }
     );
     for row in &r.timeline {
         let _ = write!(
             o,
-            "<tr id=\"ev-{}\" data-sev=\"{}\"><td class=\"muted\">{}</td><td><span class=\"sev {}\">{}</span>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+            "<tr id=\"ev-{}\"{} data-sev=\"{}\"><td class=\"muted\">{}</td><td><span class=\"sev {}\">{}</span>{}</td><td>{}{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
             row.event,
+            if row.chain.is_some() { " class=\"ch\"" } else { "" },
             esc(&row.severity),
             esc(row.time.as_deref().unwrap_or("")),
             esc(&row.severity),
             esc(&row.severity),
             row.rule.as_ref().map(|x| format!("<div class=\"muted\">{}</div>", esc(x))).unwrap_or_default(),
             esc(&row.source),
+            // below the source: the kind has two lines already, so no row gets higher
+            html_chain_mark(r, row),
             esc(row.subject.as_deref().unwrap_or("")),
             esc(&row.text)
         );

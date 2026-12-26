@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Added
+- **Failure chains** (#48): the same steps in the same order in two attempts or more
+  of one app, or two installations of one update, are one chain with its number of
+  attempts, the first and the last one. A step is an entry a rule reports, with its
+  code. Kept apart are devices, users, accounts, revisions, install and uninstall, and
+  entries on another clock. An attempt that is cut off by the log, runs beside another
+  one of the same app, or has an entry without a time is not compared, and the chain
+  says how many of these there are, and how many attempts went another way. In doubt
+  there is no chain. It is an observed order and is called that; what a finding follows
+  from is said by `follows` and the hypotheses as before. The HTML report and the window
+  list the chains above the timeline, and a row that is a step has the number of its
+  chain and attempt, which leads to the chain; an attempt there leads to its first
+  entry. The timeline gets no additional row, unless it is cut at its limit: the steps
+  of the listed attempts are then there behind it. Attempts that succeeded in the end
+  can be a chain as well; it says so and stands behind those that fail. Also in the
+  Markdown report, the handoff, on the command line and as `chains` in the JSON report; a row of
+  `timeline` that is a step has `chain` (number of the chain, the attempt and the step).
+  Severity, state, numbers and exit code do not change.
 - **The fix of a rule can be a list of steps** (#49), each with `effort` and `risk`.
   The built-in rules for the network, disk space and restarts have such lists, as
   have exit code 1603, the failed action of the Windows Installer, the hotpatch
@@ -333,8 +350,9 @@
   another device stands before it. Two packages of one device belong together if both
   name it (serial number, Intune or Entra device ID, host name); if one does not, the
   hypothesis stays open. A single package, a folder and loose files of one folder are
-  one device as before. The answers to steps use the same check, so two packages of
-  one device can answer each other's steps now.
+  one device as before. Two packages that share one name while each has another one the
+  other does not know stay apart: it can be the name of an image. The answers to steps
+  use the same check, so two packages of one device can answer each other's steps now.
 - **What happened on another device no longer changes a finding** (#147). With several
   packages in one analysis, a success of the same app on one device resolved the failure
   on another, a restart of one counted as the restart another was waiting for, and an

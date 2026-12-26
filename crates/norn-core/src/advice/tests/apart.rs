@@ -119,6 +119,31 @@ fn a_start_of_the_agent_on_another_device_cuts_nothing_off() {
     assert_eq!(of(1), (1, 0));
 }
 
+/// Who runs an installation stands in the line behind its start. What another device does
+/// in between changes nothing.
+#[test]
+fn the_account_of_an_attempt_is_the_one_of_its_device() {
+    let own = run(
+        APP,
+        20,
+        10,
+        &["Launch Win32AppInstaller in machine session"],
+    );
+    let start = line(20, "10:00:30", "[Win32App] EMS Agent Started in OnStart");
+    let other = (run(APP, 20, 10, &["Launch Win32AppInstaller in user session"]))
+        .replace("10:00:00.0", "10:00:30.0")
+        .replace("10:01:00.0", "10:00:40.0");
+    for other in [on(1, "intunemanagementextension", &start), agent(1, &other)] {
+        let mut events = [agent(0, &own), other].concat();
+        crate::timeline::resolve_utc(&mut events, Some(0), &[]);
+        let (events, _) = crate::timeline::merge(events);
+        let flow = crate::flows::build(&events, false).flows.remove(0);
+        let mine = flow.attempts.iter().find(|a| a.device == 0).unwrap();
+        let account = mine.execution.as_ref().map(|x| x.account);
+        assert_eq!(account, Some(crate::model::Account::System));
+    }
+}
+
 #[test]
 fn installations_on_two_devices_are_no_series() {
     let of = |second: u32| {
@@ -137,10 +162,10 @@ fn a_success_on_another_device_resolves_nothing() {
         let r = found(&[agent(0, &failed(20, 10)), agent(device, &good(20, 12))]);
         let l = r.all(ERROR);
         assert_eq!(l.len(), 1);
-        l[0].standing
+        (l[0].standing, l[0].last_success.is_some())
     };
-    assert_eq!(of(0), Standing::Resolved);
-    assert_eq!(of(1), Standing::Active);
+    assert_eq!(of(0), (Standing::Resolved, true));
+    assert_eq!(of(1), (Standing::Active, false));
 }
 
 #[test]
@@ -152,6 +177,13 @@ fn a_success_with_the_same_name_on_another_device_resolves_nothing() {
         &line(20, "11:00:00", "job 7 DONE"),
     );
     assert_eq!(finding(&one, "T-JOB")["standing"], "resolved");
+    assert_eq!(finding(&two, "T-JOB")["standing"], "active");
+    // nor the other way round: the first device has the success
+    let [_, two] = both(
+        rule,
+        &line(20, "11:00:00", "job 7 DONE"),
+        &line(20, "10:00:00", "job 7 BROKE"),
+    );
     assert_eq!(finding(&two, "T-JOB")["standing"], "active");
 }
 

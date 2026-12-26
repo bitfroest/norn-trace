@@ -113,6 +113,7 @@
   <section id="timeline" class="view" hidden>
     <div class="filters"><select id="tl-kind" title="Key events: restarts, app attempts, remediation runs that changed something, MDM syncs, update installations, first and last hit of each finding"><option value="all">All entries</option><option value="key">Key events</option></select><input type="search" id="tl-search" placeholder="Filter timeline…"></div>
     <div id="restarts"></div>
+    <div id="chains" hidden></div>
     <div id="tl-note" class="muted"></div>
     <table class="grid"><thead><tr><th>Time</th><th id="tl-col-2">Severity</th><th id="tl-col-3">Source</th><th>Subject</th><th>Text</th></tr></thead><tbody id="tl-body"></tbody></table>
   </section>
