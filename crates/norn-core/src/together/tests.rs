@@ -708,13 +708,16 @@ fn who_signs_in_on_another_device_says_nothing() {
     let list = joint(&two(p.on(0)));
     assert_eq!(list[0].subject.as_deref(), Some(KIM));
     // nor does it end her session, or a start of Windows there
-    let p = Package::default().logon(KIM, -10).on(1).logoff(KIM, -5);
-    let mut p = two(p.entry("evtx:system", -4, "x", None).on(0));
-    let start = &mut p.events[0];
-    (start.component, start.thread) = ("Microsoft-Windows-Kernel-General".into(), "12".into());
-    assert!(!none(&p));
-    p.events[0].device = 0;
-    assert!(none(&p));
+    for (own, other) in [(0, 1), (1, 0)] {
+        let p = Package::default().on(own).logon(KIM, -10);
+        let p = p.on(other).logoff(KIM, -5);
+        let mut p = two(p.entry("evtx:system", -4, "x", None).on(own));
+        let start = &mut p.events[0];
+        (start.component, start.thread) = ("Microsoft-Windows-Kernel-General".into(), "12".into());
+        assert!(!none(&p), "{own}");
+        p.events[0].device = own;
+        assert!(none(&p), "{own}");
+    }
 }
 
 #[test]
