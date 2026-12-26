@@ -1437,7 +1437,7 @@ pub fn add_remediation_accounts(flows: &mut [Flow], list: &[crate::remediations:
     for f in each.filter(|f| f.kind == "remediation") {
         f.execution = list
             .iter()
-            .find(|x| x.id == f.id)
+            .find(|x| x.id == f.id && x.device == f.device)
             .map(|x| x.execution.clone());
     }
 }

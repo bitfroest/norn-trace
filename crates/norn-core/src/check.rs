@@ -177,7 +177,7 @@ fn repeated(r: &Report) -> Vec<String> {
     // an app is there once for each device
     let one = String::new();
     let ids = (r.flows.iter().map(|f| ("flow", &f.id, &f.device_name)))
-        .chain((r.remediations.iter()).map(|x| ("remediation", &x.id, &one)))
+        .chain((r.remediations.iter()).map(|x| ("remediation", &x.id, &x.device_name)))
         .chain((r.device.iter()).map(|(k, _)| ("device state", k, &one)));
     let mut seen = HashSet::new();
     for x in ids {

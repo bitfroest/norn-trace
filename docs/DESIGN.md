@@ -130,8 +130,9 @@ needs a reason in its pull request.
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
      and restarts. `Flow::on` gives an app as one device had it. The states and
      results the registry stores belong to the device of their file and are compared
-     only with its logs. Still over all devices: the runs of remediations and the groups
-     of a rule with `together`.
+     only with its logs. A remediation has an entry for each device too, with the runs,
+     scripts and stored results of that device; only the name of a policy counts for
+     all. Still over all devices: the groups of a rule with `together`.
    - The list of apps and scripts has an entry for each device (`of_each_device`), not
      one with several outcomes. An entry is a whole: outcome, standing, attempts,
      account and last exit code belong together, and everything that lists or counts
@@ -496,6 +497,9 @@ What the client keeps, and what `remediations.rs` reads:
   True|False`; the detection afterwards has its exit code only in `[HS] Returned
   exitcode from child process is N`. After a remediation script with another exit
   code than 0 the IME runs no detection.
+- The entries of two devices are read apart (`remediations::build`): both write the
+  same policy to a file of the same name, often in the same thread and minute. A
+  sidecar file (script, registry) belongs to the device of its package.
 - A run ends with its result or when the runner goes on (`inspect … schedule`,
   `Runner`, `starting to send report`). Later lines of the thread belong to no
   run. The `new result = {…}` lines of all policies follow after the last run;

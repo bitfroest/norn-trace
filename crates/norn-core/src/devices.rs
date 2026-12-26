@@ -78,6 +78,25 @@ struct Device {
 }
 
 impl Devices {
+    /// The device a file of this input belongs to that is not in the list of files, by
+    /// the folder it has in common with one of them. An input without any is a device
+    /// of its own.
+    pub fn beside(&mut self, files: &[BundleFile], input: &InputPart, path: &str) -> u32 {
+        let near = |i: &usize| folder([path, files[*i].path.as_str()].into_iter());
+        // of several the first one
+        if let Some(i) = input.files.clone().rev().max_by_key(near) {
+            return self.of[i];
+        }
+        let place = input.path.replace('\\', "/");
+        let known = self.list.iter().position(|d| d.place == place);
+        let k = known.unwrap_or_else(|| {
+            let names = Names::default();
+            self.list.push(Device { names, place });
+            self.list.len() - 1
+        });
+        k as u32
+    }
+
     /// The names that tell the devices apart, with the kind the masker knows them by;
     /// none if there is only one.
     pub fn literals(&self) -> Vec<(String, String)> {

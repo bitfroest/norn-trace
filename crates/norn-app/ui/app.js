@@ -775,7 +775,7 @@ function remHtml(x, i) {
     ${texts}${errs}${scripts}${reg}
     <div><button class="rem-tl" data-rem-i="${i}" title="Show the timeline lines of this remediation">Timeline (${x.events.length} lines)</button>${x.last_event != null ? ` <button class="rem-log" data-event="${x.last_event}" title="Open the start of the last run in the Logs view">Last run in Logs</button>` : ""}</div>
   </div>`;
-  return fold("rem:" + x.id, REM_BAD[x.state] === "b", `<span class="badge ${REM_BAD[x.state] || ""}">${esc(x.state)}</span><b>${esc(label)}</b><span class="muted">${esc(d)} → ${esc(r)} → ${esc(p)}${x.result_run ? " · " + esc(x.result_run) : ""} · problem present: ${remProblem(x)}</span>`, body, "flow");
+  return fold("rem:" + x.id + (x.device || ""), REM_BAD[x.state] === "b", `<span class="badge ${REM_BAD[x.state] || ""}">${esc(x.state)}</span><b>${esc(label)}</b><span class="muted">${x.device ? `on ${esc(x.device)} · ` : ""}${esc(d)} → ${esc(r)} → ${esc(p)}${x.result_run ? " · " + esc(x.result_run) : ""} · problem present: ${remProblem(x)}</span>`, body, "flow");
 }
 function renderRemediations() {
   const list = report.remediations || [];

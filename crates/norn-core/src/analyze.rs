@@ -330,7 +330,9 @@ fn add_hints(
     let hint = |f: &mut crate::model::Flow| {
         let (text, source) = match f.kind.as_str() {
             "remediation" => {
-                let x = remediations.iter().find(|x| x.id == f.id);
+                let own =
+                    |x: &&crate::remediations::Remediation| x.id == f.id && x.device == f.device;
+                let x = remediations.iter().find(own);
                 (x.and_then(|x| x.script_log.as_ref()), "transcript")
             }
             "script" => (scripts.get(&f.id), "transcript"),
@@ -414,7 +416,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut etl_agg = EtlAggregate::default();
     let mut apps: Vec<crate::state::AppState> = Vec::new();
     let mut os: Vec<crate::state::OsFact> = Vec::new();
-    let mut sidecar: Vec<parse::reg::RegValue> = Vec::new();
+    // with the device
+    let mut sidecar: Vec<(u32, parse::reg::RegValue)> = Vec::new();
     // names files are read first: a wrong path fails before the long parse
     let mut names_file: BTreeMap<String, String> = BTreeMap::new();
     for p in &opts.names {
@@ -566,7 +569,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
                 p.reg
                     .iter()
                     .filter(|v| v.key.contains("SideCarPolicies"))
-                    .cloned(),
+                    .map(|v| (n as u32, v.clone())),
             );
             registry_facts(&p.reg, &f.path, &mut all, &mut installed);
             facts.extend(crate::coords::from_reg(&p.reg, &f.path));
@@ -716,12 +719,20 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         ..Default::default()
     };
     drop(noted);
-    let devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
+    let mut devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
     for e in all.iter_mut() {
         e.device = devices.of[e.device as usize];
     }
     for a in apps.iter_mut() {
         a.device = devices.of[a.device as usize];
+    }
+    for (device, _) in sidecar.iter_mut() {
+        *device = devices.of[*device as usize];
+    }
+    let mut scripts = Vec::new();
+    for x in &bundle.inputs {
+        let own = bundle.scripts[x.scripts.clone()].iter();
+        scripts.extend(own.map(|s| (devices.beside(&bundle.files, x, &s.0), s)));
     }
     phase("collect results", &mut t);
     crate::progress::report(&opts.progress, "time", 0, 1);
@@ -894,7 +905,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
 
     // rules
     // before the rules: they can ask who ran a script
-    let remediations = crate::remediations::build(&events, &sidecar, &bundle.scripts, &fr.names);
+    let stored: Vec<_> = sidecar.iter().map(|(device, v)| (*device, v)).collect();
+    let remediations = crate::remediations::build(&events, &stored, &scripts, &fr.names);
     flows::add_remediation_accounts(&mut fr.flows, &remediations);
     add_hints(&mut fr.flows, &events, &remediations);
     fr.accounts.add_remediations(&remediations);
@@ -1531,14 +1543,17 @@ pub(crate) fn remediation_hits(
         let Some(rule) = rule_index(rules, det) else {
             continue;
         };
+        let on = |ev: &[usize]| ev.first().map(|&i| events[i].device);
+        let device = on(&ev);
         let last = list
             .iter()
-            .find(|r| subject.as_deref() == Some(r.id.as_str()));
+            .find(|r| subject.as_deref() == Some(r.id.as_str()) && Some(r.device) == device);
         // a remediation with a finding of its own: one finding per script
         if det == "script_stderr" && subject.is_some() {
             let own = hits
                 .iter_mut()
-                .find(|h| h.subject == subject && covers_stderr(rules, h, &ev));
+                .filter(|h| h.subject == subject && on(&h.events) == device)
+                .find(|h| covers_stderr(rules, h, &ev));
             if let Some(h) = own {
                 if h.note.is_empty() {
                     h.note = rules[h.rule].def.reason.clone();

@@ -324,7 +324,7 @@ fn remediations(a: &Analysis, out: &mut Vec<Happened>) {
             out.push(Happened {
                 kind: Kind::Remediation,
                 event,
-                key: Some(r.id.clone()),
+                key: Some(format!("{} {}", r.device, r.id)),
                 subject: Some(a.subject_label(&r.id)),
                 outcome,
                 text: match x.state.as_str() {

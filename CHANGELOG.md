@@ -354,6 +354,12 @@
   registry of one device keeps contradicted the attempts of the same app on another,
   or stood at them as their result. The tables of the stored states name the device
   where there are several (`apps[].device` in JSON).
+- **Remediations have an entry for each device** (#148). A policy had one list of runs
+  for all devices of an analysis: a compliant run on one hid the failed remediation on
+  another, runs at the same time could take each other's lines, and scripts and stored
+  results went to whichever device had runs. State, runs, scripts, results and the
+  errors of `AgentExecutor.log` now stay with their device (`remediations[].device` in
+  JSON). The name of a policy is still taken from any of them.
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

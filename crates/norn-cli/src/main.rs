@@ -446,7 +446,14 @@ fn run_analyze(
             .iter()
             .filter(|x| norn_core::remediations::state_rank(&x.state) < 2)
         {
-            println!("  [{}] {} ({}) – {}", x.state, x.label(), x.id, x.reason);
+            let on = render::on_device(&x.device_name);
+            println!(
+                "  [{}] {} ({}){on} – {}",
+                x.state,
+                x.label(),
+                x.id,
+                x.reason
+            );
         }
         let named = |f: &&norn_core::model::Finding| {
             let blocker = f.severity == norn_core::model::Severity::Blocker;

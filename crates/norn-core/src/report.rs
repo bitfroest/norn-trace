@@ -1150,6 +1150,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 let m = |s: &str| crate::later::finish(&m(s));
                 let mo = |o: &Option<String>| o.as_ref().map(|v| m(v));
                 let mut r = crate::remediations::Remediation {
+                    device_name: device(x.device),
                     name: mo(&x.name),
                     script_log: x.script_log.as_ref().map(|v| ms(v)),
                     execution: ExecContext {

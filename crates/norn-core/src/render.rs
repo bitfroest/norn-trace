@@ -1002,7 +1002,12 @@ fn md_remediations(o: &mut String, r: &Report) {
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             x.state,
             problem_text(x),
-            md_text(&format!("{} ({})", x.label(), x.id)),
+            md_text(&format!(
+                "{} ({}){}",
+                x.label(),
+                x.id,
+                on_device(&x.device_name)
+            )),
             x.versions.join(", "),
             x.execution.label(),
             x.runs,
@@ -1020,9 +1025,10 @@ fn md_remediations(o: &mut String, r: &Report) {
     {
         let _ = writeln!(
             o,
-            "### {} – {}
+            "### {}{} – {}
 ",
             md_text(&x.label()),
+            md_text(&on_device(&x.device_name)),
             x.state
         );
         let _ = writeln!(o, "- Policy: `{}` · {}", x.id, md_text(&x.reason));
@@ -2515,7 +2521,7 @@ fn html_remediations(o: &mut String, r: &Report) {
             esc(&x.state),
             problem_text(x),
             esc(&x.label()),
-            esc(&x.id),
+            esc(&(x.id.clone() + &on_device(&x.device_name))),
             esc(&x.versions.join(", ")),
             esc(&x.execution.label()),
             x.runs,

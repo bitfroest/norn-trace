@@ -70,6 +70,12 @@ pub struct ScriptFile {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Remediation {
     pub id: String,
+    /// The device it ran on ([`crate::devices`]).
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name; "" with one device in the input. Filled by the report.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     pub name: Option<String>,
     /// log | names file | registry
     pub name_source: Option<String>,
@@ -409,12 +415,11 @@ fn is_timeout(line: &str) -> bool {
     r.timeout.is_match(line) && !r.no_timeout.is_match(line)
 }
 
-/// One log over its rotated files, and the thread: the lines of one run.
+/// One log over its rotated files, and the thread: the lines of one run. The logs of
+/// two devices can have the same path.
 fn log_key(e: &Event) -> (String, String) {
-    (
-        re().rotated.replace(&e.file, "$1").to_lowercase(),
-        e.thread.clone(),
-    )
+    let log = re().rotated.replace(&e.file, "$1").to_lowercase();
+    (format!("{}/{log}", e.device), e.thread.clone())
 }
 
 /// `RunAsAccount` of a result: 1 system, 2 user (the same policies write
@@ -471,7 +476,7 @@ fn agent_runs(events: &[Event]) -> Vec<AgentRun> {
         let line = e.first_line();
         let key = log_key(e);
         let names_script = r.agent_arg.is_match(line);
-        let in_file = (e.file.clone(), e.thread.clone());
+        let in_file = (format!("{}/{}", e.device, e.file), e.thread.clone());
         if r.agent_start.is_match(line) {
             starting.insert(in_file.clone(), Default::default());
         }
@@ -815,10 +820,17 @@ fn set_context(r: &mut Remediation, v: &str) {
     r.context = Some(c.to_string());
 }
 
-fn entry<'a>(out: &'a mut BTreeMap<String, Remediation>, id: &str) -> &'a mut Remediation {
+fn entry<'a>(
+    out: &'a mut BTreeMap<(u32, String), Remediation>,
+    device: u32,
+    id: &str,
+) -> &'a mut Remediation {
     let id = id.to_lowercase();
-    out.entry(id.clone())
-        .or_insert_with(|| Remediation::new(&id))
+    out.entry((device, id.clone()))
+        .or_insert_with(|| Remediation {
+            device,
+            ..Remediation::new(&id)
+        })
 }
 
 fn set_log_name(r: &mut Remediation, n: &str) {
@@ -835,16 +847,17 @@ fn add_version(r: &mut Remediation, v: &str) {
 }
 
 /// Build the remediation summaries from the events (HealthScripts and [HS]
-/// lines), registry values and cached scripts. `names` are names known from
-/// other sources (logs); a names file is applied later with [`apply_names`].
+/// lines), registry values and cached scripts, for each device its own. `names` are
+/// names known from other sources (logs); a names file is applied later with
+/// [`apply_names`].
 pub fn build(
     events: &[Event],
-    reg: &[RegValue],
-    scripts: &[(String, Vec<u8>)],
+    reg: &[(u32, &RegValue)],
+    scripts: &[(u32, &(String, Vec<u8>))],
     names: &BTreeMap<String, String>,
 ) -> Vec<Remediation> {
     let r = re();
-    let mut out: BTreeMap<String, Remediation> = BTreeMap::new();
+    let mut out: BTreeMap<(u32, String), Remediation> = BTreeMap::new();
     let agent: HashMap<String, AgentRun> = agent_runs(events)
         .into_iter()
         .filter(|a| !a.unsure)
@@ -863,13 +876,13 @@ pub fn build(
         }
         // names and versions may sit in any [HS] line (JSON fragments)
         for c in r.name_after.captures_iter(m) {
-            set_log_name(entry(&mut out, &c[1]), &c[2]);
+            set_log_name(entry(&mut out, e.device, &c[1]), &c[2]);
         }
         for c in r.name_before.captures_iter(m) {
-            set_log_name(entry(&mut out, &c[2]), &c[1]);
+            set_log_name(entry(&mut out, e.device, &c[2]), &c[1]);
         }
         for c in r.version_path.captures_iter(m) {
-            add_version(entry(&mut out, &c[1]), &c[2]);
+            add_version(entry(&mut out, e.device, &c[1]), &c[2]);
         }
 
         // results are written for all policies after the last run: each one
@@ -883,7 +896,7 @@ pub fn build(
                 let Some(id) = id.filter(|i| is_guid(i)) else {
                     continue;
                 };
-                let rem = entry(&mut out, &id);
+                let rem = entry(&mut out, e.device, &id);
                 if rem.events.last() != Some(&e.idx) {
                     rem.events.push(e.idx);
                 }
@@ -910,7 +923,7 @@ pub fn build(
         let run_start = r.run_start.captures(first).map(|c| c[1].to_lowercase());
         let script_start = r.script_start.captures(first).map(|c| c[1].to_lowercase());
         if let Some(id) = run_start.clone().or_else(|| script_start.clone()) {
-            let rem = entry(&mut out, &id);
+            let rem = entry(&mut out, e.device, &id);
             let goes_on = run_start.is_none()
                 && open.get(&key) == Some(&id)
                 && rem.run_list.last().is_some_and(|x| {
@@ -952,7 +965,7 @@ pub fn build(
             // the start of the run is not in the log
             (_, Some(c)) => {
                 let id = c[1].to_lowercase();
-                let rem = entry(&mut out, &id);
+                let rem = entry(&mut out, e.device, &id);
                 rem.first_event.get_or_insert(e.idx);
                 rem.last_event = Some(e.idx);
                 rem.runs += 1;
@@ -973,7 +986,7 @@ pub fn build(
             }
             (None, None) => continue,
         };
-        let rem = entry(&mut out, &id);
+        let rem = entry(&mut out, e.device, &id);
         if rem.events.last() != Some(&e.idx) {
             rem.events.push(e.idx);
         }
@@ -1105,7 +1118,7 @@ pub fn build(
     }
 
     // registry: last reported results (Reports) and execution state
-    for v in reg {
+    for &(device, v) in reg {
         let Some(c) = r.reg_key.captures(&v.key) else {
             continue;
         };
@@ -1124,11 +1137,11 @@ pub fn build(
             .iter()
             .any(|k| find_key(j, k).is_some())
         });
-        if !out.contains_key(&id) && !is_remediation_json {
+        if !out.contains_key(&(device, id.clone())) && !is_remediation_json {
             // a platform script (same registry tree) or nothing remediation-specific
             continue;
         }
-        let rem = entry(&mut out, &id);
+        let rem = entry(&mut out, device, &id);
         if rem.context.is_none() {
             set_context(
                 rem,
@@ -1157,13 +1170,13 @@ pub fn build(
     }
 
     // cached scripts
-    for (path, data) in scripts {
+    for &(device, (path, data)) in scripts {
         let Some(c) = r.script_path.captures(path) else {
             continue;
         };
         let id = c[1].to_lowercase();
         // scripts of policies without any other trace still form an entry
-        let rem = entry(&mut out, &id);
+        let rem = entry(&mut out, device, &id);
         add_version(rem, &c[2]);
         let sf = script_file(path, &c[2], &c[3], data);
         if !rem.scripts.contains(&sf) {
@@ -1172,9 +1185,12 @@ pub fn build(
     }
 
     let mut list: Vec<Remediation> = out.into_values().collect();
+    // a policy has one name, whichever device has the line with it
+    let named = (list.iter()).filter_map(|x| Some((x.id.clone(), x.name.clone()?)));
+    let named: HashMap<String, String> = named.collect();
     for rem in list.iter_mut() {
         if rem.name.is_none() {
-            if let Some(n) = names.get(&rem.id) {
+            if let Some(n) = named.get(&rem.id).or_else(|| names.get(&rem.id)) {
                 rem.name = Some(n.clone());
                 rem.name_source = Some("log".into());
             }
@@ -1533,7 +1549,8 @@ pub fn detector_hits(
             out.push(("remediation_failed_before", id, before));
         }
     }
-    let mut std: BTreeMap<(&'static str, Option<String>), Vec<usize>> = BTreeMap::new();
+    // by device
+    let mut std: BTreeMap<(u32, &'static str, Option<String>), Vec<usize>> = BTreeMap::new();
     for a in agent_runs(events) {
         let Some(e) = a.stderr else { continue };
         let det = if a.exit == Some(0) {
@@ -1542,9 +1559,10 @@ pub fn detector_hits(
             "script_stderr"
         };
         let id = a.id.filter(|_| !a.unsure);
-        std.entry((det, id)).or_default().push(e);
+        let device = events.get(e).map_or(0, |e| e.device);
+        std.entry((device, det, id)).or_default().push(e);
     }
-    out.extend(std.into_iter().map(|((d, i), v)| (d, i, v)));
+    out.extend(std.into_iter().map(|((_, d, i), v)| (d, i, v)));
     out
 }
 
@@ -1731,6 +1749,10 @@ pub fn apply_names(list: &mut [Remediation], names: &BTreeMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn on_one<T>(list: &[T]) -> Vec<(u32, &T)> {
+        list.iter().map(|x| (0, x)).collect()
+    }
     use crate::parse::cmtrace;
 
     const P1: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -1940,7 +1962,7 @@ mod tests {
                 line: 2,
             },
         ];
-        let l = build(&[], &reg, &[], &BTreeMap::new());
+        let l = super::build(&[], &on_one(&reg), &[], &BTreeMap::new());
         assert_eq!(l.len(), 1);
         let r = &l[0];
         assert_eq!(r.context.as_deref(), Some("system"));
@@ -1975,10 +1997,10 @@ mod tests {
         let l = build(
             &[],
             &[],
-            &[
+            &on_one(&[
                 (path.clone(), body),
                 (rem_path, b"Start-Service Spooler".to_vec()),
-            ],
+            ]),
             &BTreeMap::new(),
         );
         let r = &l[0];

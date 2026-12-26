@@ -349,12 +349,13 @@ const tests = {
     eq("a finding without groups", findingFacts(report.findings[1]).includes("- "), false);
     return bad;
   } },
-  "an app names its device where there are several": { run: async () => {
+  "an app and a remediation name their device where there are several": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
     const flow = (outcome, more) => ({ id: "app", name: "Reader", kind: "win32", outcome, last_exit_code: 0, steps: [], ...more });
     const open = MOCK.cmds.open_paths;
-    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), flows: [flow("Failed", { device: "<b>one</b>" }), flow("Installed", { device: "two" }), flow("Detected")] });
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), flows: [flow("Failed", { device: "<b>one</b>" }), flow("Installed", { device: "two" }), flow("Detected")],
+      remediations: ["one", "two", undefined].map((device) => ({ id: "22222222-aaaa", device, state: "compliant", reason: "", versions: [], execution: { account: "system" }, runs: 1, history: [], run_list: [], events: [] })) });
     await load("a.zip");
     await view("findings");
     MOCK.cmds.open_paths = open;
@@ -364,6 +365,10 @@ const tests = {
     eq("list", cards.map((c) => c.querySelector("summary > .muted").textContent), ["win32 · on <b>one</b> · 0 steps · Exit 0", "win32 · on two · 0 steps · Exit 0", "win32 · 0 steps · Exit 0"]);
     // one that is opened does not open the other
     eq("keys", new Set(cards.map((c) => c.dataset.k)).size, 3);
+    await view("remediations");
+    const rem = [...document.querySelectorAll("#rem-list details.flow")];
+    eq("remediations", rem.map((c) => c.querySelector("summary > .muted").textContent.split("–")[0]), ["on one · ", "on two · ", ""]);
+    eq("their keys", new Set(rem.map((c) => c.dataset.k)).size, 3);
     return bad;
   } },
   "one file dialog at a time, the window goes on": { run: async () => {

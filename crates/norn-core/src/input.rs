@@ -395,9 +395,10 @@ pub struct InputPart {
     /// Path as given.
     pub path: String,
     pub folder: bool,
-    /// Ranges of `Bundle::files` and `Bundle::gaps`.
+    /// Ranges of `Bundle::files`, `Bundle::gaps` and `Bundle::scripts`.
     pub files: std::ops::Range<usize>,
     pub gaps: std::ops::Range<usize>,
+    pub scripts: std::ops::Range<usize>,
     /// Files in it that are of no known kind.
     pub skipped: usize,
 }
@@ -693,6 +694,7 @@ pub fn collect_into(
             return Err(format!("input not found: {}", p.display()));
         }
         let (files, gaps, skipped) = (b.files.len(), b.gaps.len(), b.skipped);
+        let scripts = b.scripts.len();
         if p.is_dir() {
             walk_dir(p, p, &mut b);
         } else {
@@ -707,6 +709,7 @@ pub fn collect_into(
             folder: p.is_dir(),
             files: files..b.files.len(),
             gaps: gaps..b.gaps.len(),
+            scripts: scripts..b.scripts.len(),
             skipped: b.skipped - skipped,
         });
     }

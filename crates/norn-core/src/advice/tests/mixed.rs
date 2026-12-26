@@ -245,3 +245,130 @@ fn a_registry_of_the_same_device_in_another_package_counts() {
     }
     assert_eq!(differs(&read(&[log(), reg("PC-2")])), 0);
 }
+
+// ---- remediations
+
+const POLICY: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+const HS: &str = "Logs/IME/HealthScripts.log";
+const HS_OLD: &str = "Logs/IME/HealthScripts-20261220-100000.log";
+
+/// One run of the policy: compliant, or the remediation did not help.
+fn check(hour: u32, compliant: bool) -> String {
+    let (code, found) = if compliant { (0, "True") } else { (1, "False") };
+    let mut lines = vec![
+        format!("[HS] ProcessScript PolicyId: {POLICY}"),
+        format!("[HS] Processing policy with id = {POLICY}"),
+        format!("[HS] exit code of the script is {code}"),
+        format!(
+            "[HS] the pre-remdiation detection script compliance result for {POLICY} is {found}"
+        ),
+    ];
+    if !compliant {
+        lines.push(format!("[HS] Processing policy with id = {POLICY}"));
+        lines.push("[HS] remediation script exit code is 1".into());
+    }
+    let one = |(i, m): (usize, &String)| line(20, &format!("{hour}:00:0{i}"), m);
+    lines.iter().enumerate().map(one).collect()
+}
+
+#[test]
+fn a_remediation_that_works_on_one_device_still_fails_on_the_other() {
+    let (old, new) = ((HS_OLD, check(10, false)), (HS, check(12, true)));
+    let of = ["state", "device", "runs"];
+    let [one, two] = both(old.clone(), new.clone());
+    assert_eq!(
+        fields(&one, "remediations", &of),
+        [["compliant", "null", "2"]]
+    );
+    let want = [
+        ["compliant", "d1.zip", "1"],
+        ["remediation failed", "d0.zip", "1"],
+    ];
+    assert_eq!(fields(&two, "remediations", &of), want);
+    // the failure is no history: it is a finding of the last run
+    let rules = |r: &Value| {
+        let mut l: Vec<String> = (list(r, "findings").iter())
+            .filter(|f| f["subject"].as_str().is_some_and(|s| s.contains(POLICY)))
+            .map(|f| f["standing"].to_string())
+            .collect();
+        l.sort();
+        l
+    };
+    assert_eq!(rules(&one), ["\"resolved\""]);
+    assert_eq!(rules(&two), ["\"active\""]);
+    // the list of flows says the same
+    let of = ["outcome", "device"];
+    let want = [["Compliant", "d1.zip"], ["Not remediated", "d0.zip"]];
+    assert_eq!(fields(&two, "flows", &of), want);
+    // the other way round nothing but the packages changes
+    let r = read(&[vec![new], vec![old]]);
+    let want = [["Compliant", "d0.zip"], ["Not remediated", "d1.zip"]];
+    assert_eq!(fields(&r, "flows", &of), want);
+}
+
+#[test]
+fn runs_at_the_same_time_on_two_devices_are_not_mixed() {
+    // the same path, the same thread, the same seconds
+    let (a, b) = (vec![(HS, check(10, false))], vec![(HS, check(10, true))]);
+    for inputs in [[a.clone(), b.clone()], [b, a]] {
+        let r = unmasked(&inputs);
+        let mut got: Vec<(&str, usize)> = (r.remediations.iter())
+            .map(|x| (x.state.as_str(), x.runs))
+            .collect();
+        got.sort();
+        assert_eq!(got, [("compliant", 1), ("remediation failed", 1)]);
+        assert!(r.remediations.iter().all(|x| x.run_list.len() == 1));
+    }
+}
+
+#[test]
+fn the_runs_of_two_packages_of_one_device_are_one_list() {
+    let a = || named("PC-1", vec![(HS_OLD, check(10, false))]);
+    let b = |host| named(host, vec![(HS, check(12, true))]);
+    for inputs in [[a(), b("PC-1")], [b("PC-1"), a()]] {
+        let got = read(&inputs);
+        assert_eq!(
+            fields(&got, "remediations", &["state", "runs"]),
+            [["compliant", "2"]]
+        );
+    }
+    let two = unmasked(&[a(), b("PC-2")]);
+    assert_eq!(two.remediations.len(), 2);
+    assert_eq!(two.remediations[0].device_name, "PC-1");
+    use crate::render::{html, llm, markdown};
+    for text in [markdown(&two), html(&two), llm(&two)] {
+        assert!(text.contains("on PC-1") && text.contains("on PC-2"));
+    }
+}
+
+#[test]
+fn a_stored_result_and_a_cached_script_stay_with_their_device() {
+    const USER: &str = "00000000-0000-0000-0000-000000000000";
+    let result =
+        "{\\\"RemediationStatus\\\":3,\\\"RemediationScriptErrorDetails\\\":\\\"denied\\\"}";
+    let reg = || {
+        format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\SideCarPolicies\\Scripts\\Reports\\{USER}\\{POLICY}\\Result]\r\n\"Result\"=\"{result}\"\r\n")
+    };
+    let script: &str =
+        "Windows/IMECache/HealthScripts/22222222-aaaa-4bbb-8ccc-000000000002_1/detect.ps1";
+    let log = || vec![(HS, check(12, true))];
+    let more = || vec![(REG, reg()), (script, "exit 0".to_string())];
+    let has = |r: &crate::report::Report| -> Vec<(bool, usize)> {
+        let of = |x: &crate::remediations::Remediation| (x.runs == 1, x.scripts.len());
+        let mut l: Vec<_> = r.remediations.iter().map(of).collect();
+        l.sort();
+        l
+    };
+    let one = unmasked(&[[log(), more()].concat()]);
+    assert_eq!(has(&one), [(true, 1)]);
+    assert!(one.remediations[0].remediate_error.is_some());
+    for inputs in [vec![log(), more()], vec![more(), log()]] {
+        let two = unmasked(&inputs);
+        assert_eq!(has(&two), [(false, 1), (true, 0)]);
+        let ran = two.remediations.iter().find(|x| x.runs == 1).unwrap();
+        assert_eq!(ran.remediate_error, None);
+    }
+    // a package with nothing but the script
+    let two = unmasked(&[log(), vec![(script, "exit 0".to_string())]]);
+    assert_eq!(has(&two), [(false, 1), (true, 0)]);
+}
