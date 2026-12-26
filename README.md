@@ -373,6 +373,18 @@ at most ~190 KB) contain:
   window list 20 answers per question, the command line and the handoff 10 of those
   where sources disagree, and each every one that stands for a contradiction; the JSON
   report has all (`questions`).
+- **Failure chains**: the same steps in the same order in two attempts or more of one
+  app, or two installations of one update, with the number of attempts, the first and
+  the last one. A step is an entry a rule reports. This is an order that was observed,
+  not a cause. Other devices, users, accounts, revisions and clocks are never put
+  together; an attempt that is not in the logs as a whole is not compared and counted.
+  Five are listed in the handoff and on the command line, 20 in the Markdown report. The
+  JSON report has all of them as `chains`: `number`, `kind` (`app`, `update`), `subject`,
+  `context`, `steps` (`rules`, `text`, `count`), `result`, `runs`, `first`, `last`,
+  `time_basis`, `other_runs`, `not_compared`, `run_list` (the newest ten: `number`,
+  `start`, `events`), `runs_left_out`, and the lines of the other reports as `head`,
+  `order` and `note`. A row of `timeline` that is a step has `chain` with the number of
+  the `chain`, the `run` and the `step`.
 - **Needs investigation**: at most five of the unmatched errors, each with two
   independent signs that a look is worth it: still active in the last 24 hours of
   the package, connected with an app, an update or the sign-in that failed,

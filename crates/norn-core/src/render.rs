@@ -2,6 +2,7 @@
 
 use crate::action::{overview_text, Counted, Group, Need};
 use crate::assess::Standing;
+use crate::chains;
 use crate::contradict;
 use crate::investigate;
 use crate::keyevents::{KeyEvent, Outcome};
@@ -190,6 +191,7 @@ pub fn markdown(r: &Report) -> String {
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, usize::MAX, usize::MAX);
     md_key_events(&mut o, r);
+    md_chains(&mut o, r, chains::LISTED);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);
@@ -893,6 +895,26 @@ fn md_key_events(o: &mut String, r: &Report) {
     let _ = writeln!(o);
 }
 
+/// `max`: chains listed; the others are counted.
+fn md_chains(o: &mut String, r: &Report, max: usize) {
+    if r.chains.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## {}\n\n{}\n", chains::TITLE, chains::INTRO);
+    for c in r.chains.iter().take(max) {
+        let _ = writeln!(o, "- **{}. {}**", c.number, md_text(&c.head));
+        if !c.context.is_empty() {
+            let _ = writeln!(o, "  - {}", md_text(&c.context));
+        }
+        let _ = writeln!(o, "  - {}", md_text(&c.order));
+        let _ = writeln!(o, "  - {}", c.note);
+    }
+    if r.chains.len() > max {
+        let _ = writeln!(o, "- {}", chains::left_out(r.chains.len() - max));
+    }
+    let _ = writeln!(o);
+}
+
 fn html_key_events(o: &mut String, r: &Report) {
     if r.key_events.is_empty() {
         return;
@@ -1301,6 +1323,7 @@ pub fn llm(r: &Report) -> String {
     md_questions(&mut o, r, questions::LISTED_SHORT, true);
     md_contradictions(&mut o, r);
     md_restarts(&mut o, r, LLM_RESTARTS, LLM_UPDATES);
+    md_chains(&mut o, r, chains::LISTED_SHORT);
     md_failed_flows(&mut o, r);
     md_attempts(&mut o, r);
     md_state(&mut o, r);

@@ -630,7 +630,7 @@ fn setting(e: &Event) -> Option<Setting> {
 
 /// Whether paths of several inputs differ: those of the files in a folder start below
 /// it, and two archives can have the same name.
-fn apart(inputs: &[std::path::PathBuf]) -> bool {
+pub(crate) fn apart(inputs: &[std::path::PathBuf]) -> bool {
     let names: BTreeSet<_> = inputs.iter().filter_map(|p| p.file_name()).collect();
     inputs.len() == 1 || names.len() == inputs.len() && !inputs.iter().any(|p| p.is_dir())
 }

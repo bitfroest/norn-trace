@@ -245,6 +245,9 @@ pub struct TimelineRow {
     pub subject: Option<String>,
     pub text: String,
     pub rule: Option<String>,
+    /// The chain it is a step of, see [`Report::chains`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<crate::chains::ChainRef>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,6 +285,8 @@ pub struct Report {
     pub key_events: Vec<crate::keyevents::KeyEvent>,
     /// Rows of it that are not shown: installed updates first, then the oldest.
     pub key_events_left_out: usize,
+    /// The same steps in the same order in several attempts of one app or update.
+    pub chains: Vec<crate::chains::Chain>,
     /// Event-log errors no rule covers (grouped, nearest to a blocker first).
     pub unmatched_errors: crate::handoff::Unmatched,
     /// The few of them that are worth a look first. No findings: they are in no
@@ -855,6 +860,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     }
     let pmpc_label: std::collections::HashMap<usize, &String> =
         a.pmpc.labels.iter().map(|(i, l)| (*i, l)).collect();
+    let in_chain = crate::chains::places(&a.chains);
     let mut rows = Vec::new();
     let mut truncated = false;
     for e in &a.events {
@@ -890,6 +896,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
             text: crate::model::cut(&m(first_line(e.text(masked))), 400),
             rule: s.as_ref().map(|(_, id)| id.clone()),
+            chain: in_chain.get(&e.idx).copied(),
         });
     }
 
@@ -1101,6 +1108,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         timeline_truncated: truncated,
         key_events,
         key_events_left_out,
+        chains: crate::chains::report(a, &m),
         unmatched_errors,
         needs_investigation,
         apps: a

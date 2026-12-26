@@ -57,6 +57,12 @@ impl Users {
     pub fn is_one(&self) -> bool {
         self.lines.is_empty()
     }
+
+    /// The session a line of the app stands in; none with one user, or if no line
+    /// names it.
+    pub fn session(&self, event: usize) -> Option<&str> {
+        self.lines.get(&event).map(|s| &**s)
+    }
 }
 
 /// A user for whom the last attempt failed.

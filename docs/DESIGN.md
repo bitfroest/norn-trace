@@ -446,6 +446,49 @@ the name of the package and the user it ran as. If all of a series ended the sam
 way, that decides the rule; one way that is a series of its own goes before a
 mixture.
 
+## Failure chains (`chains.rs`)
+
+A chain is the same steps in the same order in several attempts. It says what was
+observed, never why: no wording of it names a cause, and it changes no finding.
+
+- **Subject.** Attempts of one app, or installations of one update. Patterns between
+  components without a common subject are not searched for: with enough entries some
+  repeat by chance. An enrollment has no chain. Its entries name neither an id they
+  share nor where one enrollment ends and the next begins, so the attempts would be a
+  guess. Remediations have their own list of runs and their own rule for repetition.
+- **Step.** An entry a rule reports, noise left out, with the code in it or the failed
+  action of the installer. The same rule with another code is another step. The
+  detectors for a missing detection and a restart in between count once, at their last
+  entry in the attempt. Other detectors are none: a finding about a series
+  depends on how many attempts there are, and would then make the chain it is part of.
+- **Repetition in an attempt.** The same step again right behind itself is one step
+  (`count` has the entries), as is an entry whose rules are all in the step before it, or
+  the other way round: two lines about one exit code. A step that comes back after
+  another one (A, B, A) is a new step. An order with it is not the one without it.
+- **Same moment.** Logs write seconds. Entries of one second in different files have no
+  known order and are one step together. Within a file the order of the lines counts; if
+  it is against the order of the times, the attempt is not compared.
+- **Two steps, two attempts** make a chain. One step has no order, and a repeated single
+  failure is a finding already (`repeats.rs`). Two attempts are enough because nothing is
+  concluded from the number, and the number is in the first line.
+- **Equal means equal.** All steps, their order, their codes and how the attempt ended.
+  An attempt with a step more or less, or in another order, is not part of the chain. It
+  is counted (`other_runs`) and not described as a variant: that a step is missing in the
+  log does not say that it did not happen.
+- **Never together:** another device (folder of the log of the agent), session, account,
+  revision, action, or clock (zone known or not). With several inputs whose paths can be
+  equal there are no chains at all. Where a package can hold several devices, the logs of
+  an attempt have to come from one archive and one folder below it.
+- **Not compared** (`not_compared`): an attempt whose state is unknown, whose log begins
+  with it or ends with it (unless it has the detection before or after, the first and the
+  last stage), that overlaps with another one of the app, whose user is not named although
+  there are several, or of an app with a reported entry without a time. Rotated copies are
+  merged before (`timeline::merge`), so they count once.
+- **Updates.** Windows says how an installation ended (events 19 and 20), but its start
+  is not kept. So one goes from the result before it to its own, over the entries that
+  name the same update, and the first one of each update is not compared.
+- **Cost.** One pass over the entries and a sort of the attempts per app.
+
 ## Remediations (IME HealthScripts)
 
 Series (`remediations/loops.rs`): a remediation with exit code 0 followed by a

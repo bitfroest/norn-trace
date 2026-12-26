@@ -234,6 +234,8 @@ pub struct Analysis {
     pub contradictions: Vec<crate::contradict::Found>,
     /// Questions several sources answer, and which one is followed.
     pub answers: Vec<crate::questions::Answer>,
+    /// The same steps in the same order in several attempts.
+    pub chains: Vec<crate::chains::Found>,
 }
 
 impl Analysis {
@@ -1010,6 +1012,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         contradictions: &contradictions,
     });
     phase("states", &mut t);
+    let chains = crate::chains::find(&crate::chains::Input {
+        rules: &rules,
+        events: &events,
+        hits: &hits,
+        flows: &fr.flows,
+        subject: &fr.subject,
+        attempts: &attempts,
+        apart: crate::advice::facts::apart(&opts.inputs),
+        hosts,
+    });
+    phase("chains", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);
     // read again later: it may be another text then, and has no address
     let no_secrets =
@@ -1066,6 +1079,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         facts: settings,
         contradictions,
         answers,
+        chains,
     };
     if !names_file.is_empty() {
         analysis.apply_names(&names_file);
