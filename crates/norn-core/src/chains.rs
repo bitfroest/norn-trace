@@ -758,7 +758,7 @@ fn chain(a: &Analysis, mask: &dyn Fn(&str) -> String, number: usize, f: &Found) 
 }
 
 /// The titles of the rules with what the entry adds. A title several rules share, or
-/// rules with the same code, are said once.
+/// rules with the same code, are said once, and so is a code a title names already.
 fn step_text(a: &Analysis, mask: &dyn Fn(&str) -> String, s: &Step) -> String {
     let mut by_detail: Vec<(&str, Vec<&str>)> = Vec::new();
     for (r, detail) in s {
@@ -769,10 +769,27 @@ fn step_text(a: &Analysis, mask: &dyn Fn(&str) -> String, s: &Step) -> String {
             None => by_detail.push((detail, vec![title])),
         }
     }
-    let one = |(detail, titles): (&str, Vec<&str>)| match detail {
-        "" => titles.join(" + "),
-        // masked first: a name that is cut in two is no longer found
-        d => format!("{} ({})", titles.join(" + "), cut(&mask(d), MAX_DETAIL)),
+    let one = |(detail, titles): (&str, Vec<&str>)| {
+        let named = |d: &str| {
+            let word = d.rsplit(' ').next().unwrap_or(d);
+            let is = |w: &str| w.eq_ignore_ascii_case(word);
+            let mut words = titles
+                .iter()
+                .flat_map(|t| t.split(|c: char| !c.is_ascii_alphanumeric()));
+            words.any(is)
+        };
+        // an action is said in any case: its name can be a common word
+        let known =
+            detail.is_empty() || !detail.starts_with("action ") && detail.split(", ").all(named);
+        match known {
+            true => titles.join(" + "),
+            // masked first: a name that is cut in two is no longer found
+            false => format!(
+                "{} ({})",
+                titles.join(" + "),
+                cut(&mask(detail), MAX_DETAIL)
+            ),
+        }
     };
     let all: Vec<String> = by_detail.into_iter().map(one).collect();
     all.join(" + ")
@@ -830,8 +847,10 @@ impl ChainRef {
 /// Behind the attempts a chain names.
 pub fn older(n: usize) -> String {
     match n {
-        1 => "1 older attempt is marked in the timeline.".into(),
-        n => format!("{n} older attempts are marked in the timeline."),
+        1 => "1 older attempt is not listed here. Its rows in the timeline are marked.".into(),
+        n => format!(
+            "{n} older attempts are not listed here. Their rows in the timeline are marked."
+        ),
     }
 }
 

@@ -2018,7 +2018,7 @@ details>summary{cursor:pointer;color:var(--ctx)}button{background:var(--card);co
 a{color:var(--ctx)}.code{font-family:ui-monospace,Consolas,monospace}
 .srcs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 4px}.src{display:inline-block;max-width:46em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font:11.5px/1.5 ui-monospace,Consolas,monospace;padding:0 6px;border-radius:4px;border:1px solid var(--line);background:var(--code);color:var(--fg);cursor:help}
 .chain{background:var(--card);border:1px solid var(--line);border-left:5px double var(--ctx);border-radius:8px;padding:8px 12px;margin:8px 0;overflow-wrap:anywhere}.chain a{display:inline-block;margin-right:8px}.chain:target,tr:target{outline:2px solid var(--ctx);outline-offset:-2px}
-tr.ch>td:first-child{border-left:5px double var(--ctx)}.chn{font-size:11px;white-space:nowrap}
+tr.ch>td:first-child{border-left:5px double var(--ctx)}.chn{display:block;width:0;min-width:100%;font-size:11px;line-height:1.2}
 tr.old td{color:var(--mut)}td.nw{white-space:nowrap}
 @media (max-width:700px){main{padding:14px}table:not(.stack){display:block;overflow-x:auto}table.stack td:empty{display:none!important}table.stack tr:first-child{display:none}table.stack tr{display:block;border-bottom:1px solid var(--line);padding:6px 0}table.stack td{display:flex;gap:8px;border:0;padding:1px 0;overflow-wrap:anywhere}table.stack td::before{content:attr(data-l);flex:0 0 92px;color:var(--mut);font:12px/1.6 system-ui,sans-serif}}
 .src.evtx{border-color:var(--ctx)}.src.etl{border-color:var(--wrn)}@media(max-width:700px){.src{white-space:normal}}
@@ -2348,16 +2348,17 @@ pub fn html(r: &Report) -> String {
     for row in &r.timeline {
         let _ = write!(
             o,
-            "<tr id=\"ev-{}\"{} data-sev=\"{}\"><td class=\"muted\">{}</td><td class=\"kind\"><span class=\"sev {}\">{}</span>{}{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+            "<tr id=\"ev-{}\"{} data-sev=\"{}\"><td class=\"muted\">{}</td><td><span class=\"sev {}\">{}</span>{}</td><td>{}{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
             row.event,
             if row.chain.is_some() { " class=\"ch\"" } else { "" },
             esc(&row.severity),
             esc(row.time.as_deref().unwrap_or("")),
             esc(&row.severity),
             esc(&row.severity),
-            html_chain_mark(r, row),
             row.rule.as_ref().map(|x| format!("<div class=\"muted\">{}</div>", esc(x))).unwrap_or_default(),
             esc(&row.source),
+            // below the source: the kind has two lines already, so no row gets higher
+            html_chain_mark(r, row),
             esc(row.subject.as_deref().unwrap_or("")),
             esc(&row.text)
         );

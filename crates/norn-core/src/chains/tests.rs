@@ -142,7 +142,8 @@ fn the_same_steps_in_three_attempts_are_one_chain() {
         c.head
     );
     assert!(
-        c.order.ends_with("(code 1603) → failed with code 1603"),
+        c.order
+            .ends_with("1603 (fatal error) → failed with code 1603"),
         "{}",
         c.order
     );
@@ -565,6 +566,52 @@ fn every_output_shows_the_same_chain() {
     assert!(console(&[]).is_empty());
 }
 
+/// A code the title of the rule has already is not said again.
+#[test]
+fn a_code_is_said_once_in_a_step() {
+    let c = &of(&[3600, 7200].map(|at| attempt(1, at, &[A, B, C])))[0];
+    assert_eq!(c.order.matches("0x80070005").count(), 1, "{}", c.order);
+    assert_eq!(c.steps[2].text.matches("1603").count(), 1, "{}", c.order);
+}
+
+/// The same steps, but one attempt ends well: no repetition of the failure.
+#[test]
+fn another_end_is_another_chain() {
+    let fails = |at| attempt(1, at, &[A, B]);
+    let works = attempt(1, 7200, &[A, B, "[Win32App] lpExitCode 0"]);
+    assert!(of(&[fails(3600), works.clone()]).is_empty());
+    let l = of(&[fails(3600), works, fails(10800)]);
+    assert_eq!(l.len(), 1, "{l:#?}");
+    assert_eq!((l[0].runs, l[0].other_runs), (2, 1));
+}
+
+/// The log goes on, but nothing says how the attempts ended.
+#[test]
+fn an_attempt_without_a_result_is_not_compared() {
+    let whole = log(&[3600, 7200, 10800].map(|at| attempt(1, at, &[A, B])));
+    let open: String = (whole.lines())
+        .filter(|l| !l.contains("lpExitCode is defined"))
+        .map(|l| format!("{l}\r\n"))
+        .collect();
+    let chains = |t: String| read(vec![package("d", &[(LOG, t)])]).chains;
+    assert_eq!(chains(whole).len(), 1);
+    assert!(chains(open).is_empty());
+}
+
+/// A name in an action: masked, and before it is cut.
+#[test]
+fn a_name_in_an_action_is_masked() {
+    let a = analysed(vec![package("d", &[(LOG, log(&[]))])]);
+    let mask = |t: &str| t.replace("kimdoe", "<user-1>");
+    let text = |action: String| step_text(&a, &mask, &Step::from([(0, action)]));
+    assert!(text("action SetPathOfkimdoe".into()).ends_with("(action SetPathOf<user-1>)"));
+    let long = format!("action {}kimdoe", "x".repeat(MAX_DETAIL - 10));
+    let long = text(long);
+    assert!(!long.contains("kim"), "{long}");
+    // nothing to add: no empty brackets
+    assert_eq!(text(String::new()), a.rules[0].def.title);
+}
+
 /// No word of a chain names a cause.
 #[test]
 fn a_chain_is_no_cause() {
@@ -613,7 +660,8 @@ fn the_timeline_of_the_html_report_marks_the_chains() {
     }
     assert_eq!(html.matches("href=\"#chain-1\"").count(), 36);
     assert!(html.contains("title=\"Failure chain 1: attempt 12 of 12, step 3 of 3\""));
-    assert!(html.contains("2 older attempts are marked in the timeline."));
+    assert!(html
+        .contains("2 older attempts are not listed here. Their rows in the timeline are marked."));
     let rows = |html: &str| html.matches("<tr id=\"ev-").count();
     let with = rows(&html);
     // rows behind the limit of the timeline: the attempt stands there without a link

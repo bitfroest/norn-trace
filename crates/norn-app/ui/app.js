@@ -864,7 +864,7 @@ const CHAINS_LISTED = 20;
 const chainOf = (at) => at && (report.chains || [])[at.chain - 1];
 function chainHtml(c) {
   const runs = c.run_list.map((x) => `<button data-event="${x.events[0]}" title="Show the first entry of attempt ${x.number} in the log">${x.number} · ${esc(x.start || "?")}</button>`).join(" ");
-  const older = c.runs_left_out ? `<div class="muted">${c.runs_left_out === 1 ? "1 older attempt is" : `${c.runs_left_out} older attempts are`} marked in the timeline.</div>` : "";
+  const older = c.runs_left_out ? `<div class="muted">${c.runs_left_out === 1 ? "1 older attempt is not listed here. Its" : `${c.runs_left_out} older attempts are not listed here. Their`} rows in the timeline are marked.</div>` : "";
   return `<div class="chain" id="chain-${c.number}" tabindex="-1"><b>${c.number}. ${esc(c.head)}</b><div class="muted">${esc(c.context)}</div><div>${esc(c.order)}</div><div class="muted">${esc(c.note)}</div><div class="runs">Attempts: ${runs}</div>${older}</div>`;
 }
 function renderChains() {
