@@ -122,6 +122,8 @@ pub struct Input<'a> {
     pub flows: &'a [Flow],
     pub subject: &'a [Option<String>],
     pub attempts: &'a Attempts,
+    /// What the paths of an input that is a folder begin with, where there are several.
+    pub folders: &'a [String],
 }
 
 /// The chains of a package: those that fail before those that end well, then the one with
@@ -241,7 +243,10 @@ fn steps(x: &Input, reported: &Reported, lines: &[usize]) -> Option<(Vec<Step>, 
 // ---- the places of the logs
 
 /// The folder of a file in its package: the same for two packages of one device.
-fn home(path: &str) -> &str {
+/// `folders`: packages that are given as a folder.
+fn home<'a>(path: &'a str, folders: &[String]) -> &'a str {
+    let of = |f: &String| path.strip_prefix(f.as_str())?.strip_prefix('/');
+    let path = folders.iter().find_map(of).unwrap_or(path);
     let dir = path.rsplit_once(['/', '\\']).map_or("", |(d, _)| d);
     // an archive with nothing but the file is a folder as well
     let zip = |n: usize| dir[..n].to_ascii_lowercase().ends_with(".zip");
@@ -279,10 +284,11 @@ struct Homes<'a> {
     /// Devices with such logs in several folders, and how long the path is that these
     /// have in common.
     several: BTreeMap<u32, usize>,
+    folders: &'a [String],
 }
 
 impl<'a> Homes<'a> {
-    fn of(events: &'a [Event], is: impl Fn(&Event) -> bool) -> Homes<'a> {
+    fn of(events: &'a [Event], folders: &'a [String], is: impl Fn(&Event) -> bool) -> Homes<'a> {
         let mut logs: HashMap<(u32, &str), (usize, usize)> = HashMap::new();
         for e in events.iter().filter(|e| e.utc.is_some() && is(e)) {
             let log = logs.entry((e.device, &e.file)).or_insert((e.idx, e.idx));
@@ -290,8 +296,9 @@ impl<'a> Homes<'a> {
         }
         let mut homes: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
         for (device, file) in logs.keys() {
-            if !packed(home(file)) {
-                homes.entry(*device).or_default().insert(home(file));
+            let home = home(file, folders);
+            if !packed(home) {
+                homes.entry(*device).or_default().insert(home);
             }
         }
         let common = |l: &BTreeSet<&str>| {
@@ -304,15 +311,17 @@ impl<'a> Homes<'a> {
                 .filter_map(|(d, l)| Some((*d, common(l)?)))
                 .collect(),
             logs,
+            folders,
         }
     }
 
-    /// The folder that tells logs of one device apart from others that can be of another
-    /// one; "" if there is no doubt.
-    fn part<'b>(&self, device: u32, home: &'b str) -> &'b str {
-        let Some(&n) = self.several.get(&device) else {
+    /// The folder that tells the logs of one device apart from others that can be of
+    /// another one; "" if there is no doubt.
+    fn part<'b>(&self, e: &'b Event) -> &'b str {
+        let Some(&n) = self.several.get(&e.device) else {
             return "";
         };
+        let home = home(&e.file, self.folders);
         let rest = home.get(n..).unwrap_or_default();
         rest.split_once('/').map_or(rest, |x| x.0)
     }
@@ -339,7 +348,7 @@ fn one_clock(events: &[Event], mut list: impl Iterator<Item = usize>) -> Option<
 // ---- attempts of apps
 
 fn apps(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Left) {
-    let homes = Homes::of(x.events, |e| flows::is_app_source(&e.source));
+    let homes = Homes::of(x.events, x.folders, |e| flows::is_app_source(&e.source));
     // the lines of each attempt: once over the package, not once per attempt
     let mut lines: HashMap<(&str, usize), Vec<usize>> = HashMap::new();
     // a reported entry without a time can belong to any of them on its device
@@ -365,7 +374,7 @@ fn apps(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Left) 
                 .flatten();
             match case {
                 Some(c) => cases.push(c),
-                None => *left.entry((Kind::App, f.id.clone())).or_default() += 1,
+                None => *left.entry((Kind::App, f.id.clone(), a.device)).or_default() += 1,
             }
         }
     }
@@ -420,9 +429,9 @@ fn attempt(
     }
     let mine = |i: &usize| users.session(*i).is_none_or(|s| s == flows::user_of(a));
     let lines: Vec<usize> = lines.iter().copied().filter(mine).collect();
-    let part = homes.part(a.device, home(&x.events.get(a.first)?.file));
+    let part = homes.part(x.events.get(a.first)?);
     // one beside it can be of another device
-    let beside = |&i: &usize| homes.part(a.device, home(&x.events[i].file)) != part;
+    let beside = |&i: &usize| homes.part(&x.events[i]) != part;
     if lines.iter().any(beside) {
         return None;
     }
@@ -501,17 +510,17 @@ fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Lef
         let own = is_system(e) && e.component.ends_with("WindowsUpdateClient");
         own && matches!(e.thread.as_str(), "19" | "20")
     };
-    let homes = Homes::of(x.events, is_system);
+    let homes = Homes::of(x.events, x.folders, is_system);
     let mut lines: BTreeMap<(String, u32, &str), Vec<usize>> = BTreeMap::new();
     for e in x.events {
         if (reported.contains_key(&e.idx) || ends(e)) && e.utc.is_some() {
             if let Some(id) = update_id(&e.message) {
-                let part = homes.part(e.device, home(&e.file));
+                let part = homes.part(e);
                 lines.entry((id, e.device, part)).or_default().push(e.idx);
             }
         }
     }
-    for ((id, _, part), lines) in lines {
+    for ((id, device, part), lines) in lines {
         let mut begun = false;
         for list in lines.split_inclusive(|&i| ends(&x.events[i])) {
             let Some(&last) = list.last().filter(|&&i| ends(&x.events[i])) else {
@@ -523,7 +532,7 @@ fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Lef
             begun = true;
             match case {
                 Some(c) => cases.push(c),
-                None => *left.entry((Kind::Update, id.clone())).or_default() += 1,
+                None => *left.entry((Kind::Update, id.clone(), device)).or_default() += 1,
             }
         }
     }
@@ -571,8 +580,8 @@ fn update(
 
 // ---- attempts with the same steps
 
-/// Attempts that were not compared, per app or update.
-type Left = HashMap<(Kind, String), usize>;
+/// Attempts that were not compared, per app or update and device.
+type Left = HashMap<(Kind, String, u32), usize>;
 
 fn group(cases: Vec<Case>, left: &Left) -> Vec<Found> {
     let mut all: BTreeMap<Target, usize> = BTreeMap::new();
@@ -601,7 +610,7 @@ fn group(cases: Vec<Case>, left: &Left) -> Vec<Found> {
     for f in &mut out {
         f.runs.sort_by_key(|r| r.first);
         f.others = all[&f.target] - f.runs.len();
-        let key = (f.target.kind, f.target.id.clone());
+        let key = (f.target.kind, f.target.id.clone(), f.target.device);
         f.not_compared = left.get(&key).copied().unwrap_or(0);
     }
     let last = |f: &Found| f.runs.last().map(|r| r.first);
@@ -623,8 +632,11 @@ pub struct Chain {
     pub kind: Kind,
     /// The app or the update.
     pub subject: String,
-    /// For whom, with which account, revision and action, and from which logs if there can
-    /// be several devices; "" if the logs do not tell.
+    /// Name of the device, only with several of them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device: String,
+    /// For whom, on which device, with which account, revision and action, and from which
+    /// logs if they could be of several devices; "" if the logs do not tell.
     pub context: String,
     pub steps: Vec<ChainStep>,
     /// How each of the attempts ended.
@@ -703,23 +715,30 @@ pub fn leads_to(list: &[Chain]) -> std::collections::HashSet<usize> {
     runs.flat_map(|r| r.events.iter().copied()).collect()
 }
 
-pub fn report(a: &Analysis, mask: &dyn Fn(&str) -> String) -> Vec<Chain> {
-    let places: BTreeSet<_> = (a.chains.iter())
-        .map(|f| (f.target.device, &f.target.part))
-        .collect();
-    let several = places.len() > 1 || a.events.iter().any(|e| e.device > 0);
-    let chains = a.chains.iter().enumerate();
-    chains
-        .map(|(i, f)| chain(a, mask, i + 1, f, several))
-        .collect()
+/// `devices`: their names ([`crate::devices::Devices::labels`]).
+pub fn report(a: &Analysis, devices: &[String], mask: &dyn Fn(&str) -> String) -> Vec<Chain> {
+    // one device whose logs lie in several places: that can be more than one
+    let several = |t: &Target| {
+        let own = a.chains.iter().map(|f| &f.target);
+        own.filter(|x| x.device == t.device)
+            .any(|x| x.part != t.part)
+    };
+    let one = |(i, f): (usize, &Found)| {
+        let device = devices.get(f.target.device as usize);
+        let device = device.cloned().unwrap_or_default();
+        chain(a, mask, i + 1, f, device, several(&f.target))
+    };
+    a.chains.iter().enumerate().map(one).collect()
 }
 
-/// `several`: there can be more than one device, so the chain says which logs it is from.
+/// `several`: there can be more than one device behind this one, so the chain says which
+/// logs it is from.
 fn chain(
     a: &Analysis,
     mask: &dyn Fn(&str) -> String,
     number: usize,
     f: &Found,
+    device: String,
     several: bool,
 ) -> Chain {
     let time = |i: usize| crate::report::fmt_time(a, i);
@@ -743,6 +762,7 @@ fn chain(
         .collect();
     let context: Vec<String> = [
         (!t.session.is_empty()).then(|| format!("for {}", mask(&t.session))),
+        (!device.is_empty()).then(|| format!("on {device}")),
         (!t.account.is_empty()).then(|| format!("context {}", t.account)),
         (!t.revision.is_empty()).then(|| format!("revision {}", t.revision)),
         (!t.action.is_empty()).then(|| t.action.clone()),
@@ -779,6 +799,7 @@ fn chain(
         order: order.join(" → "),
         note: note(f, first_time.as_deref(), last_time.as_deref()),
         subject,
+        device,
         context: context.join(" · "),
         result: f.end.clone(),
         runs: f.runs.len(),

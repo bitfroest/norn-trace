@@ -39,6 +39,11 @@ impl Names {
         let Some(k) = KEYS.iter().position(|k| *k == f.key) else {
             return;
         };
+        // what a masked package has instead of a name is not one: the first device of each is
+        // called the same
+        if f.value.starts_with('<') && f.value.ends_with('>') {
+            return;
+        }
         let name = match f.key {
             // with or without the domain
             "host" => f.value.split('.').next().unwrap_or_default(),
@@ -200,10 +205,10 @@ pub fn of(
             loose.entry(folder).or_default().extend(x.files.clone());
             continue;
         }
-        // the archive itself is no part of the paths in it
-        let top = match x.folder {
-            true => 0,
-            false => path.rsplit('/').next().map_or(0, |name| name.len() + 1),
+        // the input itself is no part of the paths in it
+        let top = match x.label.len() {
+            0 => 0,
+            n => n + 1,
         };
         for (place, list) in split(files, x.files.clone(), top, roots, &names) {
             packages.insert((n, place), list);

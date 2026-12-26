@@ -883,7 +883,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     let pmpc_label: std::collections::HashMap<usize, &String> =
         a.pmpc.labels.iter().map(|(i, l)| (*i, l)).collect();
     let in_chain = crate::chains::places(&a.chains);
-    let chains = crate::chains::report(a, &m);
+    let chains = crate::chains::report(a, &devices, &m);
     let led_to = crate::chains::leads_to(&chains);
     let mut rows = Vec::new();
     let mut truncated = false;

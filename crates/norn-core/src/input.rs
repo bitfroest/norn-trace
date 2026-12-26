@@ -394,6 +394,8 @@ fn safe_component(c: &str) -> String {
 pub struct InputPart {
     /// Path as given.
     pub path: String,
+    /// What the paths of its files begin with ([`labels`]), "" for the only folder.
+    pub label: String,
     pub folder: bool,
     /// Ranges of `Bundle::files`, `Bundle::gaps` and `Bundle::scripts`.
     pub files: std::ops::Range<usize>,
@@ -689,23 +691,20 @@ pub fn collect_into(
         progress,
         ..Default::default()
     };
-    for p in paths {
-        if !p.exists() {
-            return Err(format!("input not found: {}", p.display()));
-        }
+    if let Some(p) = paths.iter().find(|p| !p.exists()) {
+        return Err(format!("input not found: {}", p.display()));
+    }
+    for (p, label) in paths.iter().zip(labels(paths)) {
         let (files, gaps, skipped) = (b.files.len(), b.gaps.len(), b.skipped);
         let scripts = b.scripts.len();
         if p.is_dir() {
-            walk_dir(p, p, &mut b);
+            walk_dir(p, p, &label, &mut b);
         } else {
-            let name = p
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            read_path_file(p, &name, &mut b, 0);
+            read_path_file(p, &label, &mut b, 0);
         }
         b.inputs.push(InputPart {
             path: p.display().to_string(),
+            label,
             folder: p.is_dir(),
             files: files..b.files.len(),
             gaps: gaps..b.gaps.len(),
@@ -771,7 +770,46 @@ fn archive_error(kind: &str, magic: &[u8], head: &[u8], size: u64, err: &str) ->
     }
 }
 
-fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
+/// What the paths of the files of each input begin with: nothing for a folder, the name
+/// of a file. Several folders, and files of the same name, get as much of the folders
+/// above them as tells them apart. Without it a log of one package is taken for the one
+/// of another. An input that is given twice stays the same one.
+fn labels(paths: &[std::path::PathBuf]) -> Vec<String> {
+    let folders = paths.iter().filter(|p| p.is_dir()).count();
+    let parts = |p: &std::path::PathBuf| -> Vec<String> {
+        let whole = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        let name = |c: std::path::Component| match c {
+            std::path::Component::Normal(x) => Some(x.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        // a file is called what it was given as, a link is not followed
+        let mut parts: Vec<String> = whole.components().filter_map(name).collect();
+        if let (false, Some(own), Some(last)) = (p.is_dir(), p.file_name(), parts.last_mut()) {
+            *last = own.to_string_lossy().into_owned();
+        }
+        parts
+    };
+    let parts: Vec<Vec<String>> = paths.iter().map(parts).collect();
+    let mut take: Vec<usize> = (paths.iter())
+        .map(|p| usize::from(!p.is_dir() || folders > 1))
+        .collect();
+    loop {
+        let label = |i: usize| parts[i][parts[i].len().saturating_sub(take[i])..].join("/");
+        let all: Vec<String> = (0..paths.len()).map(label).collect();
+        let same = |i: &usize| {
+            let other = |j: usize| all[j] == all[*i] && parts[j] != parts[*i];
+            !all[*i].is_empty() && take[*i] < parts[*i].len() && (0..paths.len()).any(other)
+        };
+        let longer: Vec<usize> = (0..paths.len()).filter(same).collect();
+        if longer.is_empty() {
+            return all;
+        }
+        longer.into_iter().for_each(|i| take[i] += 1);
+    }
+}
+
+/// `label`: what the paths in the bundle begin with.
+fn walk_dir(root: &Path, dir: &Path, label: &str, b: &mut Bundle) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         b.gaps.push(Gap {
             kind: GapKind::Damaged,
@@ -796,9 +834,13 @@ fn walk_dir(root: &Path, dir: &Path, b: &mut Bundle) {
             continue;
         }
         if p.is_dir() {
-            walk_dir(root, &p, b);
+            walk_dir(root, &p, label, b);
         } else {
-            read_path_file(&p, &rel, b, 0);
+            let path = match label {
+                "" => rel,
+                label => format!("{label}/{rel}"),
+            };
+            read_path_file(&p, &path, b, 0);
             // folder input: the total is unknown, the label shows the count
             crate::progress::report(&b.progress, "collect", b.tree.len(), 0);
         }
@@ -1199,6 +1241,32 @@ fn read_cab_slow(data: &[u8], logical: &str, b: &mut Bundle, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inputs_with_the_same_paths_in_them_are_told_apart() {
+        let dir = std::env::temp_dir().join(format!("norn-labels-{}", std::process::id()));
+        for d in ["x/a/logs", "x/b/logs", "x/c"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in ["x/a/p.zip", "x/b/p.zip", "x/c/q.log"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let of = |l: &[&str]| labels(&l.iter().map(|p| dir.join(p)).collect::<Vec<_>>());
+        // one folder has no name in its paths, a file is called what it is called
+        assert_eq!(of(&["x/a", "x/c/q.log"]), ["", "q.log"]);
+        assert_eq!(of(&["x/a/p.zip", "x/c/q.log"]), ["p.zip", "q.log"]);
+        // more than one, with as much of the folders above as it takes
+        assert_eq!(of(&["x/a", "x/c"]), ["a", "c"]);
+        assert_eq!(of(&["x/a/logs", "x/b/logs"]), ["a/logs", "b/logs"]);
+        assert_eq!(
+            of(&["x/a/p.zip", "x/b/p.zip", "x/c"]),
+            ["a/p.zip", "b/p.zip", ""]
+        );
+        // the same input twice
+        assert_eq!(of(&["x/a/p.zip", "x/a/p.zip"]), ["p.zip", "p.zip"]);
+        assert_eq!(of(&["x/a", "x/a/../a"]), ["a", "a"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = Cursor::new(Vec::new());

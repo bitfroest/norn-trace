@@ -20,16 +20,16 @@ fn read(inputs: &[Files]) -> Value {
     json_of(&analyse("", inputs))
 }
 /// The files with a system.json of the collector that names the device.
-fn named(host: &str, mut files: Files) -> Files {
+pub(super) fn named(host: &str, mut files: Files) -> Files {
     let more = json!({ "device": { "hostname": host } });
     files.extend(system(more, "2026-12-20 15:00:00 +00:00"));
     files
 }
-fn list<'a>(r: &'a Value, key: &str) -> &'a Vec<Value> {
+pub(super) fn list<'a>(r: &'a Value, key: &str) -> &'a Vec<Value> {
     r[key].as_array().unwrap()
 }
 /// These fields of each entry of a list, sorted.
-fn fields(r: &Value, key: &str, of: &[&str]) -> Vec<Vec<String>> {
+pub(super) fn fields(r: &Value, key: &str, of: &[&str]) -> Vec<Vec<String>> {
     let text = |v: &Value| v.as_str().map_or(v.to_string(), str::to_string);
     let one = |x: &Value| of.iter().map(|k| text(&x[*k])).collect();
     let mut out: Vec<Vec<String>> = list(r, key).iter().map(one).collect();
@@ -249,11 +249,11 @@ fn a_registry_of_the_same_device_in_another_package_counts() {
 // ---- remediations
 
 const POLICY: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
-const HS: &str = "Logs/IME/HealthScripts.log";
-const HS_OLD: &str = "Logs/IME/HealthScripts-20261220-100000.log";
+pub(super) const HS: &str = "Logs/IME/HealthScripts.log";
+pub(super) const HS_OLD: &str = "Logs/IME/HealthScripts-20261220-100000.log";
 
 /// One run of the policy: compliant, or the remediation did not help.
-fn check(hour: u32, compliant: bool) -> String {
+pub(super) fn check(hour: u32, compliant: bool) -> String {
     let (code, found) = if compliant { (0, "True") } else { (1, "False") };
     let mut lines = vec![
         format!("[HS] ProcessScript PolicyId: {POLICY}"),
@@ -377,7 +377,7 @@ fn a_stored_result_and_a_cached_script_stay_with_their_device() {
 
 /// A package of norn-collect: the host, whether Windows waits for a restart, and when
 /// it was made.
-fn collected(host: &str, waits: bool, at: &str) -> Files {
+pub(super) fn collected(host: &str, waits: bool, at: &str) -> Files {
     let pending = json!({ "cbs_reboot_pending": waits, "wu_reboot_required": false,
         "computer_rename": false, "pending_file_rename": false });
     let more = json!({ "device": { "hostname": host },

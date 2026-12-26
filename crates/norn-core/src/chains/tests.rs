@@ -318,15 +318,17 @@ fn two_devices_stay_apart() {
     ];
     let l = read(both).chains;
     assert_eq!(l.iter().map(|c| c.runs).collect::<Vec<_>>(), [2, 2]);
-    // each says which logs it is from
+    // each says which device it is from
     let from: Vec<_> = l
         .iter()
-        .map(|c| c.context.rsplit(" · ").next().unwrap())
+        .map(|c| {
+            (
+                c.device.as_str(),
+                c.context.contains(&format!("on {} · ", c.device)),
+            )
+        })
         .collect();
-    assert_eq!(
-        from,
-        ["logs in two.zip/Logs/IME", "logs in one.zip/Logs/IME"]
-    );
+    assert_eq!(from, [("two.zip", true), ("one.zip", true)]);
     // two folders with the same paths in them
     let dir = tmp("chains").join("same-paths");
     let folder = |name: &str, text: String| {
@@ -350,8 +352,9 @@ fn the_folder_above_two_devices_is_not_theirs() {
             e
         };
         let events: Vec<Event> = logs.iter().enumerate().map(one).collect();
-        let homes = Homes::of(&events, |_| true);
-        homes.part(0, home(own)) == homes.part(0, home(file))
+        let homes = Homes::of(&events, &[], |_| true);
+        let at = |file: &str| Event::new("x", file, 1, String::new());
+        homes.part(&at(own)) == homes.part(&at(file))
     };
     for top in ["", "all/", "d.zip/", "d.zip/all/", "d.zip/all/new/"] {
         let of = |n: u32| format!("{top}PC{n}/IME/a.log");
@@ -369,9 +372,14 @@ fn the_folder_above_two_devices_is_not_theirs() {
     let one = ["d.zip/Logs/IME/a.log".to_string()];
     assert!(same(&one, &one[0], "d.zip/Events/S.evtx"));
     // where a package begins does not count: which one it is says the device
-    assert_eq!(home("d.zip/Logs/a.log"), "Logs");
-    assert_eq!((home("d.zip/a.log"), home("a.log")), ("", ""));
-    assert_eq!(home("in/d.ZIP/x.zip/Logs/a.log"), "x.zip/Logs");
+    let of = |file| home(file, &[]);
+    assert_eq!(of("d.zip/Logs/a.log"), "Logs");
+    assert_eq!((of("d.zip/a.log"), of("a.log")), ("", ""));
+    assert_eq!(of("in/d.ZIP/x.zip/Logs/a.log"), "x.zip/Logs");
+    let folders = ["a".to_string(), "x/b".to_string()];
+    let of = |file| home(file, &folders);
+    assert_eq!((of("a/Logs/a.log"), of("x/b/Logs/a.log")), ("Logs", "Logs"));
+    assert_eq!(of("ab/Logs/a.log"), "ab/Logs");
 }
 
 /// A step out of the log of an installer: in the folder of the attempt it counts, in the one
@@ -402,6 +410,7 @@ fn a_step_from_the_folder_beside_is_none_of_the_attempt() {
             flows: &a.flows,
             subject: &subject,
             attempts: &attempts,
+            folders: &[],
         });
         l.iter().map(|f| f.runs.len()).collect::<Vec<_>>()
     };
@@ -440,8 +449,8 @@ fn two_packages_of_one_device_are_one() {
     };
     let of = |b: &str| {
         let l = read(vec![pack("one", "PC-4711", 3600), pack("two", b, 20000)]).chains;
-        // which logs a chain is from stands there only if there are several devices
-        let said = l.iter().filter(|c| c.context.contains("logs in "));
+        // the device stands there only if there are several
+        let said = l.iter().filter(|c| !c.device.is_empty());
         (l.iter().map(|c| c.runs).collect::<Vec<_>>(), said.count())
     };
     assert_eq!(of("PC-4711"), (vec![4], 0));
@@ -481,7 +490,8 @@ fn a_device_is_judged_by_itself() {
     let old = format!("<![LOG[{B}]LOG]!><time=\"02:00:12.0000000\" date=\"12-20-2026\"");
     assert!(first.contains(&old), "{first}");
     let without = first.replace(&old, &format!("<![LOG[{B}]LOG]!><time=\"\" date=\"\""));
-    assert_eq!(of(without), [(2, 2)]);
+    // what is not compared there is no attempt of this one
+    assert_eq!(of(without), [(2, 0)]);
 }
 
 /// An entry without a time can belong to any attempt.
@@ -587,6 +597,7 @@ fn entries_of_the_same_second_in_two_files_are_one_step() {
             flows: &[],
             subject: &[],
             attempts: &Attempts::of(&[], &[]),
+            folders: &[],
         };
         steps(&x, &reported, &lines).map(|(_, entries)| entries)
     };
@@ -655,6 +666,7 @@ fn of_updates(events: Vec<Event>) -> Vec<Found> {
         flows: &[],
         subject: &[],
         attempts: &Attempts::of(&[], &events),
+        folders: &[],
     })
 }
 
@@ -717,7 +729,9 @@ fn updates_apart(by_number: bool) {
     }
     let l = of_updates(events);
     let runs: Vec<_> = l.iter().map(|f| (f.runs.len(), f.not_compared)).collect();
-    assert_eq!(runs, [(2, 2), (2, 2)], "{l:#?}");
+    // the first one of each; in one package nobody knows whose it is
+    let first = if by_number { 1 } else { 2 };
+    assert_eq!(runs, [(2, first), (2, first)], "{l:#?}");
 }
 
 // ---- the reports

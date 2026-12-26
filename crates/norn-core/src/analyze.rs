@@ -1070,6 +1070,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         contradictions: &contradictions,
     });
     phase("states", &mut t);
+    let folders = bundle
+        .inputs
+        .iter()
+        .filter(|x| x.folder && !x.label.is_empty());
+    let folders: Vec<String> = folders.map(|x| x.label.clone()).collect();
     let chains = crate::chains::find(&crate::chains::Input {
         rules: &rules,
         events: &events,
@@ -1077,6 +1082,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         flows: &fr.flows,
         subject: &fr.subject,
         attempts: &attempts,
+        folders: &folders,
     });
     phase("chains", &mut t);
     crate::progress::report(&opts.progress, "done", 1, 1);

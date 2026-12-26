@@ -37,7 +37,7 @@ fn count(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> usize {
     let all: std::collections::BTreeSet<u32> = a.events.iter().map(|e| e.device).collect();
     all.len()
 }
-fn read_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Analysis {
+pub(super) fn read_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Analysis {
     static CALL: AtomicUsize = AtomicUsize::new(0);
     let call = CALL.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("norn-devices-{}-{call}", std::process::id()));
@@ -57,7 +57,7 @@ fn read_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Analysis {
     std::fs::remove_dir_all(&dir).unwrap();
     a.unwrap()
 }
-fn zip_of(files: &[(&str, String)]) -> Vec<u8> {
+pub(super) fn zip_of(files: &[(&str, String)]) -> Vec<u8> {
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, text) in files {
         z.start_file(*name, zip::write::SimpleFileOptions::default())
