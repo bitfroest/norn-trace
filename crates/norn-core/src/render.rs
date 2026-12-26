@@ -1278,9 +1278,11 @@ pub fn llm(r: &Report) -> String {
     let _ = writeln!(o, "## Findings\n");
     // the room is limited: reasons nothing decides are listed once
     let mut listed: std::collections::HashMap<String, &str> = Default::default();
+    let mut advised = Advised::default();
     for f in main_findings(r).filter(|f| in_full(f)) {
         let mut text = String::new();
         md_finding(&mut text, r, f);
+        advised.shorten(&mut text, f);
         let rows = f.statements.iter().flat_map(|s| &s.rows);
         for x in rows.filter(|x| x.label == crate::evidence::OPEN) {
             let line = format!("- **{}:** {}\n", x.label, md_text(&x.text));
@@ -1335,6 +1337,48 @@ pub fn llm(r: &Report) -> String {
         cut.join(", ")
     );
     o.replacen("- Result: ", &note, 1) + &rows + &tail
+}
+
+/// Advice the handoff has written out already. Its room is limited, and findings with
+/// the same cause have the same steps and answers.
+#[derive(Default)]
+struct Advised {
+    /// All rows of a finding, and the rule of the first one with them.
+    all: std::collections::HashMap<String, String>,
+    /// What the package answers, which findings with other steps share.
+    answers: std::collections::HashMap<String, String>,
+}
+
+impl Advised {
+    /// `text`: the finding in Markdown. Only what is longer than the reference to it is
+    /// replaced, and every step a finding does not share stays with its words.
+    fn shorten(&mut self, text: &mut String, f: &Finding) {
+        const ANSWER: &str = crate::advice::ANSWERED;
+        let line = |x: &crate::evidence::Row| format!("- **{}:** {}\n", x.label, md_text(&x.text));
+        let mut again = |known: &mut std::collections::HashMap<String, String>,
+                         label: &str,
+                         old: String| {
+            if old.is_empty() {
+                return false;
+            }
+            let Some(rule) = known.get(&old) else {
+                known.insert(old, f.rule_id.clone());
+                return false;
+            };
+            let new = format!("- **{label}:** the same as at the first finding of rule `{rule}`\n");
+            let shorter = new.len() < old.len() && text.contains(&old);
+            if shorter {
+                *text = text.replacen(&old, &new, 1);
+            }
+            shorter
+        };
+        let rows = &f.advice.rows;
+        if again(&mut self.all, "Advice", rows.iter().map(line).collect()) {
+            return;
+        }
+        let answers = rows.iter().filter(|x| x.label == ANSWER);
+        again(&mut self.answers, ANSWER, answers.map(line).collect());
+    }
 }
 
 /// Room for the notes on what the size limit cut off.

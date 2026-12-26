@@ -122,7 +122,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
   #     fixes: "..."            #   optional: text of the hypothesis it removes; only where that one is confirmed
   #     only_with: [winhttp-direct, user-proxy-set] # optional: only where the package has all of these facts
   #     answered_by: { fact: winhttp-proxy, within: 1440 } # optional: minutes between the last entry of the
-  #                             #   finding and the fact (default 1440)
+  #                             #   finding and the fact (default 1440), not for restart-since and system-log
   #     answered_by:            #   or an entry of the same operation, as for hypotheses
   #       regex: '...'          #   also: not, source, component
   #       says: "..."           #   what such an entry tells
@@ -844,7 +844,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Steps:
   - Restart the device. (effort low; risk low)
   - Check the restart grace period of the app in Intune. (effort low; risk none; general troubleshooting)
-  - Collect the System event log as well (6005, 6006, 1074). (effort low; risk none; answered by `system-log` within 1440 minutes)
+  - Collect the System event log as well (6005, 6006, 1074). (effort low; risk none; answered by `system-log`)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 
 ### REMEDIATION-FAILED — warning
@@ -1231,7 +1231,7 @@ Built-in detectors: `soft_reboot_without_reboot`, `reboot_during_install`, `dete
 - Match: `(?i)(lpExitCode[: ]+3010\b|error status: 3010\b|exit code \[3010\])`
 - Cause: ERROR_SUCCESS_REBOOT_REQUIRED: the installation succeeded but only takes effect after a restart.
 - Steps:
-  - Restart the device if the restart is still pending. (effort low; risk low; answered by `restart-since` within 1440 minutes)
+  - Restart the device if the restart is still pending. (effort low; risk low; answered by `restart-since`)
   - To change the behaviour, check the restart settings of the app in Intune (Device restart behavior; return code 3010 = Soft reboot); otherwise nothing has to be done. (effort low; risk low; general troubleshooting)
 - Ref: <https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>
 

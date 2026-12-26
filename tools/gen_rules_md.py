@@ -127,7 +127,7 @@ out = ["# Rules", "",
        "  #     fixes: \"...\"            #   optional: text of the hypothesis it removes; only where that one is confirmed",
        "  #     only_with: [winhttp-direct, user-proxy-set] # optional: only where the package has all of these facts",
        "  #     answered_by: { fact: winhttp-proxy, within: 1440 } # optional: minutes between the last entry of the",
-       "  #                             #   finding and the fact (default 1440)",
+       "  #                             #   finding and the fact (default 1440), not for restart-since and system-log",
        "  #     answered_by:            #   or an entry of the same operation, as for hypotheses",
        "  #       regex: '...'          #   also: not, source, component",
        "  #       says: \"...\"           #   what such an entry tells",
@@ -202,7 +202,7 @@ for r in rules:
                 notes.append("only with " + ", ".join(f"`{x}`" for x in s["only_with"]))
             a = s.get("answered_by") or {}
             if a.get("fact"):
-                notes.append(f"answered by `{a['fact']}` within {a.get('within', 1440)} minutes")
+                notes.append(f"answered by `{a['fact']}`" + ("" if a["fact"] in ("restart-since", "system-log") else f" within {a.get('within', 1440)} minutes"))
             if a.get("regex"):
                 notes.append(f"answered by an entry `{a['regex']}`" + (f", source `{a['source']}`" if a.get("source") else ""))
             out.append(f"  - {s['step']} ({'; '.join(notes)})")

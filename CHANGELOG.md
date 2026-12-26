@@ -13,10 +13,12 @@
   of Windows since then, a System event log that covers the time) or an entry of the
   same installation. The report then shows the answer with file, line and time instead
   of the advice. It counts only for the same device, the same user where it is about
-  one, and close enough to the failure; else the step stays and says why. With no
+  one, and close enough to the failure; else the step stays and says why. It also stays
+  where the package does not show when a setting was read or whose it is. With no
   proxy for WinHTTP and one for the user, a failed connection leads to the question
   which of them the service uses. The output of `netsh winhttp show proxy` is read
-  for this; its lines were left out before.
+  for this; its lines were left out before. The sentence "Network settings in this
+  package" at network findings knows it now as well.
 - **Advice in the order of what it rests on** (#49): a cause proven by the log, one that
   several sources support, an assumption, general troubleshooting; within that the
   fix before a workaround, then effort and risk. General steps such as a test as SYSTEM
@@ -27,7 +29,8 @@
   The same words stand in every report, the handoff, the window and now also on the
   command line. The JSON report has them as `advice` of a finding: `steps` (`text`,
   `level` 1 to 4, `basis`, `effort`, `risk`, `workaround`, `addition`, `open_because`),
-  `answered`, `rows` and `resolved`. `fix` is still the text of the rule; for a
+  `answered`, `rows` and `resolved`. The handoff writes the same advice once and refers
+  to it at later findings. `fix` is still the text of the rule; for a
   list it holds the steps that always apply. Severity, state, numbers and exit code
   stay as they are.
 - **The JSON report says what the time of an entry rests on** (#51): `time_basis`

@@ -548,9 +548,9 @@ function partsHtml(f) {
   if (!parts.length) return "";
   return `<div class="muted">${(f.components || []).length ? "Also a finding of its own" : "Also reported for this failed installation"}:</div>${parts.map((i) => findingCard(report.findings[i], i)).join("")}`;
 }
-// observation, interpretation and hypotheses in the words of the reports (evidence/report.rs)
 // what to do in this package in the words of the reports (advice.rs)
 const adviceHtml = (rows) => rows.map((x) => `<dt>${esc(x.label)}</dt><dd>${esc(x.text)}</dd>`).join("");
+// observation, interpretation and hypotheses in the words of the reports (evidence/report.rs)
 const causeRows = (f) => f.statements ? f.statements.rows : [{ label: f.cause_label, text: f.cause }];
 function findingCard(f, i) {
   const id = `${f.rule_id}|${f.subject || ""}${f.belongs_to ? "|" + f.belongs_to.rule_id : ""}`;

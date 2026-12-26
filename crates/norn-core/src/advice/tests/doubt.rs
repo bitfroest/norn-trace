@@ -1,0 +1,382 @@
+//! Where the package does not show whose a setting is or when it was read, the step
+//! stays. Each of these answered once, or would without the check it names.
+
+use super::*;
+use crate::advice::facts;
+
+const UNDATED: &str = "but not when that was so.";
+const OLD: &str = "not for the time of the last entry.";
+const USERS: &str = "it knows more than one user.";
+const ACCOUNT: &str = "it may be about another user.";
+const DEVICES: &str = "it may be about another device.";
+const DIFFERS: &str = "The package says different things about it.";
+const PROXY: &str = "\r\nCurrent WinHTTP proxy settings:\r\n\r\n    Proxy Server(s) :  proxy.contoso.example:8080\r\n    Bypass List     :  (none)\r\n";
+
+fn of(files: Vec<(&str, String)>) -> Vec<(String, String)> {
+    rows(&one(files), "DOWNLOAD-TIMEOUT")
+}
+fn session(time: &str, user: &str) -> String {
+    line(20, time, &format!("[Win32App] ..................... Processing user session 1, userId: {user}, userSID:  ..................... "))
+}
+/// A package of the collector with these settings of the user.
+fn user(proxy: Value, account: Value) -> Vec<(&'static str, String)> {
+    let more = json!({"network": {"user_proxy": proxy}, "user": account});
+    let mut files = system(more, "2026-12-20 11:00:00 +00:00");
+    files.push((LOG, timeout()));
+    files
+}
+const SERVER: &str = "proxy.contoso.example:8080";
+
+// ---- time
+
+#[test]
+fn a_file_from_long_before_the_failure_answers_nothing() {
+    let old = format!("<{NETSH}");
+    asked(
+        &of(vec![(LOG, timeout()), (&old, DIRECT.into())]),
+        WINHTTP,
+        OLD,
+    );
+    // nor where the collector says that the package itself is new
+    let mut files = system(json!({}), "2026-12-20 11:00:00 +00:00");
+    files.extend([(LOG, timeout()), (old.as_str(), DIRECT.into())]);
+    asked(&of(files), WINHTTP, OLD);
+    // some hours before it is near enough, and the answer does not say more
+    let log = timeout() + &line(23, "10:00:00", "Something else");
+    let list = of(vec![(LOG, log), (NETSH, DIRECT.into())]);
+    let answer = with(&list, "WinHTTP has no proxy").unwrap();
+    assert!(
+        answer
+            .1
+            .ends_with(":4, as it was when the file was written)."),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_file_without_any_time_answers_nothing() {
+    let undated = format!("?{NETSH}");
+    let files = vec![(LOG, timeout()), (undated.as_str(), DIRECT.into())];
+    asked(&of(files.clone()), WINHTTP, UNDATED);
+    // the collector says when the package was made
+    let mut noted = system(json!({}), "2026-12-20 11:00:00 +00:00");
+    noted.extend(files);
+    assert!(with(&of(noted), WINHTTP).is_none());
+}
+
+#[test]
+fn an_entry_without_a_time_answers_nothing() {
+    let log = format!("ERROR {PAC}\r\n");
+    let files = vec![(LOG, timeout()), ("Logs/Other/agent.log", log)];
+    asked(&of(files), USER, UNDATED);
+}
+
+#[test]
+fn a_finding_with_an_entry_without_a_time_has_no_last_one() {
+    let rule = "- { id: DOWNLOAD-TIMEOUT, severity: warning, title: T, cause: C, fix: [{ step: Check which proxy WinHTTP has, effort: low, risk: none, answered_by: { fact: winhttp-proxy } }, { step: S, effort: low, risk: none }], match: { regex: 'the download stopped' }, tests: { match: ['the download stopped'] } }";
+    let list = |more: &str| {
+        let log = "2026-12-20T10:01:00Z ERROR the download stopped\r\n";
+        let files = vec![
+            ("Logs/Other/service.log", log.to_string()),
+            (NETSH, DIRECT.into()),
+            ("Logs/Other/agent.log", format!("ERROR {more}\r\n")),
+        ];
+        rows(&json_of(&analyse(rule, &[files])), "DOWNLOAD-TIMEOUT")
+    };
+    assert!(with(&list("something else"), WINHTTP).is_none());
+    asked(
+        &list("the download stopped"),
+        WINHTTP,
+        "carry no certain time.",
+    );
+}
+
+#[test]
+fn a_setting_of_unknown_time_that_differs_leaves_doubt() {
+    let undated = "?Logs/Other/netsh_winhttp_show_proxy.log";
+    let files = vec![
+        (LOG, timeout()),
+        (NETSH, DIRECT.into()),
+        (undated, PROXY.into()),
+    ];
+    asked(&of(files), WINHTTP, DIFFERS);
+}
+
+// ---- users
+
+#[test]
+fn the_user_of_a_noted_setting_has_to_be_the_one_signed_in() {
+    let proxy = json!({"ProxyEnable": 1, "ProxyServer": SERVER});
+    let list = |account: Value| of(user(proxy.clone(), account));
+    let same = json!({"process_user": "CONTOSO\\erika", "console_user": "contoso\\Erika"});
+    assert!(with(&list(same), USER).is_none());
+    // nobody was at the device, so the one who made the package can be anybody
+    let system = json!({"process_user": "NT AUTHORITY\\SYSTEM", "console_user": null});
+    asked(&list(system), USER, ACCOUNT);
+    asked(
+        &list(json!({"process_user": "CONTOSO\\admin7"})),
+        USER,
+        ACCOUNT,
+    );
+    asked(&list(json!({})), USER, ACCOUNT);
+    // the same name on the device and in the domain are two accounts
+    let local = json!({"process_user": "PC-4711\\erika", "console_user": "CONTOSO\\erika"});
+    asked(&list(local), USER, USERS);
+}
+
+#[test]
+fn a_user_of_the_agent_and_another_one_who_signed_in_are_two() {
+    // the SID of an Entra ID account is its object id in four numbers
+    let kim = "22222222-aaaa-4bbb-8ccc-000000000001";
+    let list = |sid: &str| {
+        let log = session("09:59:00", kim) + &timeout() + &line(20, "10:05:00", PAC);
+        let mut a = analyse("", &[vec![(LOG, log)]]);
+        let mut e = Event::new("evtx:system", "System.evtx", 9, format!("UserSid={sid}"));
+        e.component = "Microsoft-Windows-Winlogon".into();
+        a.events.push(e);
+        facts::users(&a.events, &a.flows)
+    };
+    assert_eq!(list("S-1-12-1-572662306-1270590122-52364-16777216"), 1);
+    assert_eq!(list("S-1-12-1-572662306-1270590122-52364-33554432"), 2);
+    // of an account of the domain the numbers say nothing about the id
+    assert_eq!(list("S-1-5-21-1-2-3-1104"), 1);
+}
+
+#[test]
+fn two_accounts_in_the_facts_are_two_users() {
+    let dsreg = "\r\n| Device State |\r\n\r\n             AzureAdJoined : YES\r\n               Device Name : PC-4711\r\n                 UserEmail : kim@contoso.example\r\n";
+    let proxy = json!({"ProxyEnable": 0});
+    let list = |upn: &str| {
+        let account =
+            json!({"process_user": "CONTOSO\\kim", "console_user": "CONTOSO\\kim", "upn": upn});
+        let mut files = user(proxy.clone(), account);
+        files.push((
+            "(31) Command windir_system32_Dsregcmd_exe_status output.log",
+            dsreg.into(),
+        ));
+        of(files)
+    };
+    assert!(with(&list("Kim@contoso.example"), "The user has no proxy server").is_some());
+    asked(&list("lee@contoso.example"), USER, USERS);
+}
+
+// ---- devices
+
+#[test]
+fn files_next_to_the_archive_of_a_device_may_be_of_another_one() {
+    let mut inner = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let at = zip::DateTime::from_date_and_time(2026, 12, 20, 12, 0, 0).unwrap();
+    let opt = zip::write::SimpleFileOptions::default().last_modified_time(at);
+    inner.start_file(NETSH, opt).unwrap();
+    inner.write_all(DIRECT.as_bytes()).unwrap();
+    let inner = inner.finish().unwrap().into_inner();
+    let dir = std::env::temp_dir().join(format!("norn-advice-dir-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Logs/IME")).unwrap();
+    std::fs::write(dir.join(LOG), timeout()).unwrap();
+    std::fs::write(dir.join("PC-0815.zip"), inner).unwrap();
+    let a = analyze::run(&Options {
+        inputs: vec![dir.clone()],
+        ..Default::default()
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    let list = rows(&json_of(&a.unwrap()), "DOWNLOAD-TIMEOUT");
+    asked(&list, WINHTTP, DEVICES);
+}
+
+// ---- what is a setting at all
+
+#[test]
+fn only_the_output_of_netsh_is_read_without_its_times() {
+    // a script that looks for the text, notes, and a log that keeps old output
+    for text in [
+        "if ($out -match 'Direct access (no proxy server)') { 'WinHTTP is direct' }".to_string(),
+        "WinHTTP on a good device:\r\n    Direct access (no proxy server).\r\n".into(),
+        format!("Run of 2026-11-02 08:00\r\n{DIRECT}"),
+        format!("{}{DIRECT}", "more text\r\n".repeat(9)),
+    ] {
+        let list = of(vec![
+            (LOG, timeout()),
+            ("Logs/Other/note.log", text.clone()),
+        ]);
+        assert!(with(&list, "WinHTTP has no proxy").is_none(), "{text}");
+        assert!(with(&list, WINHTTP).is_some(), "{text}");
+    }
+    let german = "\r\nAktuelle WinHTTP-Proxyeinstellungen:\r\n\r\n    Direktzugriff (kein Proxyserver).\r\n\r\n";
+    let list = of(vec![(LOG, timeout()), (NETSH, german.into())]);
+    assert!(with(&list, "WinHTTP has no proxy").is_some());
+}
+
+#[test]
+fn a_setting_is_named_whatever_form_its_value_has() {
+    let me = json!({"process_user": "CONTOSO\\erika", "console_user": "CONTOSO\\erika"});
+    let answer = |proxy: Value| {
+        let list = of(user(proxy, me.clone()));
+        let a: Vec<String> = (list.into_iter().filter(|x| x.0 == ANSWERED))
+            .map(|x| x.1)
+            .collect();
+        assert_eq!(a.len(), 1, "{a:?}");
+        a[0].clone()
+    };
+    let script = answer(json!({"ProxyEnable": 0, "AutoConfigURL": "file://C:/net/a.pac"}));
+    assert!(
+        script.starts_with("A proxy script is set: file:"),
+        "{script}"
+    );
+    let server =
+        answer(json!({"ProxyEnable": 1, "ProxyServer": "http=10.1.2.3:80;https=10.1.2.3:81"}));
+    assert!(
+        server.starts_with("The user has the proxy http="),
+        "{server}"
+    );
+}
+
+#[test]
+fn a_password_in_a_proxy_address_is_in_no_output() {
+    let word = "Winter-Beispiel-77";
+    let netsh = PROXY.replace(
+        "proxy.contoso",
+        &format!("http://erika:{word}@proxy.contoso"),
+    );
+    let script = PAC.replace("https://", &format!("https://erika:{word}@"));
+    let files = vec![
+        (LOG, timeout() + &line(20, "10:05:00", &script)),
+        (NETSH, netsh),
+    ];
+    let a = analyse("", &[files]);
+    for masked in [true, false] {
+        let r = crate::report::build(&a, masked);
+        let json = crate::report::to_json(&r);
+        for text in [
+            &json,
+            &crate::render::markdown(&r),
+            &crate::render::html(&r),
+            &crate::render::llm(&r),
+        ] {
+            // unmasked the entries stand as they are in the package
+            assert!(!masked || !text.contains(word) && !text.contains("contoso.example"));
+        }
+        assert!(
+            json.contains("WinHTTP has the proxy ") && json.contains("A proxy script is set: ")
+        );
+    }
+}
+
+#[test]
+fn the_system_event_log_that_covers_the_time_is_named() {
+    let rule = "- { id: T-LOG, severity: warning, title: T, cause: C, fix: [{ step: Look at the log, effort: low, risk: none, answered_by: { fact: system-log } }, { step: S, effort: low, risk: none }], match: { regex: 'lpExitCode 1603' }, tests: { match: ['lpExitCode 1603'] } }";
+    // an older one next to it, and nothing between the two
+    let of = |hour: u32| {
+        let mut a = analyse(rule, &[vec![(LOG, run(APP, 20, hour, &[]))]]);
+        let at = |h: u32| {
+            let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+            day.and_hms_opt(h, 0, 0).unwrap().and_utc()
+        };
+        a.facts.logs = vec![
+            ("Archive-System.evtx".into(), at(1), at(6)),
+            ("System.evtx".into(), at(9), at(18)),
+        ];
+        let r = crate::report::build(&a, true);
+        rows(&serde_json::to_value(&r).unwrap(), "T-LOG")
+    };
+    let list = of(10);
+    let answer = with(&list, "covers the time").unwrap();
+    assert!(answer.1.ends_with("(System.evtx)."), "{answer:?}");
+    asked(
+        &of(7),
+        "Look at the log",
+        "does not cover the time of the last entry.",
+    );
+}
+
+// ---- what a step rests on
+
+#[test]
+fn two_files_of_one_log_are_one_source() {
+    let step = |pac: &str| {
+        let log = timeout() + &line(20, "10:04:00", "Direct access (no proxy server)");
+        let files = vec![(LOG, log), (pac, line(20, "10:05:00", PAC))];
+        let r = one(files);
+        let s = finding(&r, "DOWNLOAD-TIMEOUT")["advice"]["steps"].clone();
+        let s = s.as_array().unwrap().iter();
+        let mut s = s.filter(|x| x["text"].as_str().unwrap().starts_with(WHICH));
+        s.next().unwrap()["level"].as_u64().unwrap()
+    };
+    assert_eq!(step("Logs/IME/AppWorkload-20261220-100600.log"), 3);
+    assert_eq!(step("Logs/IME/IntuneManagementExtension.log"), 2);
+}
+
+// ---- the lists of rules
+
+#[test]
+fn a_time_limit_is_refused_where_it_means_nothing() {
+    for fact in ["restart-since", "system-log"] {
+        let rule = format!("- {{ id: X, severity: warning, title: T, cause: C, match: {{ regex: abc }}, fix: [{{ step: a, effort: low, risk: none }}, {{ step: b, effort: low, risk: none, answered_by: {{ fact: {fact}, within: 5 }} }}] }}");
+        let e = crate::rules::parse_rules(&rule).expect_err("it is taken");
+        assert!(
+            e.contains("rule X") && e.contains("`b`") && e.contains("within"),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn what_is_wrong_with_a_fix_is_said_with_the_rule_and_the_step() {
+    for (fix, why) in [
+        ("[]", "the list has no step"),
+        ("5", "has to be a text or a list of steps"),
+        ("{ step: a }", "has to be a text or a list of steps"),
+        ("null", "has to be a text or a list of steps"),
+        ("[Look at it]", "step 1: invalid type"),
+        ("[{ step: Look at it, risk: none }]", "step `Look at it`: missing field `effort`"),
+        ("[{ step: Look at it, effort: little, risk: none }]", "step `Look at it`: unknown variant `little`"),
+        ("[{ step: a, effort: low, risk: none }, { step: b, effort: low, risk: none, answered_by: { fact: weather } }]", "step `b`: unknown variant `weather`"),
+    ] {
+        let rule = format!("- {{ id: T-ONE, severity: warning, title: T, match: {{ regex: a }} }}\n- {{ id: T-TWO, severity: warning, title: T, match: {{ regex: a }}, fix: {fix} }}");
+        let e = crate::rules::parse_rules(&rule).expect_err(fix);
+        assert!(e.starts_with(&format!("rule T-TWO: fix: {why}")), "{fix}: {e}");
+    }
+    // one text needs nothing else, as before
+    let rule = "- { id: T, severity: warning, title: T, match: { regex: a }, fix: Look at it }";
+    let r = crate::rules::parse_rules(rule).unwrap();
+    assert!(r[0].steps.is_empty() && r[0].def.fix.text() == "Look at it");
+}
+
+// ---- the sentence next to the finding
+
+#[test]
+fn the_network_settings_of_a_finding_know_the_output_of_netsh() {
+    let r = one(vec![(LOG, timeout()), (NETSH, DIRECT.into())]);
+    let text = finding(&r, "DOWNLOAD-TIMEOUT").to_string();
+    assert!(
+        text.contains("Network settings in this package: WinHTTP without proxy."),
+        "{text}"
+    );
+    let r = one(vec![(LOG, timeout()), (NETSH, PROXY.into())]);
+    let text = finding(&r, "DOWNLOAD-TIMEOUT").to_string();
+    assert!(
+        text.contains("Network settings in this package: WinHTTP proxy "),
+        "{text}"
+    );
+    assert!(!text.contains("proxy.contoso.example"));
+}
+
+// ---- the handoff
+
+#[test]
+fn the_handoff_writes_the_same_advice_once() {
+    let rule = |id: &str| {
+        format!("- {{ id: {id}, severity: warning, title: {id}, cause: C, fix: [{{ step: A long step that every rule of the network has, effort: low, risk: none }}, {{ step: Another one that is as long as the first one, effort: low, risk: none }}], match: {{ regex: '{id} failed' }}, tests: {{ match: ['{id} failed'] }} }}\n")
+    };
+    let log = run(APP, 20, 10, &["T-ONE failed", "T-TWO failed"]);
+    let a = analyse(&(rule("T-ONE") + &rule("T-TWO")), &[vec![(LOG, log)]]);
+    let r = crate::report::build(&a, true);
+    let (llm, md) = (crate::render::llm(&r), crate::render::markdown(&r));
+    let head = llm.split("## Unmatched").next().unwrap();
+    assert_eq!(head.matches("A long step that every rule").count(), 1);
+    assert_eq!(
+        head.matches("- **Advice:** the same as at the first finding of rule `T-ONE`\n")
+            .count(),
+        1
+    );
+    assert_eq!(md.matches("A long step that every rule").count(), 2);
+}

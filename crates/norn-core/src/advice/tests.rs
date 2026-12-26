@@ -27,6 +27,8 @@ const WINHTTP: &str = "Check which proxy WinHTTP has";
 const USER: &str = "Check which proxy or proxy script the user has";
 const WHICH: &str = "Find out whether the service behind this entry uses WinHTTP";
 
+mod doubt;
+
 /// Each list of files is an input of its own.
 fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {
     static CALL: AtomicUsize = AtomicUsize::new(0);
@@ -40,13 +42,16 @@ fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {
         let path = dir.join(format!("d{n}.zip"));
         let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         for (name, text) in files {
-            // a name with "!" in front: written on 24 December
-            let late = zip::DateTime::from_date_and_time(2026, 12, 24, 9, 0, 0).unwrap();
-            let of = zip::write::SimpleFileOptions::default();
-            let (name, of) = match name.strip_prefix('!') {
-                Some(n) => (n, of.last_modified_time(late)),
-                None => (*name, of),
+            // written on 20 December, with "!" in front on the 24th, with "<" on the
+            // 10th, with "?" the archive has no time for it
+            let on = |day| zip::DateTime::from_date_and_time(2026, 12, day, 12, 0, 0).unwrap();
+            let (name, at) = match name.split_at(1) {
+                ("!", n) => (n, on(24)),
+                ("<", n) => (n, on(10)),
+                ("?", n) => (n, zip::DateTime::default()),
+                _ => (*name, on(20)),
             };
+            let of = zip::write::SimpleFileOptions::default().last_modified_time(at);
             z.start_file(name, of).unwrap();
             z.write_all(text.as_bytes()).unwrap();
         }
@@ -235,18 +240,17 @@ fn a_setting_from_long_after_the_failure_answers_nothing() {
     let old = "not for the time of the last entry.";
     // the package was made three days later
     let log = timeout() + &line(23, "10:00:00", "Something else");
-    let list = rows(
-        &one(vec![(LOG, log), (NETSH, DIRECT.into())]),
-        "DOWNLOAD-TIMEOUT",
-    );
+    let netsh = format!("!{NETSH}");
+    let files = vec![(LOG, log), (netsh.as_str(), DIRECT.into())];
+    let list = rows(&one(files), "DOWNLOAD-TIMEOUT");
     assert_eq!(asked(&list, WINHTTP, old), ASSUMED);
     // the logs end with the failure, and the file is from days later
-    let netsh = format!("!{NETSH}");
     let files = vec![(LOG, timeout()), (netsh.as_str(), DIRECT.into())];
     asked(&rows(&one(files), "DOWNLOAD-TIMEOUT"), WINHTTP, old);
     // the collector says that the package is from days later
     let mut files = system(json!({}), "2026-12-24 11:00:00 +00:00");
-    files.extend([(LOG, timeout()), (NETSH, DIRECT.into())]);
+    let undated = format!("?{NETSH}");
+    files.extend([(LOG, timeout()), (undated.as_str(), DIRECT.into())]);
     asked(&rows(&one(files), "DOWNLOAD-TIMEOUT"), WINHTTP, old);
     // an entry with a time of its own
     let log = timeout() + &line(23, "10:00:00", PAC);
@@ -436,7 +440,7 @@ fn started(a: &mut Analysis, hour: u32) {
     (e.offset_min, e.idx) = (Some(0), a.events.len());
     a.events.push(e);
     a.subject.push(None);
-    a.log_spans.push(("evtx:system".into(), at(8), at(18)));
+    (a.facts.logs).push(("System.evtx".into(), at(8), at(18)));
 }
 
 #[test]

@@ -390,6 +390,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     let mut sources = Vec::new();
     let mut log_spans = Vec::new();
+    let mut system_logs: Vec<crate::advice::facts::Span> = Vec::new();
     let mut all: Vec<Event> = Vec::new();
     let mut jumps = Vec::new();
     let mut installed: Vec<(String, String)> = Vec::new();
@@ -594,7 +595,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             status: p.status.clone(),
         });
         if let Some((first, last)) = p.span {
-            log_spans.push((parse::source_name(&f.path, f.kind), first, last));
+            let name = parse::source_name(&f.path, f.kind);
+            if name.starts_with("evtx:system") {
+                system_logs.push((f.path.clone(), first, last));
+            }
+            log_spans.push((name, first, last));
         }
         all.extend(p.events);
     }
@@ -832,7 +837,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             literals.push((k, v));
         }
     }
-    let hosts = facts.hosts();
+    let (hosts, accounts) = (facts.hosts(), facts.accounts());
     let mut coords = facts.resolve();
     if tz.local_only {
         for c in coords.iter_mut().filter(|c| c.key != "collected") {
@@ -845,7 +850,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let more = crate::pmpc::sensitive(&events);
     literals.extend(more.into_iter().filter(|x| !known.contains(x)));
     // masking corpus
-    let corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
+    let mut corpus: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
+    corpus.extend(settings.iter().flat_map(|n| n.texts()));
     let mut paths: Vec<String> = sources.iter().map(|s| s.file.clone()).collect();
     paths.extend(events.iter().map(|e| e.source.clone()));
     paths.sort();
@@ -903,6 +909,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &fr.flows,
         package_period(&events).1,
         tz.local_only,
+        &settings,
         &mut hits,
     );
     crate::msi::name_actions(&rules, &events, &mut hits);
@@ -941,6 +948,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         files: sources.iter().map(|s| s.file.as_str()).collect(),
         inputs: opts.inputs.len(),
         hosts,
+        accounts,
+        logs: system_logs,
         end,
         made: (stated.iter())
             .map(|s| s.local.and_utc() - Duration::minutes(s.offset_min.into()))
@@ -1833,7 +1842,7 @@ pub(crate) fn judged(
     );
     crate::installs::part(&rules, &attempts, &mut hits);
     let end = package_period(&events).1;
-    assess::assess(&rules, &events, &fr.flows, end, false, &mut hits);
+    assess::assess(&rules, &events, &fr.flows, end, false, &[], &mut hits);
     crate::msi::name_actions(&rules, &events, &mut hits);
     crate::together::hits(&rules, &events, &Default::default(), end, &mut hits);
     crate::installs::join(&rules, &attempts, &mut hits);
@@ -1891,6 +1900,7 @@ pub(crate) fn judged_with_remediations(
         &[],
         package_period(&events).1,
         false,
+        &[],
         &mut hits,
     );
     (rules, events, hits)

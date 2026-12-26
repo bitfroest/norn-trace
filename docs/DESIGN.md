@@ -103,21 +103,39 @@ needs a reason in its pull request.
      (`fixes`) or facts it needs (`only_with`). An answer is an entry of the same
      operation, judged as for hypotheses, or a fact (`advice/facts.rs`), and it
      stands with its place instead of the step. In doubt the step stays and says
-     why: the package has more than one input, archive or host name; it knows more
-     than one user or was made with another account (settings of a user only); the
-     fact is further from the last entry of the finding than `within`, or on another
-     clock; the package says different things. A rule needs one step that nothing
+     why: the package has more than one input, archive or host name, or files next to
+     a ZIP file; it knows more than one user, or does not show that the account that
+     made it is the one signed in (settings of a user only); the fact is further from
+     the last entry of the finding than `within`, or on another clock; one of the
+     entries of the finding has no time, because that can be the last one; the package
+     says different things, also where nobody knows when one of them was so. A rule needs one step that nothing
      can answer or hide, so a finding never ends up without advice.
-   - A setting in a file without times was read when the package was made. That moment
-     is the last time of the package, or later if the collector or the time of the
-     file says so. The output of `netsh winhttp show proxy` is taken while the file is
-     read, because its lines are no entries.
+   - The output of a tool has no time: it was read when the package was made. That
+     moment is the last time of the package, or later if the collector or the time of
+     the file says so. A file that is older than the package counts from its own time.
+     With neither a time of the file nor one of the collector it answers nothing,
+     because the logs can end days before the package was made. An entry without a time
+     in a log answers nothing either: it can be as old as the log. The time of a file
+     has no zone, so 14 hours to either side stay open.
+   - The output of `netsh winhttp show proxy` is taken while the file is read, because
+     its lines are no entries. Only a file that holds this output and nothing else
+     counts; a script or a log with the same words does not.
+   - `within` is a day unless the rule says otherwise. Proxy settings change rarely, and
+     the answer names its time. Free space changes with every download, so the built-in
+     rules give it two hours.
    - Order of the steps (`advice::Level`): 1 the log proves the cause (the finding is
-     confirmed, or the hypothesis is), 2 facts of two files or more lead to the step,
+     confirmed, or the hypothesis is), 2 facts of two sources or more lead to the step,
      3 assumption, 4 general troubleshooting. Within a level the fix comes before a
      `workaround`, then effort, then risk. With a step of level 1 or 2, also at a
      finding that says more exactly why the same installation failed, level 4 is
      named an addition. It is never left out.
+   - Level 2 asks for sources that do not depend on each other. All files of one log
+     are one source, and so is all that one facts file says: what is wrong there is wrong
+     in both. The output of `netsh` and the log of the agent are two. The failure itself
+     is not counted; it is what has to be explained.
+   - The handoff (`--format llm`) has a limit. Advice that an earlier finding has word
+     for word is replaced by a reference to the rule of that one: all of it, or what the
+     package answers. A step a finding does not share is always written out.
    - A resolved finding has no steps. `fix` in the JSON report stays the text of the
      rule, `advice` is what holds for this package.
    Detectors (Rust) are reserved for checks a regex cannot express (state

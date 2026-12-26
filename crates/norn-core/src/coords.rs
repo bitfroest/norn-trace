@@ -95,12 +95,20 @@ impl Facts {
 
     /// How many devices the sources name.
     pub fn hosts(&self) -> usize {
-        let short = |f: &Fact| Some(f.value.split('.').next()?.to_lowercase());
-        let names = self.all.iter().filter(|f| f.key == "host");
-        names
-            .filter_map(short)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
+        let short = |v: &str| v.split('.').next().unwrap_or(v).to_lowercase();
+        self.differ("host", short)
+    }
+
+    /// How many accounts the sources name.
+    pub fn accounts(&self) -> usize {
+        let real = |v: &str| (!is_placeholder_upn(v)).then(|| v.to_lowercase());
+        self.differ("upn", |v| real(v).unwrap_or_default())
+    }
+
+    fn differ(&self, key: &str, name: impl Fn(&str) -> String) -> usize {
+        let names = self.all.iter().filter(|f| f.key == key);
+        let names: std::collections::BTreeSet<String> = names.map(|f| name(&f.value)).collect();
+        names.iter().filter(|n| !n.is_empty()).count()
     }
 
     /// Final list in display order. A host name with dots is split into the

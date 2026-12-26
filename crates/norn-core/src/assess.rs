@@ -6,6 +6,7 @@
 //! provider or a code. A resolved hit is never dropped: it moves to Context
 //! and names the event that resolved it.
 
+use crate::advice::facts::Noted;
 use crate::analyze::Hit;
 use crate::certainty;
 use crate::codes;
@@ -387,6 +388,7 @@ pub fn assess(
     flows: &[Flow],
     end: Option<DateTime<Utc>>,
     local_only: bool,
+    outputs: &[Noted],
     hits: &mut Vec<Hit>,
 ) {
     let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -414,7 +416,7 @@ pub fn assess(
         }
     }
     hits.extend(extra);
-    let facts = network_facts(events);
+    let facts = network_facts(events, outputs);
     if !facts.is_empty() {
         for h in hits.iter_mut().filter(|h| rules[h.rule].def.network) {
             push_note(h, &facts);
@@ -429,8 +431,9 @@ pub fn assess(
     }
 }
 
-/// Proxy settings the package itself shows (netsh output, agent logs).
-fn network_facts(events: &[Event]) -> String {
+/// Proxy settings the package itself shows (agent logs, output of netsh: `outputs`
+/// has the one whose lines are no entries).
+fn network_facts(events: &[Event], outputs: &[Noted]) -> String {
     static R: OnceLock<[Regex; 3]> = OnceLock::new();
     let [direct, server, pac] = R.get_or_init(|| {
         [
@@ -456,6 +459,13 @@ fn network_facts(events: &[Event]) -> String {
             ));
         }
     }
+    let of_file = || {
+        Some(match outputs.iter().find_map(Noted::winhttp)? {
+            Some(proxy) => format!("WinHTTP proxy {proxy}"),
+            None => "WinHTTP without proxy".to_string(),
+        })
+    };
+    let winhttp = winhttp.or_else(of_file);
     let l: Vec<String> = winhttp.into_iter().chain(script).collect();
     if l.is_empty() {
         return String::new();

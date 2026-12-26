@@ -18,13 +18,14 @@ use crate::assess::{Confidence, Standing};
 use crate::evidence::{self, Hypothesis, Package, Row, State};
 use crate::model::{cut, Severity};
 use crate::rules::{MatchSpec, Rule, RuleDef};
-use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
 pub mod facts;
 use facts::{Fact, Told};
 
+/// Label of what the package answers.
+pub const ANSWERED: &str = "Answered by the package";
 /// Longest answer in a row, without its place.
 const TEXT: usize = 200;
 /// Entries that are written out per answer; the number of the others is given.
@@ -38,6 +39,8 @@ pub struct Fix {
     /// The text, if it is no list.
     text: String,
     pub steps: Vec<StepDef>,
+    /// What is wrong with it. Kept, because only the rule knows its name.
+    problem: Option<String>,
 }
 
 impl Fix {
@@ -58,23 +61,33 @@ impl Fix {
 impl<'de> Deserialize<'de> for Fix {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_yaml::Value::deserialize(d)?;
-        if !v.is_sequence() {
-            let text = serde_yaml::from_value(v).map_err(|e| D::Error::custom(e.to_string()))?;
-            return Ok(Fix {
-                text,
-                steps: Vec::new(),
-            });
+        let mut fix = Fix::default();
+        match read(v) {
+            Ok((text, steps)) => (fix.text, fix.steps) = (text, steps),
+            Err(why) => fix.problem = Some(why),
         }
-        let steps: Vec<StepDef> =
-            serde_yaml::from_value(v).map_err(|e| D::Error::custom(format!("fix: {e}")))?;
-        if steps.is_empty() {
-            return Err(D::Error::custom("fix: the list has no step"));
-        }
-        Ok(Fix {
-            text: String::new(),
-            steps,
-        })
+        Ok(fix)
     }
+}
+
+/// The text or the steps, or what is wrong, with the step.
+fn read(v: serde_yaml::Value) -> Result<(String, Vec<StepDef>), String> {
+    use serde_yaml::Value;
+    let list = match v {
+        Value::String(text) => return Ok((text, Vec::new())),
+        Value::Sequence(list) if list.is_empty() => return Err("the list has no step".into()),
+        Value::Sequence(list) => list,
+        _ => return Err("has to be a text or a list of steps".into()),
+    };
+    let mut steps = Vec::new();
+    for (n, x) in list.into_iter().enumerate() {
+        let name = match x.get("step").and_then(Value::as_str) {
+            Some(text) => format!("`{}`", text.trim()),
+            None => (n + 1).to_string(),
+        };
+        steps.push(serde_yaml::from_value(x).map_err(|e| format!("step {name}: {e}"))?);
+    }
+    Ok((String::new(), steps))
 }
 
 /// How much work a step is.
@@ -154,6 +167,7 @@ impl StepDef {
 pub struct AnswerDef {
     pub fact: Option<Fact>,
     /// Minutes between the last entry of the finding and the fact (default: a day).
+    /// Not for a restart or a log, which come after that entry or cover it.
     pub within: Option<i64>,
     pub regex: Option<String>,
     #[serde(rename = "not")]
@@ -199,6 +213,9 @@ pub struct Step {
 
 /// The steps of `def`, or what is wrong with them.
 pub fn compile(def: &RuleDef) -> Result<Vec<Step>, String> {
+    if let Some(why) = &def.fix.problem {
+        return Err(format!("rule {}: fix: {why}", def.id));
+    }
     let mut out: Vec<Step> = Vec::new();
     for s in &def.fix.steps {
         let text = s.step.trim();
@@ -222,7 +239,10 @@ pub fn compile(def: &RuleDef) -> Result<Vec<Step>, String> {
         let entry = match &s.answered_by {
             None => None,
             Some(a) => match (&a.fact, &a.regex) {
-                (Some(_), None) => {
+                (Some(f), None) => {
+                    if a.within.is_some() && !f.has_distance() {
+                        return err("cannot have within: this fact has no distance in time");
+                    }
                     if !(1..=MAX_WITHIN).contains(&a.within.unwrap_or(facts::DAY)) {
                         return err(&format!("needs within from 1 to {MAX_WITHIN} minutes"));
                     }
@@ -458,9 +478,9 @@ fn sorted<'a>(
             else {
                 continue;
             };
-            let files: BTreeSet<&str> = list.iter().map(|t| t.file()).collect();
+            let sources: BTreeSet<&str> = list.iter().map(|t| t.source(a)).collect();
             if !s.def.general && s.hypothesis.is_none() {
-                level = match files.len() {
+                level = match sources.len() {
                     2.. => Level::Supported,
                     _ => Level::Assumed,
                 };
@@ -595,7 +615,7 @@ pub fn build(a: &Analysis, at: usize, masked: bool) -> Advice {
         general && (open.iter().any(|o| o.level <= Level::Supported) || strong_beside(a, at));
     let mut rows: Vec<Row> = Vec::new();
     for (_, answer) in &answered {
-        let x = row("Answered by the package".into(), answer.clone());
+        let x = row(ANSWERED.into(), answer.clone());
         if !rows.contains(&x) {
             rows.push(x);
         }
