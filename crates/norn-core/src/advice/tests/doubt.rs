@@ -102,6 +102,31 @@ fn a_setting_of_unknown_time_that_differs_leaves_doubt() {
     asked(&of(files), WINHTTP, DIFFERS);
 }
 
+#[test]
+fn a_finding_on_two_clocks_has_no_last_one() {
+    let rule = "- { id: T-TWO, severity: warning, title: T, cause: C, fix: [{ step: Check which proxy WinHTTP has, effort: low, risk: none, answered_by: { fact: winhttp-proxy } }, { step: S, effort: low, risk: none }], match: { regex: 'the download stopped' }, tests: { match: ['the download stopped'] } }";
+    let list = |local: &str| {
+        let files = vec![
+            (
+                "Logs/Other/service.log",
+                "2026-12-20T10:01:00Z ERROR the download stopped\r\n".into(),
+            ),
+            (
+                "Logs/Other/agent.log",
+                format!("2026-12-20 09:00:00 ERROR {local}\r\n"),
+            ),
+            (NETSH, DIRECT.into()),
+        ];
+        rows(&json_of(&analyse(rule, &[files])), "T-TWO")
+    };
+    assert!(with(&list("something else"), WINHTTP).is_none());
+    asked(
+        &list("the download stopped"),
+        WINHTTP,
+        "carry no certain time.",
+    );
+}
+
 // ---- users
 
 #[test]
@@ -122,6 +147,14 @@ fn the_user_of_a_noted_setting_has_to_be_the_one_signed_in() {
     // the same name on the device and in the domain are two accounts
     let local = json!({"process_user": "PC-4711\\erika", "console_user": "CONTOSO\\erika"});
     asked(&list(local), USER, USERS);
+}
+
+#[test]
+fn the_agent_names_a_script_whoever_made_the_package() {
+    let account = json!({"user": {"process_user": "NT AUTHORITY\\SYSTEM", "console_user": null}});
+    let mut files = system(account, "2026-12-20 11:00:00 +00:00");
+    files.push((LOG, timeout() + &line(20, "10:05:00", PAC)));
+    assert!(with(&of(files), "A proxy script is set: ").is_some());
 }
 
 #[test]
@@ -180,6 +213,52 @@ fn files_next_to_the_archive_of_a_device_may_be_of_another_one() {
     });
     std::fs::remove_dir_all(&dir).unwrap();
     let list = rows(&json_of(&a.unwrap()), "DOWNLOAD-TIMEOUT");
+    asked(&list, WINHTTP, DEVICES);
+}
+
+#[test]
+fn two_packages_in_a_folder_are_two_devices() {
+    let pack = |files: &[(&str, String)]| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let at = zip::DateTime::from_date_and_time(2026, 12, 20, 12, 0, 0).unwrap();
+        for (name, text) in files {
+            let opt = zip::write::SimpleFileOptions::default().last_modified_time(at);
+            z.start_file(*name, opt).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    };
+    let of = |files: &[(&str, Vec<u8>)]| {
+        static CALL: AtomicUsize = AtomicUsize::new(0);
+        let call = CALL.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("norn-advice-two-{}-{call}", std::process::id()));
+        for (name, bytes) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let a = analyze::run(&Options {
+            inputs: vec![dir.clone()],
+            ..Default::default()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        rows(&json_of(&a.unwrap()), "DOWNLOAD-TIMEOUT")
+    };
+    let log = pack(&[(LOG, timeout())]);
+    let netsh = pack(&[(NETSH, DIRECT.into())]);
+    asked(&of(&[("a.zip", log), ("b.zip", netsh)]), WINHTTP, DEVICES);
+    // two folders of the collector, without a name of a device
+    let made = json!({"engine": "norn-collect", "generated": "2026-12-20 11:00:00 +00:00", "steps": [], "files": []});
+    let made = made.to_string().into_bytes();
+    let list = of(&[
+        ("a/collector-log.json", made.clone()),
+        ("a/system.json", b"{}".to_vec()),
+        ("a/Logs/IME/AppWorkload.log", timeout().into_bytes()),
+        ("b/collector-log.json", made),
+        ("b/system.json", b"{}".to_vec()),
+        ("b/netsh.log", DIRECT.into()),
+    ]);
     asked(&list, WINHTTP, DEVICES);
 }
 
@@ -379,4 +458,34 @@ fn the_handoff_writes_the_same_advice_once() {
         1
     );
     assert_eq!(md.matches("A long step that every rule").count(), 2);
+}
+
+#[test]
+fn the_handoff_keeps_the_steps_a_finding_does_not_share() {
+    let rule = |id: &str, own: &str| {
+        format!("- {{ id: {id}, severity: warning, title: {id}, cause: C, fix: [{{ step: {own}, effort: low, risk: none }}, {{ step: Ask, effort: low, risk: none, answered_by: {{ fact: winhttp-proxy }} }}], match: {{ regex: '{id} failed' }}, tests: {{ match: ['{id} failed'] }} }}\n")
+    };
+    let short = |id: &str| {
+        format!("- {{ id: {id}, severity: warning, title: {id}, cause: C, fix: Look, match: {{ regex: '{id} failed' }}, tests: {{ match: ['{id} failed'] }} }}\n")
+    };
+    let rules = rule("T-ONE", "The first step") + &rule("T-TWO", "The other step");
+    let rules = rules + &short("T-THREE") + &short("T-FOUR");
+    let lines = [
+        "T-ONE failed",
+        "T-TWO failed",
+        "T-THREE failed",
+        "T-FOUR failed",
+    ];
+    let files = vec![(LOG, run(APP, 20, 10, &lines)), (NETSH, DIRECT.into())];
+    let a = analyse(&rules, &[files]);
+    let llm = crate::render::llm(&crate::report::build(&a, true));
+    let head = llm.split("## Unmatched").next().unwrap();
+    for step in ["The first step", "The other step"] {
+        assert_eq!(head.matches(step).count(), 1, "{step}");
+    }
+    assert_eq!(head.matches("WinHTTP has no proxy server").count(), 1);
+    let again = "- **Answered by the package:** the same as at the first finding of rule `T-";
+    assert_eq!(head.matches(again).count(), 1);
+    // a short text says as much as the reference
+    assert_eq!(head.matches("- **Fix:** Look\n").count(), 2);
 }
