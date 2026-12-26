@@ -18,10 +18,10 @@ fn on(device: u32, source: &str, text: &str) -> Vec<Event> {
 fn agent(device: u32, text: &str) -> Vec<Event> {
     on(device, "appworkload", text)
 }
-fn failed(day: u32, hour: u32) -> String {
+pub(super) fn failed(day: u32, hour: u32) -> String {
     run(APP, day, hour, &[])
 }
-fn good(day: u32, hour: u32) -> String {
+pub(super) fn good(day: u32, hour: u32) -> String {
     (failed(day, hour).replace("lpExitCode 1603", "lpExitCode 0"))
         .replace("defined as Failed", "defined as Success")
         .replace("status: Failed", "status: Success")
@@ -272,4 +272,22 @@ fn a_success_on_another_device_contradicts_no_failure() {
     );
     let of = |r: &Value| r["contradictions"].as_array().map_or(0, |l| l.len());
     assert_eq!((of(&one), of(&two)), (1, 0));
+}
+
+// ---- questions
+
+#[test]
+fn whether_the_app_is_installed_is_a_question_for_each_device() {
+    // the exit code of one device against the detection of the other
+    let ran = good(20, 10);
+    let ran = ran.trim_end().rsplit_once('\n').unwrap().0.to_string() + "\n";
+    let missing = line(20, "10:20:00", &format!("[Win32App][DetectionActionHandler] Detection for policy with id: {APP} resulted in action status: Success and detection state: NotDetected."));
+    let [one, two] = both("", &ran, &missing);
+    let of = |r: &Value| r["questions"].to_string().contains("disagrees");
+    assert_eq!(
+        (of(&one), of(&two)),
+        (true, false),
+        "{:#}",
+        one["questions"]
+    );
 }
