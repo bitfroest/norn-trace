@@ -349,13 +349,14 @@ const tests = {
     eq("a finding without groups", findingFacts(report.findings[1]).includes("- "), false);
     return bad;
   } },
-  "an app and a remediation name their device where there are several": { run: async () => {
+  "what a list has for each device names it": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
     const flow = (outcome, more) => ({ id: "app", name: "Reader", kind: "win32", outcome, last_exit_code: 0, steps: [], ...more });
     const open = MOCK.cmds.open_paths;
     MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), flows: [flow("Failed", { device: "<b>one</b>" }), flow("Installed", { device: "two" }), flow("Detected")],
-      remediations: ["one", "two", undefined].map((device) => ({ id: "22222222-aaaa", device, state: "compliant", reason: "", versions: [], execution: { account: "system" }, runs: 1, history: [], run_list: [], events: [] })) });
+      remediations: ["one", "two", undefined].map((device) => ({ id: "22222222-aaaa", device, state: "compliant", reason: "", versions: [], execution: { account: "system" }, runs: 1, history: [], run_list: [], events: [] })),
+      pmpc: { apps: [{ app: "Reader", version: "1", state: "installed", note: "", device: "<i>one</i>" }, { app: "Reader", version: "1", state: "installed", note: "" }], checks: [], runs: [], installs: [], other_logs: [] } });
     await load("a.zip");
     await view("findings");
     MOCK.cmds.open_paths = open;
@@ -369,6 +370,7 @@ const tests = {
     const rem = [...document.querySelectorAll("#rem-list details.flow")];
     eq("remediations", rem.map((c) => c.querySelector("summary > .muted").textContent.split("–")[0]), ["on one · ", "on two · ", ""]);
     eq("their keys", new Set(rem.map((c) => c.dataset.k)).size, 3);
+    eq("Patch My PC", [...document.querySelectorAll("#pmpc-list tbody td:first-child")].map((c) => c.textContent), ["Reader · on <i>one</i>", "Reader"]);
     return bad;
   } },
   "one file dialog at a time, the window goes on": { run: async () => {

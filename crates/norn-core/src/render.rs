@@ -363,10 +363,11 @@ fn opt(v: Option<i64>) -> String {
 
 /// "Contoso Reader 26.1 (update)" of one ScriptRunner start.
 fn pmpc_run_name(x: &crate::pmpc::Run) -> String {
-    match &x.action {
+    let name = match &x.action {
         Some(a) => format!("{} ({a})", x.label()),
         None => x.label(),
-    }
+    };
+    name + &on_device(&x.device_name)
 }
 
 /// What followed a failed run.
@@ -419,7 +420,7 @@ fn md_pmpc(o: &mut String, r: &Report) {
             let _ = writeln!(
                 o,
                 "| {} | {} | {} | {} | {} |",
-                md_text(&a.app),
+                md_text(&(a.app.clone() + &on_device(&a.device_name))),
                 md_text(&a.version),
                 a.state,
                 a.last.as_deref().unwrap_or(""),
@@ -466,7 +467,7 @@ fn md_pmpc(o: &mut String, r: &Report) {
                     ""
                 },
                 md_text(i.product.as_deref().unwrap_or("")),
-                md_text(i.version.as_deref().unwrap_or("")),
+                md_text(&(i.version.clone().unwrap_or_default() + &on_device(&i.device_name))),
                 opt(i.status),
                 md_text(crate::report::file_name(&i.file))
             );
@@ -492,7 +493,7 @@ fn md_pmpc(o: &mut String, r: &Report) {
             let _ = writeln!(
                 o,
                 "| {} | {} | {} | {} | {} | {} |",
-                md_text(&c.app),
+                md_text(&(c.app.clone() + &on_device(&c.device_name))),
                 md_text(&c.version),
                 pmpc_state(c),
                 opt(c.install_exit),
@@ -563,7 +564,7 @@ fn html_pmpc(o: &mut String, r: &Report) {
                 o,
                 "<tr{}><td data-l=\"App\"><b>{}</b></td><td data-l=\"Version\" class=\"mono\">{}</td><td data-l=\"State\" class=\"nw {}\">{}</td><td data-l=\"Last check\" class=\"nw\">{}</td><td data-l=\"Remark\" class=\"muted\">{}</td></tr>",
                 if a.stale { " class=\"old\"" } else { "" },
-                esc(&a.app),
+                esc(&(a.app.clone() + &on_device(&a.device_name))),
                 esc(&a.version),
                 pmpc_class(&a.state),
                 esc(&a.state),
@@ -605,7 +606,7 @@ fn html_pmpc(o: &mut String, r: &Report) {
                 t(&i.time),
                 if i.date_unclear { " (day/month unclear)" } else { "" },
                 esc(i.product.as_deref().unwrap_or("")),
-                esc(i.version.as_deref().unwrap_or("")),
+                esc(&(i.version.clone().unwrap_or_default() + &on_device(&i.device_name))),
                 if bad { "bad" } else { "" },
                 opt(i.status),
                 esc(&i.file)
@@ -630,7 +631,7 @@ fn html_pmpc(o: &mut String, r: &Report) {
                 o,
                 "<tr{}><td data-l=\"App\">{}{codes}</td><td data-l=\"Version\" class=\"mono\">{}</td><td data-l=\"State\">{}</td><td data-l=\"Detection\">{}</td><td data-l=\"Requirement\">{}</td><td data-l=\"Checks\">{}</td><td data-l=\"First / last check\" class=\"muted\">{} – {}</td><td data-l=\"Last found\" class=\"muted\">{}</td><td data-l=\"Install exit\" class=\"{}\">{}</td></tr>",
                 if pmpc_active(c) { "" } else { " class=\"old\"" },
-                esc(&c.app),
+                esc(&(c.app.clone() + &on_device(&c.device_name))),
                 esc(&c.version),
                 esc(&pmpc_state(c)),
                 found(c.detection),

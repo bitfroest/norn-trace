@@ -33,7 +33,7 @@ use crate::model::{Event, Level};
 use regex::Regex;
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 /// Path parts that mark Patch My PC client logs (every line is kept).
@@ -98,6 +98,12 @@ pub struct Check {
     pub install_exit: Option<i64>,
     pub install_time: Option<String>,
     pub install_event: Option<usize>,
+    /// Number of the device.
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name, only with several devices.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     /// User the check ran for (empty: the device).
     #[serde(skip)]
     who: String,
@@ -133,6 +139,12 @@ pub struct App {
     pub lost_event: Option<usize>,
     /// The points above in one sentence.
     pub note: String,
+    /// Number of the device.
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name, only with several devices.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
 }
 
 /// One start of the ScriptRunner.
@@ -170,6 +182,12 @@ pub struct Run {
     pub end: Option<String>,
     pub end_event: usize,
     pub errors: Vec<String>,
+    /// Number of the device.
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name, only with several devices.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -182,6 +200,12 @@ pub struct Install {
     pub event: Option<usize>,
     /// Day and month of the log could be swapped (no evidence in the package).
     pub date_unclear: bool,
+    /// Number of the device.
+    #[serde(skip)]
+    pub device: u32,
+    /// Its name, only with several devices.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     #[serde(skip)]
     start_event: usize,
 }
@@ -211,15 +235,22 @@ impl Pmpc {
     }
 
     /// Copy for the report: times filled in, texts through `text`,
-    /// versions and IDs through `value`, paths through `path` (masking).
+    /// versions and IDs through `value`, paths through `path` (masking). `device`: the
+    /// name of each.
     pub fn for_report(
         &self,
         time: &dyn Fn(usize) -> Option<String>,
         text: &dyn Fn(&str) -> String,
         value: &dyn Fn(&str) -> String,
         path: &dyn Fn(&str) -> String,
+        device: &dyn Fn(u32) -> String,
     ) -> Pmpc {
         let mut p = self.clone();
+        let own = p.checks.iter_mut().map(|x| (&mut x.device_name, x.device));
+        let own = own.chain(p.apps.iter_mut().map(|x| (&mut x.device_name, x.device)));
+        let own = own.chain(p.runs.iter_mut().map(|x| (&mut x.device_name, x.device)));
+        let own = own.chain((p.installs.iter_mut()).map(|x| (&mut x.device_name, x.device)));
+        own.for_each(|(name, n)| *name = device(n));
         let mo = |v: &mut Option<String>| *v = v.as_deref().map(text);
         let vo = |v: &mut Option<String>| *v = v.as_deref().map(value);
         let at = |e: Option<usize>| e.and_then(time);
@@ -710,8 +741,32 @@ fn is_own_log(file: &str) -> bool {
             .any(|m| name.contains(m))
 }
 
-/// `unclear_dates`: MSI logs whose day and month could be swapped.
+/// `unclear_dates`: MSI logs whose day and month could be swapped. Each device is read
+/// alone: the same app is checked and installed on many of them.
 pub fn build(events: &[Event], unclear_dates: &[String]) -> Pmpc {
+    let own = events.iter().filter(|e| is_pmpc_path(&e.file));
+    let devices: BTreeSet<u32> = own.map(|e| e.device).collect();
+    let mut p = Pmpc::default();
+    for &device in &devices {
+        let x = of_device(events, device, unclear_dates);
+        p.apps.extend(x.apps);
+        p.checks.extend(x.checks);
+        p.runs.extend(x.runs);
+        p.installs.extend(x.installs);
+        p.runner_warnings += x.runner_warnings;
+        p.runner_noise += x.runner_noise;
+        p.other_logs.extend(x.other_logs);
+        p.labels.extend(x.labels);
+    }
+    if devices.len() > 1 {
+        sort_apps(&mut p.apps);
+        sort_checks(&mut p.checks);
+        p.runs.sort_by_key(|r| r.event);
+    }
+    p
+}
+
+fn of_device(events: &[Event], device: u32, unclear_dates: &[String]) -> Pmpc {
     let r = re();
     let names = app_names(events);
     let mut checks = BTreeMap::new();
@@ -720,7 +775,8 @@ pub fn build(events: &[Event], unclear_dates: &[String]) -> Pmpc {
     let mut other: BTreeMap<String, usize> = BTreeMap::new();
     let mut p = Pmpc::default();
     let mut status_events: Vec<(usize, String)> = Vec::new();
-    for e in events.iter().filter(|e| is_pmpc_path(&e.file)) {
+    let own = events.iter().filter(|e| e.device == device);
+    for e in own.filter(|e| is_pmpc_path(&e.file)) {
         let m = e.first_line();
         if is_own_log(&e.file) {
             if read_check(m, e, &names, &mut checks) {
@@ -853,16 +909,34 @@ pub fn build(events: &[Event], unclear_dates: &[String]) -> Pmpc {
             name.unwrap_or_else(|| crate::report::file_name(&f).into()),
         ));
     }
+    sort_checks(&mut checks);
+    p.checks = checks;
+    p.runs = runs;
+    p.installs = installs;
+    p.other_logs = other.into_iter().collect();
+    p.checks.iter_mut().for_each(|x| x.device = device);
+    p.apps.iter_mut().for_each(|x| x.device = device);
+    p.runs.iter_mut().for_each(|x| x.device = device);
+    p.installs.iter_mut().for_each(|x| x.device = device);
+    p
+}
+
+fn sort_checks(checks: &mut [Check]) {
     checks.sort_by(|a, b| {
         (!a.current, state_rank(&a.state), &a.app)
             .cmp(&(!b.current, state_rank(&b.state), &b.app))
             .then(b.last_event.cmp(&a.last_event))
     });
-    p.checks = checks;
-    p.runs = runs;
-    p.installs = installs;
-    p.other_logs = other.into_iter().collect();
-    p
+}
+
+fn sort_apps(apps: &mut [App]) {
+    apps.sort_by(|a, b| {
+        (a.stale, state_rank(&a.state), a.app.to_lowercase()).cmp(&(
+            b.stale,
+            state_rank(&b.state),
+            b.app.to_lowercase(),
+        ))
+    });
 }
 
 impl Run {
@@ -996,13 +1070,7 @@ fn apps_of(checks: &[Check], events: &[Event]) -> Vec<App> {
         }
         out.push(a);
     }
-    out.sort_by(|a, b| {
-        (a.stale, state_rank(&a.state), a.app.to_lowercase()).cmp(&(
-            b.stale,
-            state_rank(&b.state),
-            b.app.to_lowercase(),
-        ))
-    });
+    sort_apps(&mut out);
     out
 }
 
@@ -1061,6 +1129,10 @@ pub fn state_rank(s: &str) -> u8 {
 mod tests {
     use super::*;
     use crate::parse::plain;
+
+    fn no_name(_: u32) -> String {
+        String::new()
+    }
 
     const DIR: &str = "pkg.zip/PatchMyPCIntuneLogs/";
 
@@ -1172,7 +1244,10 @@ mod tests {
         p.runs[0].errors = vec![format!("{} Kim", "x".repeat(297))];
         let same = |s: &str| s.to_string();
         let mask = |s: &str| s.replace("Kim", "<user-1>");
-        let errors = p.for_report(&|_| None, &mask, &same, &same).runs.remove(0);
+        let errors = p
+            .for_report(&|_| None, &mask, &same, &same, &no_name)
+            .runs
+            .remove(0);
         assert_eq!(errors.errors, ["x".repeat(297) + " "]);
         assert!(is_pmpc_path(
             "C:/Users/x/AppData/Local/Temp/PatchMyPC-SoftwareDetectionScript.log"

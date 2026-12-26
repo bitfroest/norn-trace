@@ -627,6 +627,8 @@ data, no per-file code). Locations: Patch My PC, "Log Reference Guide"
   file has run, exit code is: N`, 2.1.67 and later `Starting to install using
   [MainFile: …]` / `Installation finished. Exit code: N`; `End of installation.
   Exit code is: N`, `End of Script Runner. Exit code is: N`.
+- Several devices are read one after the other (`pmpc::of_device`): the same app is
+  checked and installed on many of them, by runners that can write at the same time.
 - Installation → app: same version and best fitting name (product and app names
   differ: "Fabrikam" / "Fabrikam Graphics"); without a version the file name;
   without a fitting name the only update that applied in the 24 h before.

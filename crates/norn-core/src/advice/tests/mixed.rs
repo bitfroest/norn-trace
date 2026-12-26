@@ -545,6 +545,78 @@ fn the_last_run_is_the_one_of_each_device() {
     assert_eq!(r.flows[0].attempts.len(), 1);
 }
 
+/// Patch My PC: the check of the app at this time, and the runner that installs it.
+fn checked(at: &str, found: &str) -> (&'static str, String) {
+    let one = |purpose: &str, found: &str| {
+        format!("12/20/2026 {at}~[Contoso Reader*  26.3.1]~[Found:{found}]~[Purpose:{purpose}]~[Context:SYSTEM)]~[Hive:HKLM:\\x]\n")
+    };
+    let text = one("Detection", found);
+    (
+        "PatchMyPCIntuneLogs/PatchMyPC-SoftwareDetectionScript.log",
+        text,
+    )
+}
+fn runner(hour: u32, code: i32) -> (&'static str, String) {
+    let l = |s: u32, m: &str| line(20, &format!("{hour:02}:00:{s:02}"), m);
+    let text = l(0, "Starting ScriptRunner (V2.1.67.0) with 1 argument(s)")
+        + &l(
+            1,
+            "Vendor Name: Contoso, Version: 26.3.1, Product Name: Contoso Reader",
+        )
+        + &l(2, "Running update file: Reader.msi with arguments: /qn")
+        + &l(30, &format!("Installation finished. Exit code: {code}"));
+    ("PatchMyPCIntuneLogs/PatchMyPC-ScriptRunner.log", text)
+}
+
+#[test]
+fn patch_my_pc_is_read_for_each_device() {
+    // fails on one device; on the other the app is there afterwards
+    let a = || vec![checked("09:00:00", "False"), runner(10, 1603)];
+    let b = || vec![checked("11:00:00", "True")];
+    let states = |r: &crate::report::Report| -> Vec<(String, String, Option<i64>)> {
+        let of = |x: &crate::pmpc::App| (x.device_name.clone(), x.state.clone(), x.install_exit);
+        let mut l: Vec<_> = r.pmpc.apps.iter().map(of).collect();
+        l.sort();
+        l
+    };
+    for (inputs, bad, fine) in [
+        ([a(), b()], "d0.zip", "d1.zip"),
+        ([b(), a()], "d1.zip", "d0.zip"),
+    ] {
+        let r = unmasked(&inputs);
+        let mut want = vec![
+            (bad.to_string(), "install failed".to_string(), Some(1603)),
+            (fine.to_string(), "installed".to_string(), None),
+        ];
+        want.sort();
+        assert_eq!(states(&r), want);
+        assert!(!r.pmpc.runs[0].resolved);
+        assert_eq!(r.pmpc.runs[0].device_name, bad);
+        use crate::render::{html, markdown};
+        for text in [markdown(&r), html(&r)] {
+            assert!(text.contains(&format!("Contoso Reader · on {fine}")));
+        }
+    }
+    // the same two logs of one device
+    let one = unmasked(&[named("PC-1", a()), named("PC-1", b())]);
+    assert_eq!(
+        states(&one),
+        [(String::new(), "installed".into(), Some(1603))]
+    );
+    assert!(one.pmpc.runs[0].resolved);
+}
+
+#[test]
+fn a_run_of_another_device_does_not_end_this_one() {
+    // both runners write at the same time
+    let r = unmasked(&[vec![runner(10, 1603)], vec![runner(10, 0)]]);
+    let mut l: Vec<_> = (r.pmpc.runs.iter())
+        .map(|x| (x.device_name.as_str(), x.install_exit))
+        .collect();
+    l.sort();
+    assert_eq!(l, [("d0.zip", Some(1603)), ("d1.zip", Some(0))]);
+}
+
 #[test]
 fn a_line_two_devices_wrote_in_the_same_second_is_read_on_both() {
     let log = || vec![(LOG, failed(20, 10))];

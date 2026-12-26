@@ -385,6 +385,11 @@
     on both now; copies in two packages of one device are still read once.
 
   A finding without entries names its device (`findings[].device` in JSON).
+- **Patch My PC is read for each device** (#148). Checks and installations of the same
+  app on several devices were one row: a check that found it on one resolved the failed
+  installation on another, and two runners at the same time took each other's lines.
+  `pmpc.apps`, `checks`, `runs` and `installs` have `device` in JSON where there are
+  several.
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

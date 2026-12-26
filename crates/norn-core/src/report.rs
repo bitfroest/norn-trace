@@ -1212,7 +1212,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 r
             })
             .collect(),
-        pmpc: a.pmpc.for_report(&|i| fmt_time(a, i), &m, &mv, &mp),
+        pmpc: a
+            .pmpc
+            .for_report(&|i| fmt_time(a, i), &m, &mv, &mp, &device),
         kbs: crate::state::kb_mentions(&a.events, a.tz.local_only)
             .into_iter()
             .map(|(k, n, f, l, ex)| (k, n, f, l, crate::model::cut(&m(&ex), 300)))
