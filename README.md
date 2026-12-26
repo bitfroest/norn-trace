@@ -377,7 +377,8 @@ at most ~190 KB) contain:
   app, or two installations of one update, with the number of attempts, the first and
   the last one. A step is an entry a rule reports. This is an order that was observed,
   not a cause. Other devices, users, accounts, revisions and clocks are never put
-  together; an attempt that is not in the logs as a whole is not compared and counted.
+  together; an attempt that is not in the logs as a whole is not compared, but counted.
+  Attempts that succeeded in the end can be a chain too; it says so and stands last.
   Five are listed in the handoff and on the command line, 20 in the Markdown report. The
   HTML report and the window list them above the timeline (20, the others folded). A row
   that is a step has a double line at its edge and a mark such as "chain 1 · 2/12"

@@ -479,14 +479,25 @@ observed, never why: no wording of it names a cause, and it changes no finding.
   revision, action, or clock (zone known or not). With several inputs whose paths can be
   equal there are no chains at all. Where a package can hold several devices, the logs of
   an attempt have to come from one archive and one folder below it.
+- **Attempts that end well** are compared as well: a step that fails in each attempt and is
+  made good each time is a repetition somebody wants to see, and to leave it out would say
+  that the attempts with these steps all failed. The title stays "Failure chains",
+  because every step is something a rule reports. So that nobody reads the
+  attempts as failed, the first line of such a chain says that they succeeded, and it
+  stands behind all chains that fail, however many attempts it has.
 - **Not compared** (`not_compared`): an attempt whose state is unknown, whose log begins
   with it or ends with it (unless it has the detection before or after, the first and the
-  last stage), that overlaps with another one of the app, whose user is not named although
+  last stage; each file counts for itself, because another log of the agent or a rotated
+  one does not say what is missing in this one), that overlaps with another one of the app, whose user is not named although
   there are several, or of an app with a reported entry without a time. Rotated copies are
   merged before (`timeline::merge`), so they count once.
 - **Updates.** Windows says how an installation ended (events 19 and 20), but its start
   is not kept. So one goes from the result before it to its own, over the entries that
-  name the same update, and the first one of each update is not compared.
+  name the same update, and the first one of each update on a device is not compared.
+- **In the handoff** five chains stand before the lists of apps and attempts. At the size
+  limit they push out rows at the end of those lists, about 3 KB of 190. That is wanted:
+  a chain says in four lines what a reader would have to put together from many attempts,
+  and the head of the handoff says that the end of the sections was cut.
 - **In the timeline.** A chain adds no row: its rows stay where they are and get a mark
   with the number of the chain, the attempt and all attempts, and a line at the edge, so
   colour is not needed. What belongs to the chain as a whole stands once above the

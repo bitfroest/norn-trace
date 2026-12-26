@@ -14,9 +14,11 @@
   from is said by `follows` and the hypotheses as before. The HTML report and the window
   list the chains above the timeline, and a row that is a step has the number of its
   chain and attempt, which leads to the chain; an attempt there leads to its first
-  entry. The timeline gets no additional row. Also in the Markdown report, the handoff, on the command line and as `chains` in the JSON report; a row of `timeline`
-  that is a step has `chain` (number of the chain, the attempt and the step). Severity,
-  state, numbers and exit code do not change.
+  entry. The timeline gets no additional row. Attempts that succeeded in the end can be a
+  chain as well; it says so and stands behind those that fail. Also in the Markdown
+  report, the handoff, on the command line and as `chains` in the JSON report; a row of
+  `timeline` that is a step has `chain` (number of the chain, the attempt and the step).
+  Severity, state, numbers and exit code do not change.
 - **The fix of a rule can be a list of steps** (#49), each with `effort` and `risk`.
   The built-in rules for the network, disk space and restarts have such lists, as
   have exit code 1603, the failed action of the Windows Installer, the hotpatch
