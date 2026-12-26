@@ -178,7 +178,9 @@ fn a_row_of_the_timeline_names_its_device() {
     assert!(names(&masked).iter().all(|n| !n.contains("PC-")));
     // the HTML report has it behind the subject, as the window does
     for (masked, names) in [(false, &of(false)), (true, &of(true))] {
-        let r = crate::report::build(&a, masked);
+        let mut r = crate::report::build(&a, masked);
+        // a row without a subject has the device alone
+        r.timeline[0].subject = None;
         let page = crate::render::html(&r);
         for t in &r.timeline {
             let row = page.split(&format!("<tr id=\"ev-{}\"", t.event)).nth(1);
