@@ -2343,7 +2343,11 @@ pub fn html(r: &Report) -> String {
     let _ = write!(
         o,
         "<h2>Timeline{}</h2><table><tr><th>Time</th><th>Kind</th><th>Source</th><th>App / script</th><th>Text</th></tr>",
-        if r.timeline_truncated { " (truncated)" } else { "" }
+        match (r.timeline_truncated, r.chains.is_empty()) {
+            (true, true) => " (truncated)",
+            (true, false) => " (truncated; behind that only steps of the chains above)",
+            (false, _) => "",
+        }
     );
     for row in &r.timeline {
         let _ = write!(

@@ -499,9 +499,10 @@ observed, never why: no wording of it names a cause, and it changes no finding.
 - **Never together:** another device (`Event::device`), session, account, revision,
   action, or clock (zone known or not). Packages that lie unpacked side by side and do not
   name their devices count as one device in `devices.rs`, so that a single folder loses
-  nothing. A chain would put two devices together there, so its attempts also have to
-  come from one folder of logs, and where there are several, the other logs of an attempt
-  from the same part of the package. Two packages that name the same device are one row
+  nothing. A chain would put two devices together there, so where such logs lie in several
+  folders, all of its entries have to come from the same part of the package (the first
+  folder below the one these have in common). Archives inside of a package are of its
+  device and make no parts. Two packages that name the same device are one row
   of attempts. With several devices each chain says which logs it is from.
 - **Attempts that end well** are compared as well: a step that fails in each attempt and is
   made good each time is a repetition somebody wants to see, and to leave it out would say
@@ -522,7 +523,10 @@ observed, never why: no wording of it names a cause, and it changes no finding.
   limit they push out rows at the end of those lists, about 3 KB of 190. That is wanted:
   a chain says in four lines what a reader would have to put together from many attempts,
   and the head of the handoff says that the end of the sections was cut.
-- **In the timeline.** A chain adds no row: its rows stay where they are and get a mark
+- **In the timeline.** A chain adds no row to a timeline that is complete. One that is cut
+  has the oldest rows, and a chain is often at the end: so the entries the listed attempts
+  lead to are there behind the limit as well (at most ten attempts of 20 chains), and the
+  heading says so. Its rows stay where they are and get a mark
   with the number of the chain, the attempt and all attempts, and a line at the edge, so
   colour is not needed. What belongs to the chain as a whole stands once above the
   timeline. Links and buttons only, so the keyboard reaches both directions; folded

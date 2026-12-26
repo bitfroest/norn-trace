@@ -361,6 +361,10 @@ fn the_folder_above_two_devices_is_not_theirs() {
             assert!(!same(&logs, &of(1), &format!("{top}S.evtx")), "{top}");
         }
     }
+    // what the package packs itself is of its device
+    let logs = ["d.zip/Logs/a.log", "d.zip/Support/x.cab/Logs/a.log"].map(String::from);
+    assert!(same(&logs, &logs[0], &logs[1]));
+    assert!(same(&logs, &logs[0], "d.zip/Events/S.evtx"));
     // the logs in one folder: everything is of their device
     let one = ["d.zip/Logs/IME/a.log".to_string()];
     assert!(same(&one, &one[0], "d.zip/Events/S.evtx"));
@@ -893,7 +897,7 @@ fn the_timeline_of_the_html_report_marks_the_chains() {
     assert_eq!(html.matches("href=\"#chain-1\"").count(), 36);
     assert!(html.contains("title=\"Failure chain 1: attempt 12 of 12, step 3 of 3\""));
     assert!(html
-        .contains("2 older attempts are not listed here. Their rows in the timeline are marked."));
+        .contains("2 older attempts are not listed here. The timeline marks their rows, if it is long enough to have them."));
     let rows = |html: &str| html.matches("<tr id=\"ev-").count();
     let with = rows(&html);
     // rows behind the limit of the timeline: the attempt stands there without a link
@@ -908,6 +912,32 @@ fn the_timeline_of_the_html_report_marks_the_chains() {
     let html = crate::render::html(&r);
     assert!(!html.contains("Failure chain"), "{html}");
     assert_eq!(with, analysed_rows(&tries));
+}
+
+/// A package with more errors than the timeline has rows, and the chain behind them.
+#[test]
+fn a_chain_behind_the_limit_of_the_timeline_is_in_it() {
+    let before: String = (0..crate::report::MAX_TIMELINE + 50)
+        .map(|i| {
+            record(10 + i as u32 / 10, 1, &format!("line {i}")).replace("type=\"1\"", "type=\"3\"")
+        })
+        .collect();
+    let tries: Vec<Try> = (1..=12).map(|h| attempt(1, h * 3600, &[A, B, C])).collect();
+    let r = read(vec![package("d", &[(LOG, before + &log(&tries))])]);
+    assert!(r.timeline_truncated);
+    let c = &r.chains[0];
+    assert_eq!(c.run_list.len(), 10);
+    for e in c.run_list.iter().flat_map(|x| &x.events) {
+        assert!(r
+            .timeline
+            .iter()
+            .any(|t| t.event == *e && t.chain.is_some()));
+    }
+    assert_eq!(r.timeline.len(), crate::report::MAX_TIMELINE + 30);
+    let html = crate::render::html(&r);
+    let last = &c.run_list[9];
+    assert!(html.contains(&format!("href=\"#ev-{}\"", last.events[0])));
+    assert!(html.contains("(truncated; behind that only steps of the chains above)"));
 }
 
 fn analysed_rows(tries: &[Try]) -> usize {

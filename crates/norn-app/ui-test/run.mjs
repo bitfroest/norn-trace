@@ -515,6 +515,13 @@ const tests = {
     // very many chains: the first ones, the others folded
     await show(Array.from({ length: 25 }, (_, i) => chain(i + 1)), true);
     eq("shown", [...document.querySelectorAll("#chains .chain")].filter((e) => !e.closest("details.more")).length, 20);
+    // a long timeline: the steps of a chain are there behind its limit as well
+    const before = Array.from({ length: 3500 }, (_, e) => ({ event: 1000 + e, time: time(1), severity: "error", source: "x", subject: "", text: "before", rule: null }));
+    const steps = rows(true);
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), chains: [chain(1)], timeline: [...before, ...steps], timeline_truncated: false });
+    await load("a.zip"); await view("timeline");
+    eq("rows of a long timeline", document.querySelectorAll("#tl-body tr").length, 3000 + steps.length);
+    if (!byId("tl-note").textContent.includes("only steps of the chains")) bad.push("the note does not say what is behind the limit");
     MOCK.cmds.open_paths = open;
     return bad;
   } }])),

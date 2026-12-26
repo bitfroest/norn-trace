@@ -861,6 +861,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
     let pmpc_label: std::collections::HashMap<usize, &String> =
         a.pmpc.labels.iter().map(|(i, l)| (*i, l)).collect();
     let in_chain = crate::chains::places(&a.chains);
+    let chains = crate::chains::report(a, &m);
+    let led_to = crate::chains::leads_to(&chains);
     let mut rows = Vec::new();
     let mut truncated = false;
     for e in &a.events {
@@ -874,7 +876,9 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
         if rows.len() >= MAX_TIMELINE {
             truncated = true;
-            break;
+            if !led_to.contains(&e.idx) {
+                continue;
+            }
         }
         let severity = match s {
             Some((x, _)) => x.as_str().to_string(),
@@ -1108,7 +1112,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         timeline_truncated: truncated,
         key_events,
         key_events_left_out,
-        chains: crate::chains::report(a, &m),
+        chains,
         unmatched_errors,
         needs_investigation,
         apps: a

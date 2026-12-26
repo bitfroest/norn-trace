@@ -861,10 +861,11 @@ function renderRestarts() {
 
 // the same steps in the same order in several attempts, with the words of the reports (chains.rs)
 const CHAINS_LISTED = 20;
+const TIMELINE_ROWS = 3000;
 const chainOf = (at) => at && (report.chains || [])[at.chain - 1];
 function chainHtml(c) {
   const runs = c.run_list.map((x) => `<button data-event="${x.events[0]}" title="Show the first entry of attempt ${x.number} in the log">${x.number} · ${esc(x.start || "?")}</button>`).join(" ");
-  const older = c.runs_left_out ? `<div class="muted">${c.runs_left_out === 1 ? "1 older attempt is not listed here. Its" : `${c.runs_left_out} older attempts are not listed here. Their`} rows in the timeline are marked.</div>` : "";
+  const older = c.runs_left_out ? `<div class="muted">${c.runs_left_out === 1 ? "1 older attempt is not listed here. The timeline marks its" : `${c.runs_left_out} older attempts are not listed here. The timeline marks their`} rows, if it is long enough to have them.</div>` : "";
   return `<div class="chain" id="chain-${c.number}" tabindex="-1"><b>${c.number}. ${esc(c.head)}</b><div class="muted">${esc(c.context)}</div><div>${esc(c.order)}</div><div class="muted">${esc(c.note)}</div><div class="runs">Attempts: ${runs}</div>${older}</div>`;
 }
 function renderChains() {
@@ -893,8 +894,8 @@ function renderTimeline() {
   $("tl-col-3").textContent = key ? "Rule" : "Source";
   if (key) return renderKeyEvents(q);
   const rows = report.timeline.filter((r) => !q || (r.text + " " + r.source + " " + (r.subject || "")).toLowerCase().includes(q));
-  $("tl-note").textContent = report.timeline_truncated ? "Timeline shortened; complete in the Logs view." : "";
-  $("tl-body").innerHTML = rows.slice(0, 3000).map((r) => `<tr class="click${chainOf(r.chain) ? " ch" : ""}" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span>${chainMark(r.chain)}</td><td>${esc(r.source)}</td><td>${esc(r.subject || "")}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
+  $("tl-note").textContent = report.timeline_truncated || rows.length > TIMELINE_ROWS ? `Timeline shortened${(report.chains || []).length ? ", behind that only steps of the chains above" : ""}; complete in the Logs view.` : "";
+  $("tl-body").innerHTML = rows.filter((r, i) => i < TIMELINE_ROWS || chainOf(r.chain)).map((r) => `<tr class="click${chainOf(r.chain) ? " ch" : ""}" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span>${chainMark(r.chain)}</td><td>${esc(r.source)}</td><td>${esc(r.subject || "")}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
 }
 $("tl-search").addEventListener("input", renderTimeline);
 $("tl-kind").addEventListener("change", renderTimeline);

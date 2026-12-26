@@ -14,7 +14,8 @@
   from is said by `follows` and the hypotheses as before. The HTML report and the window
   list the chains above the timeline, and a row that is a step has the number of its
   chain and attempt, which leads to the chain; an attempt there leads to its first
-  entry. The timeline gets no additional row. Attempts that succeeded in the end can be a
+  entry. The timeline gets no additional row, unless it is cut at its limit: the steps
+  of the listed attempts are then there behind it. Attempts that succeeded in the end can be a
   chain as well; it says so and stands behind those that fail. Also in the Markdown
   report, the handoff, on the command line and as `chains` in the JSON report; a row of
   `timeline` that is a step has `chain` (number of the chain, the attempt and the step).
