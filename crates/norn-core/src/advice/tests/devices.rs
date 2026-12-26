@@ -31,11 +31,15 @@ fn disk(inputs: &[Files]) -> Value {
 fn on_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Value {
     state(&json_of(&read_disk(files, inputs))).clone()
 }
-/// How many devices these files are of.
+/// How many devices these files are of. Each of them has to have an entry: a file without
+/// one would say nothing here.
 fn count(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> usize {
     let a = read_disk(files, inputs);
-    let all: std::collections::BTreeSet<u32> = a.events.iter().map(|e| e.device).collect();
-    all.len()
+    let of = |f: &dyn Fn(&crate::model::Event) -> String| -> std::collections::BTreeSet<String> {
+        a.events.iter().map(f).collect()
+    };
+    assert_eq!(of(&|e| e.file.clone()).len(), files.len());
+    of(&|e| e.device.to_string()).len()
 }
 pub(super) fn read_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Analysis {
     static CALL: AtomicUsize = AtomicUsize::new(0);
@@ -264,15 +268,25 @@ fn unpacked_packages_side_by_side_are_two_devices_if_they_say_so() {
     assert_eq!(of("PC-4711", "PC-4711"), "confirmed");
 }
 
-/// Logs of something else in another folder, or next to the only package, are of the device.
+/// A log of something else in another folder, or next to the only package, is of the device.
 #[test]
 fn what_lies_next_to_the_logs_of_one_device_is_of_it() {
-    let other = line(20, "10:05:00", "something else").into_bytes();
+    // an error: of such a log nothing else is kept
+    let other = line(20, "10:05:00", "something else").replace("type=\"1\"", "type=\"3\"");
+    let other = other.into_bytes();
     let (a, b) = ("a/AppWorkload.log", "b/setup.log");
     let files = [(a, failed().into_bytes()), (b, other.clone())];
     assert_eq!(count(&files, &[a, b]), 1);
-    let pack = zip_of(&[(LOG, failed())]);
-    assert_eq!(count(&[("a.zip", pack), ("setup.log", other)], &[""]), 1);
+    let pack = |day| zip_of(&[(LOG, run(APP, day, 10, &[]))]);
+    let files = [("a.zip", pack(20)), ("setup.log", other.clone())];
+    assert_eq!(count(&files, &[""]), 1);
+    // of two packages nobody knows which one it belongs to
+    let files = [
+        ("a.zip", pack(20)),
+        ("b.zip", pack(21)),
+        ("setup.log", other),
+    ];
+    assert_eq!(count(&files, &[""]), 3);
 }
 
 /// An event log can still have the name of the image, and two devices are installed from
