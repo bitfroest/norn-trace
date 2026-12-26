@@ -487,6 +487,11 @@ observed, never why: no wording of it names a cause, and it changes no finding.
 - **Updates.** Windows says how an installation ended (events 19 and 20), but its start
   is not kept. So one goes from the result before it to its own, over the entries that
   name the same update, and the first one of each update is not compared.
+- **In the timeline.** A chain adds no row: its rows stay where they are and get a mark
+  with the number of the chain, the attempt and all attempts, and a line at the edge, so
+  colour is not needed. What belongs to the chain as a whole stands once above the
+  timeline. Links and buttons only, so the keyboard reaches both directions; folded
+  parts and rows hidden by the filter open when one leads there.
 - **Cost.** One pass over the entries and a sort of the attempts per app.
 
 ## Remediations (IME HealthScripts)

@@ -808,6 +808,33 @@ fn note(f: &Found, first: Option<&str>, last: Option<&str>) -> String {
     o
 }
 
+impl ChainRef {
+    /// "chain 1 · 2/3": which attempt of how many.
+    pub fn short(&self, c: &Chain) -> String {
+        format!("chain {} · {}/{}", self.chain, self.run, c.runs)
+    }
+
+    /// The same in words.
+    pub fn title(&self, c: &Chain) -> String {
+        format!(
+            "Failure chain {}: attempt {} of {}, step {} of {}",
+            self.chain,
+            self.run,
+            c.runs,
+            self.step,
+            c.steps.len()
+        )
+    }
+}
+
+/// Behind the attempts a chain names.
+pub fn older(n: usize) -> String {
+    match n {
+        1 => "1 older attempt is marked in the timeline.".into(),
+        n => format!("{n} older attempts are marked in the timeline."),
+    }
+}
+
 /// The sentence behind the chains a list shows.
 pub fn left_out(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };

@@ -382,7 +382,10 @@ Der Markdown-Bericht und der Export `--format llm`
   Regel meldet. Es ist eine beobachtete Reihenfolge, keine Ursache. Andere Geräte,
   Benutzer, Konten, Revisionen und Uhren kommen nie zusammen; ein Versuch, der nicht
   ganz im Log steht, wird nicht verglichen, aber gezählt. Übergabe und Kommandozeile
-  zeigen fünf, der Markdown-Bericht 20. Im JSON stehen alle unter `chains`: `number`,
+  zeigen fünf, der Markdown-Bericht 20. HTML-Bericht und Fenster führen sie über der
+  Zeitachse auf (20, die übrigen eingeklappt). Eine Zeile, die ein Schritt ist, hat eine
+  Doppellinie am Rand und eine Marke wie «chain 1 · 2/12» (Versuch 2 von 12), die zur
+  Kette führt; ein Versuch dort führt zu seinem ersten Eintrag, im Fenster im Log. Im JSON stehen alle unter `chains`: `number`,
   `kind` (`app`, `update`), `subject`, `context`, `steps` (`rules`, `text`, `count`),
   `result`, `runs`, `first`, `last`, `time_basis`, `other_runs`, `not_compared`,
   `run_list` (die neuesten zehn: `number`, `start`, `events`), `runs_left_out` und die

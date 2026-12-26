@@ -590,3 +590,48 @@ fn chains_beyond_the_limit_are_counted() {
     assert!(crate::render::llm(&r).contains(&left_out(20)));
     assert!(console(&r.chains).last().unwrap().contains(&left_out(20)));
 }
+
+/// The HTML report: every attempt leads to its rows, every row back to its chain, and
+/// the timeline has as many rows as without chains.
+#[test]
+fn the_timeline_of_the_html_report_marks_the_chains() {
+    let tries: Vec<Try> = (1..=12).map(|h| attempt(1, h * 3600, &[A, B, C])).collect();
+    let mut r = read(vec![package("d", &[(LOG, log(&tries))])]);
+    let html = crate::render::html(&r);
+    let c = r.chains[0].clone();
+    for want in [&c.head, &c.order, &c.note] {
+        let want = crate::render::esc(want);
+        assert!(html.contains(&want), "{want}");
+    }
+    assert!(html.contains("id=\"chain-1\""));
+    for run in &c.run_list {
+        let (to, row) = (
+            format!("href=\"#ev-{}\"", run.events[0]),
+            format!("id=\"ev-{}\"", run.events[0]),
+        );
+        assert!(html.contains(&to) && html.contains(&row), "{to}");
+    }
+    assert_eq!(html.matches("href=\"#chain-1\"").count(), 36);
+    assert!(html.contains("title=\"Failure chain 1: attempt 12 of 12, step 3 of 3\""));
+    assert!(html.contains("2 older attempts are marked in the timeline."));
+    let rows = |html: &str| html.matches("<tr id=\"ev-").count();
+    let with = rows(&html);
+    // rows behind the limit of the timeline: the attempt stands there without a link
+    let last = c.run_list[9].events[0];
+    r.timeline.retain(|x| x.event < last);
+    let html = crate::render::html(&r);
+    assert!(!html.contains(&format!("href=\"#ev-{last}\"")));
+    assert!(html.contains(c.run_list[9].start.as_deref().unwrap()));
+    // without chains nothing of it is there
+    r.chains.clear();
+    r.timeline.iter_mut().for_each(|x| x.chain = None);
+    let html = crate::render::html(&r);
+    assert!(!html.contains("Failure chain"), "{html}");
+    assert_eq!(with, analysed_rows(&tries));
+}
+
+fn analysed_rows(tries: &[Try]) -> usize {
+    let mut a = analysed(vec![package("d", &[(LOG, log(tries))])]);
+    a.chains.clear();
+    checked_report(&a, false).timeline.len()
+}

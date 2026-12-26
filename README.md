@@ -379,6 +379,10 @@ at most ~190 KB) contain:
   not a cause. Other devices, users, accounts, revisions and clocks are never put
   together; an attempt that is not in the logs as a whole is not compared and counted.
   Five are listed in the handoff and on the command line, 20 in the Markdown report. The
+  HTML report and the window list them above the timeline (20, the others folded). A row
+  that is a step has a double line at its edge and a mark such as "chain 1 · 2/12"
+  (attempt 2 of 12), which leads to the chain; an attempt there leads to its first
+  entry, in the window in the log. The
   JSON report has all of them as `chains`: `number`, `kind` (`app`, `update`), `subject`,
   `context`, `steps` (`rules`, `text`, `count`), `result`, `runs`, `first`, `last`,
   `time_basis`, `other_runs`, `not_compared`, `run_list` (the newest ten: `number`,

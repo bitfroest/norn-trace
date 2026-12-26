@@ -450,6 +450,74 @@ const tests = {
     }
     return bad;
   } },
+  ...Object.fromEntries([MIN_WIDTH, 1280].map((width) => [`a failure chain stands above the timeline and is marked in it at ${width} px`, { width, run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const RUNS = 12, STEPS = 3, time = (n) => `2026-12-20 ${String(n).padStart(2, "0")}:00:00 UTC+01:00`;
+    const chain = (number) => ({ number, kind: "app", subject: "Contoso <b>Widget</b>", context: "for <user-1> · context system · revision 1 · install",
+      steps: [{ rules: ["R"], text: "a", count: RUNS }, { rules: ["R"], text: "b", count: RUNS }, { rules: ["R"], text: "c", count: RUNS }], result: "failed with code 1603", runs: RUNS, first: time(1), last: time(RUNS), other_runs: 1, not_compared: 0, runs_left_out: 2,
+      head: `App Contoso <b>Widget</b> (11111111-aaaa-4bbb-8ccc-${"0".repeat(12)}): ${RUNS} attempts with the same ${STEPS} steps`,
+      order: "Access denied (0x80070005) → Disk full → " + "Installation failed ".repeat(8) + "(code 1603) → failed with code 1603", note: "The first attempt began then, the last one now.",
+      run_list: Array.from({ length: RUNS - 2 }, (_, i) => ({ number: i + 3, start: time(i + 3), events: [0, 1, 2].map((s) => (i + 2) * STEPS + s) })) });
+    const rows = (marked) => Array.from({ length: RUNS * STEPS }, (_, e) => ({ event: e, time: time(1 + Math.floor(e / STEPS)), severity: "warning", source: "appworkload",
+      subject: "Contoso Widget", text: "line " + e, rule: "R", ...(marked ? { chain: { chain: 1, run: 1 + Math.floor(e / STEPS), step: 1 + e % STEPS } } : {}) }));
+    const open = MOCK.cmds.open_paths;
+    let list = [], marked = false;
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), chains: list, timeline: rows(marked) });
+    const show = async (l, m) => { list = l; marked = m; await load("a.zip"); await view("timeline"); };
+    await show([], false);
+    if (!byId("chains").hidden) bad.push("an empty section is shown");
+    const height = byId("tl-body").getBoundingClientRect().height;
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      await show([chain(1)], true);
+      const box = byId("chains");
+      if (!box.textContent.includes("not a cause")) bad.push("the section does not say that it is no cause");
+      if (box.querySelector(".chain b b")) bad.push("the name is read as HTML");
+      eq("rows", document.querySelectorAll("#tl-body tr").length, RUNS * STEPS);
+      const now = byId("tl-body").getBoundingClientRect().height;
+      if (now > height) bad.push(`${theme}: the timeline is ${now} px high instead of ${height}`);
+      const marks = [...document.querySelectorAll("#tl-body [data-chain]")];
+      eq("marks", marks.length, RUNS * STEPS);
+      eq("mark", [marks[4].textContent, marks[4].title], [`chain 1 · 2/${RUNS}`, `Failure chain 1: attempt 2 of ${RUNS}, step 2 of ${STEPS}`]);
+      if (document.documentElement.scrollWidth > innerWidth) bad.push(`${theme}: page is ${document.documentElement.scrollWidth} px wide`);
+      for (const e of [...box.querySelectorAll("*"), ...marks]) {
+        const r = e.getBoundingClientRect();
+        if (r.width && r.right > innerWidth) { bad.push(`${theme}: ${e.tagName}.${e.className} ends at ${Math.round(r.right)} of ${innerWidth}`); break; }
+      }
+      const back = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (c !== "rgba(0, 0, 0, 0)") return c; } };
+      for (const e of [marks[0], box.querySelector(".chain .muted"), box.querySelector(".chain button")]) {
+        const c = contrast(getComputedStyle(e).color, back(e));
+        if (c < 4.5) bad.push(`${theme}: contrast ${c.toFixed(2)} at ${e.className || e.tagName}`);
+      }
+      // from a row to its chain, by keyboard as well: both are buttons
+      eq("tags", [marks[0].tagName, box.querySelector(".chain [data-event]").tagName], ["BUTTON", "BUTTON"]);
+      box.querySelector("details").open = false;
+      marks[0].focus(); marks[0].click();
+      await tick(30);
+      eq("focus", document.activeElement && document.activeElement.id, "chain-1");
+      if (byId("timeline").hidden) bad.push("the mark opens the log instead of its chain");
+      if (!box.querySelector("details").open) bad.push("the chain stays folded");
+      // a new search keeps the section as it is
+      byId("tl-search").value = "line 1"; byId("tl-search").dispatchEvent(new Event("input"));
+      if (!box.querySelector("details").open) bad.push("a search folds the section");
+      byId("tl-search").value = "";
+    }
+    document.documentElement.classList.remove("dark");
+    // from the chain to the entry
+    const run = byId("chains").querySelectorAll(".chain [data-event]");
+    eq("attempts", run.length, RUNS - 2);
+    MOCK.cmds.log_locate = () => 0;
+    MOCK.calls.length = 0;
+    run[1].click();
+    await tick(30);
+    eq("jump", MOCK.calls.filter((c) => c.cmd === "log_locate").map((c) => c.args.idx), [9]);
+    // very many chains: the first ones, the others folded
+    await show(Array.from({ length: 25 }, (_, i) => chain(i + 1)), true);
+    eq("shown", [...document.querySelectorAll("#chains .chain")].filter((e) => !e.closest("details.more")).length, 20);
+    MOCK.cmds.open_paths = open;
+    return bad;
+  } }])),
   "every action of the header is reachable at the smallest width": { width: MIN_WIDTH, run: async () => {
     const bad = [];
     await load("a.zip");
