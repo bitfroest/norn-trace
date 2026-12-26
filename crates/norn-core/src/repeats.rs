@@ -127,6 +127,17 @@ fn groups(
     events: &[Event],
     packages: &BTreeMap<usize, String>,
 ) -> Vec<(Group, Vec<One>)> {
+    // two devices are no series
+    (f.on_each().into_iter())
+        .flat_map(|f| groups_on_one(f, events, packages))
+        .collect()
+}
+
+fn groups_on_one(
+    f: &Flow,
+    events: &[Event],
+    packages: &BTreeMap<usize, String>,
+) -> Vec<(Group, Vec<One>)> {
     let mut open: BTreeMap<Group, Vec<One>> = BTreeMap::new();
     let mut out = Vec::new();
     for a in &f.attempts {

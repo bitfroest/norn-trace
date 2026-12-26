@@ -10,7 +10,7 @@ use crate::model::{
 use crate::users::{self, Owner};
 use chrono::{DateTime, Utc};
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 const G: &str = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
@@ -326,10 +326,11 @@ fn requirement(m: &str) -> Option<(String, bool)> {
     Some((name.to_string(), &c[2] == "Applicable"))
 }
 
-/// Lines of one log and of its rotated files stand under one name.
+/// Lines of one log and of its rotated files stand under one name: the device, whose
+/// files can have the paths of another one, the folder and the source.
 fn log_of(e: &Event) -> String {
     let dir = e.file.rsplit_once(['/', '\\']).map_or("", |(d, _)| d);
-    format!("{dir}/{}", e.source)
+    format!("{}/{dir}/{}", e.device, e.source)
 }
 
 /// `local_only`: no source states a time zone (see [`Event::time_text`]).
@@ -396,19 +397,21 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
     let mut ctx: HashMap<(String, String), String> = HashMap::new();
     let mut agent_starts = Vec::new();
     let mut accounts = Accounts::default();
-    let mut attempts: HashMap<String, Attempt> = HashMap::new();
+    // per device and app
+    let mut attempts: HashMap<(u32, String), Attempt> = HashMap::new();
     // PSADT logs: the IMECache folder in the log names the app
-    let mut psadt_app: HashMap<String, String> = HashMap::new();
+    let mut psadt_app: HashMap<(u32, &str), String> = HashMap::new();
     for e in events.iter().filter(|e| e.source == "psadt") {
-        if psadt_app.contains_key(&e.file) {
+        let file = (e.device, e.file.as_str());
+        if psadt_app.contains_key(&file) {
             continue;
         }
         if let Some(c) = r.imecache.captures(&e.message) {
-            psadt_app.insert(e.file.clone(), c[1].to_lowercase());
+            psadt_app.insert(file, c[1].to_lowercase());
         }
     }
 
-    let mut packages: HashMap<(&str, &str), PackageLog> = HashMap::new();
+    let mut packages: HashMap<Process, PackageLog> = HashMap::new();
     // the run of a platform script per thread
     let mut scripts: HashMap<(String, String), ScriptRun> = HashMap::new();
     // what the lines say about the attempts, per app
@@ -426,25 +429,31 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         let full = e.message.as_str();
         if e.source == "intunemanagementextension" && r.agent_start.is_match(full) {
             agent_starts.push(e.idx);
-            attempts.clear();
+            // on this device
+            let device = format!("{}/", e.device);
+            let other = |k: &(String, String)| !k.0.starts_with(&device);
+            attempts.retain(|k, _| k.0 != e.device);
             // the numbers of the threads are given anew
-            ctx.clear();
-            for (_, run) in scripts.drain() {
-                run.cut_off(&mut flows);
-            }
-            sessions.clear();
-            old.clear();
-            unmet.clear();
+            ctx.retain(|k, _| other(k));
+            scripts.retain(|k, run| {
+                let keep = other(k);
+                if !keep {
+                    run.cut_off(&mut flows);
+                }
+                keep
+            });
+            sessions.retain(|k, _| other(k));
+            old.retain(|k, _| other(k));
+            unmet.retain(|k, _| other(k));
         }
         let key = (log_of(e), e.thread.clone());
         let src = e.source.as_str();
         let is_hs = src == "healthscripts";
         let is_ime = src == "intunemanagementextension";
         if src == "psadt" {
-            let process = (e.file.as_str(), e.thread.as_str());
-            let log = packages.entry(process).or_default();
+            let log = packages.entry(process(e)).or_default();
             let session = log.read(e, &mut accounts).map(|i| &accounts.list[i]);
-            if let Some(id) = psadt_app.get(&e.file).cloned() {
+            if let Some(id) = psadt_app.get(&(e.device, e.file.as_str())).cloned() {
                 subject[e.idx] = Some(id.clone());
                 if let Some(c) = r.psadt_exit.captures(m) {
                     step(&mut flows, &id, "win32", e, "psadt-exit", &c[1], "");
@@ -804,11 +813,12 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         // not say who ran them. One that was cut off ends with the next check
         // or download of the app, or the next start of the agent.
         let launch = r.installer_session.captures(m);
+        let here = (e.device, id.clone());
         let start = r.exec_start.is_match(m);
-        if start || launch.is_some() && attempts.get(&id).is_none_or(|a| a.launched) {
+        if start || launch.is_some() && attempts.get(&here).is_none_or(|a| a.launched) {
             let account = accounts.open();
             attempts.insert(
-                id.clone(),
+                here.clone(),
                 Attempt {
                     account,
                     launched: false,
@@ -819,9 +829,9 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             .iter()
             .any(|x| x.is_match(m))
         {
-            attempts.remove(&id);
+            attempts.remove(&here);
         }
-        if let Some(a) = attempts.get_mut(&id) {
+        if let Some(a) = attempts.get_mut(&here) {
             accounts.of.insert(e.idx, a.account);
             if let Some(c) = &launch {
                 a.launched = true;
@@ -831,7 +841,7 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             }
         }
         if r.exec_result.is_match(m) {
-            attempts.remove(&id);
+            attempts.remove(&here);
         }
         if let Some(c) = r.exec_start.captures(m) {
             step(&mut flows, &id, "win32", e, "execute-start", &c[1], "");
@@ -934,6 +944,19 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
         run.cut_off(&mut flows);
     }
 
+    let of = |event: usize| events.get(event).map_or(0, |e| e.device);
+    let all: BTreeSet<u32> = events.iter().map(|e| e.device).collect();
+    // the steps by time, users apart, and how it ended
+    let read = |f: &mut Flow, lines: Option<BTreeMap<usize, Arc<str>>>| {
+        if let Some(of_users) = lines.filter(|_| is_app(f)) {
+            users::split(f, of_users);
+        }
+        dedupe_steps(f);
+        for s in f.steps.iter_mut() {
+            s.time = events.get(s.event).and_then(|e| e.time_text(local_only));
+        }
+        f.outcome = outcome(f);
+    };
     let mut out: Vec<Flow> = flows.into_values().collect();
     for f in out.iter_mut() {
         if let Some(list) = noted.get_mut(&f.id).filter(|_| is_app(f)) {
@@ -947,14 +970,24 @@ pub fn build(events: &[Event], local_only: bool) -> FlowResult {
             f.attempts = attempts::build(list, events, local_only, &|e| accounts.get(e).cloned());
         }
         f.name = names.get(&f.id).cloned();
-        if let Some(of_users) = lines.remove(&f.id).filter(|_| is_app(f)) {
-            users::split(f, of_users);
+        let lines = lines.remove(&f.id);
+        if all.len() > 1 {
+            let mine: BTreeSet<u32> = f.steps.iter().map(|s| of(s.event)).collect();
+            for device in mine {
+                let mut one = new_flow(&f.id, &f.kind);
+                let here = |event: usize| of(event) == device;
+                one.steps = (f.steps.iter().filter(|s| here(s.event)).cloned()).collect();
+                one.attempts = (f.attempts.iter())
+                    .filter(|a| a.device == device)
+                    .cloned()
+                    .collect();
+                let mut own = lines.clone();
+                own.iter_mut().for_each(|l| l.retain(|i, _| here(*i)));
+                read(&mut one, own);
+                f.devices.insert(device, one);
+            }
         }
-        dedupe_steps(f);
-        for s in f.steps.iter_mut() {
-            s.time = events.get(s.event).and_then(|e| e.time_text(local_only));
-        }
-        f.outcome = outcome(f);
+        read(f, lines);
         if is_app(f) {
             f.still_failed = users::still_failed(f, &|i| events[i].time_text(local_only));
             f.relations = relations.remove(&f.id).unwrap_or_default();
@@ -1001,6 +1034,7 @@ pub(crate) fn new_flow(id: &str, kind: &str) -> Flow {
         relations: Vec::new(),
         still_failed: Vec::new(),
         users: Default::default(),
+        devices: Default::default(),
         earlier: String::new(),
         steps: Vec::new(),
     }
@@ -1018,14 +1052,21 @@ pub fn package_runs(events: &[Event]) -> BTreeMap<usize, String> {
     package_sessions(events).1
 }
 
+/// A process that writes a log of a package: device, file, process.
+pub(crate) type Process<'a> = (u32, &'a str, &'a str);
+
+pub(crate) fn process(e: &Event) -> Process<'_> {
+    (e.device, &e.file, &e.thread)
+}
+
 /// Per line with the exit code of a package the line its session begins with.
 pub(crate) fn package_starts(events: &[Event]) -> HashMap<usize, usize> {
     let r = re();
     // file and process -> first line, and whether the start itself was seen
-    let mut open: HashMap<(&str, &str), (usize, bool)> = HashMap::new();
+    let mut open: HashMap<Process, (usize, bool)> = HashMap::new();
     let mut out = HashMap::new();
     for e in events.iter().filter(|e| e.source == "psadt") {
-        let key = (e.file.as_str(), e.thread.as_str());
+        let key = process(e);
         if r.psadt_exit.is_match(e.first_line()) {
             out.extend(open.remove(&key).map(|(start, _)| (e.idx, start)));
         } else if r.psadt_start.is_match(&e.message) {
@@ -1061,11 +1102,11 @@ fn package_sessions(events: &[Event]) -> (BTreeMap<String, String>, BTreeMap<usi
         app: Option<String>,
     }
     let r = re();
-    let mut open: HashMap<(&str, &str), Session> = HashMap::new();
+    let mut open: HashMap<Process, Session> = HashMap::new();
     let mut out = BTreeMap::new();
     let mut runs = BTreeMap::new();
     for e in events.iter().filter(|e| e.source == "psadt") {
-        let key = (e.file.as_str(), e.thread.as_str());
+        let key = process(e);
         let s = open.entry(key).or_default();
         if let Some(c) = r.psadt_start.captures(&e.message) {
             let lower = c[1].to_ascii_lowercase();
@@ -1657,6 +1698,7 @@ mod tests {
             relations: Vec::new(),
             still_failed: Vec::new(),
             users: Default::default(),
+            devices: Default::default(),
             earlier: String::new(),
             steps: vec![st("1603")],
         };

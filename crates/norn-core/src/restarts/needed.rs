@@ -54,14 +54,13 @@ pub(crate) fn installer_line(e: &Event) -> bool {
 }
 
 /// Runs of the toolkit per log and process: first and last line, in order.
-type Runs<'a> = HashMap<(&'a str, &'a str), Vec<(usize, usize)>>;
+type Runs<'a> = HashMap<flows::Process<'a>, Vec<(usize, usize)>>;
 
 fn runs(events: &[Event]) -> Runs<'_> {
     let mut out: Runs = HashMap::new();
     for (end, start) in flows::package_starts(events) {
         let e = &events[end];
-        let key = (e.file.as_str(), e.thread.as_str());
-        out.entry(key).or_default().push((start, end));
+        out.entry(flows::process(e)).or_default().push((start, end));
     }
     for list in out.values_mut() {
         list.sort_unstable();
@@ -71,7 +70,7 @@ fn runs(events: &[Event]) -> Runs<'_> {
 
 /// The run a line of the toolkit is in.
 fn run_of(runs: &Runs, e: &Event) -> Option<(usize, usize)> {
-    let list = runs.get(&(e.file.as_str(), e.thread.as_str()))?;
+    let list = runs.get(&flows::process(e))?;
     let at = list.partition_point(|r| r.0 <= e.idx).checked_sub(1)?;
     Some(list[at]).filter(|r| e.idx <= r.1)
 }
@@ -82,10 +81,11 @@ fn installations(
     events: &[Event],
     files: &BTreeSet<&str>,
 ) -> HashMap<usize, (usize, usize, usize)> {
-    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_file: BTreeMap<(u32, &str), Vec<usize>> = BTreeMap::new();
     for e in events.iter().filter(|e| e.source == "msi") {
         if files.contains(e.file.as_str()) {
-            by_file.entry(e.file.as_str()).or_default().push(e.idx);
+            let file = (e.device, e.file.as_str());
+            by_file.entry(file).or_default().push(e.idx);
         }
     }
     let mut out = HashMap::new();
@@ -128,13 +128,15 @@ pub fn hits(
     if !events.iter().any(|e| e.source.starts_with("evtx:system")) {
         return;
     }
-    let last = Boots::of(events).starts.last().copied();
+    let boots = Boots::each(events);
+    let last = |e: &Event| boots.get(&e.device)?.starts.last().copied();
     let open = |e: &Event| {
         let unsure = Duration::hours(match e.tz {
             TzBasis::Unknown => ZONE_SPAN_HOURS,
             _ => 0,
         });
-        e.utc.is_some_and(|t| last.is_none_or(|b| b <= t - unsure))
+        e.utc
+            .is_some_and(|t| last(e).is_none_or(|b| b <= t - unsure))
     };
     let mut lines: BTreeMap<usize, Option<String>> = BTreeMap::new();
     for f in list {
@@ -165,7 +167,8 @@ pub fn hits(
     let caller = |i: usize| -> Option<&Event> {
         let (_, from, to) = *installations.get(&i)?;
         let mut found: BTreeMap<(usize, usize), &Event> = BTreeMap::new();
-        for &e in named.get(&base(&events[i].file))? {
+        let namers = named.get(&base(&events[i].file))?.iter();
+        for &e in namers.filter(|e| e.device == events[i].device) {
             let run = (e.source == "psadt").then(|| run_of(&runs, e)).flatten();
             if let Some(run) = run.filter(|r| r.0 <= from && to <= r.1) {
                 found.entry(run).or_insert(e);

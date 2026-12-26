@@ -318,60 +318,110 @@ fn two_devices_stay_apart() {
     ];
     let l = read(both).chains;
     assert_eq!(l.iter().map(|c| c.runs).collect::<Vec<_>>(), [2, 2]);
-    // at the same time nobody can tell the lines apart
-    let both = vec![
-        package("one", &[(LOG, two(3600))]),
-        package("two", &[(LOG, two(3601))]),
-    ];
-    assert!(read(both).chains.is_empty());
-    // two packages with the same name have the same paths
-    let same = vec![
-        package("d", &[(LOG, one(3600))]),
-        package("d", &[(LOG, one(7200))]),
-    ];
-    assert!(read(same).chains.is_empty());
+    // each says which logs it is from
+    let from: Vec<_> = l
+        .iter()
+        .map(|c| c.context.rsplit(" · ").next().unwrap())
+        .collect();
+    assert_eq!(
+        from,
+        ["logs in two.zip/Logs/IME", "logs in one.zip/Logs/IME"]
+    );
+    // two folders with the same paths in them
+    let dir = tmp("chains").join("same-paths");
+    let folder = |name: &str, text: String| {
+        let path = dir.join(name).join("AppWorkload.log");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        dir.join(name)
+    };
+    let inputs = vec![folder("a", one(3600)), folder("b", one(7200))];
+    assert!(read(inputs).chains.is_empty());
 }
 
-/// Two devices below one folder: what lies in the folder of one is of that one only.
+/// Packages side by side that do not name their devices: what lies in the folder of one is
+/// of that one only.
 #[test]
 fn the_folder_above_two_devices_is_not_theirs() {
-    let home = |l: &[&str]| -> Vec<Event> {
-        let one = |(i, f): (usize, &&str)| {
+    let same = |logs: &[String], own: &str, file: &str| {
+        let one = |(i, f): (usize, &String)| {
             let mut e = Event::new("appworkload", f, 1, String::new());
             (e.idx, e.utc) = (i, chrono::DateTime::from_timestamp(i as i64, 0));
             e
         };
-        l.iter().enumerate().map(one).collect()
-    };
-    let same = |logs: &[&str], hosts: usize, home_of: &str, file: &str| {
-        let events = home(logs);
-        let x = Input {
-            rules: &[],
-            events: &events,
-            hits: &[],
-            flows: &[],
-            subject: &[],
-            attempts: &Attempts::of(&[], &[]),
-            apart: true,
-            hosts,
-        };
-        Homes::of(&x, |_| true).same_device(home_of, file)
+        let events: Vec<Event> = logs.iter().enumerate().map(one).collect();
+        let homes = Homes::of(&events, |_| true);
+        homes.part(0, home(own)) == homes.part(0, home(file))
     };
     for top in ["", "all/", "d.zip/", "d.zip/all/", "d.zip/all/new/"] {
-        let (one, two) = (format!("{top}PC1/IME"), format!("{top}PC2/IME"));
-        let logs = [format!("{one}/a.log"), format!("{two}/a.log")];
-        let logs = [logs[0].as_str(), logs[1].as_str()];
-        assert!(same(&logs, 0, &one, &format!("{top}PC1/x/S.evtx")), "{top}");
-        assert!(
-            !same(&logs, 0, &one, &format!("{top}PC2/x/S.evtx")),
-            "{top}"
-        );
-        assert!(!same(&logs, 0, &one, &format!("{top}S.evtx")), "{top}");
+        let of = |n: u32| format!("{top}PC{n}/IME/a.log");
+        for logs in [vec![of(1), of(2)], vec![of(1), of(2), of(3)]] {
+            assert!(same(&logs, &of(1), &format!("{top}PC1/x/S.evtx")), "{top}");
+            assert!(!same(&logs, &of(1), &format!("{top}PC2/x/S.evtx")), "{top}");
+            assert!(!same(&logs, &of(1), &format!("{top}S.evtx")), "{top}");
+        }
     }
-    // one log: everything in the archive is of its device, and nothing beside it
-    let one = ["d.zip/Logs/IME/a.log"];
-    assert!(same(&one, 1, "d.zip/Logs/IME", "d.zip/Events/S.evtx"));
-    assert!(!same(&one, 1, "d.zip/Logs/IME", "Events/S.evtx"));
+    // the logs in one folder: everything is of their device
+    let one = ["d.zip/Logs/IME/a.log".to_string()];
+    assert!(same(&one, &one[0], "d.zip/Events/S.evtx"));
+    // where a package begins does not count: which one it is says the device
+    assert_eq!(home("d.zip/Logs/a.log"), "Logs");
+    assert_eq!((home("d.zip/a.log"), home("a.log")), ("", ""));
+    assert_eq!(home("in/d.ZIP/x.zip/Logs/a.log"), "x.zip/Logs");
+}
+
+/// Two packages of one device, made one after the other, are one row of attempts.
+#[test]
+fn two_packages_of_one_device_are_one() {
+    let pack = |name: &str, host: &str, at: u32| {
+        let tries = [at, at + 3600].map(|at| attempt(1, at, &[A, B, C]));
+        let text = log(&tries).replace("agent is idle", &format!("agent {name} is idle"));
+        package(name, &[(LOG, text), (DSREG, dsreg(host))])
+    };
+    let of = |b: &str| {
+        let l = read(vec![pack("one", "PC-4711", 3600), pack("two", b, 20000)]).chains;
+        // which logs a chain is from stands there only if there are several devices
+        let said = l.iter().filter(|c| c.context.contains("logs in "));
+        (l.iter().map(|c| c.runs).collect::<Vec<_>>(), said.count())
+    };
+    assert_eq!(of("PC-4711"), (vec![4], 0));
+    assert_eq!(of("PC-4712"), (vec![2, 2], 2));
+}
+
+const DSREG: &str = "(31) Command windir_system32_Dsregcmd_exe_status output.log";
+
+fn dsreg(name: &str) -> String {
+    format!("\r\n| Device State |\r\n\r\n             AzureAdJoined : YES\r\n               Device Name : {name}\r\n")
+}
+
+/// One user on each of two devices, and an entry without a time on one of them: the
+/// other one is judged by itself.
+#[test]
+fn a_device_is_judged_by_itself() {
+    let two = |user, at| {
+        [at, at + 3600].map(|at| Try {
+            user,
+            ..attempt(1, at, &[A, B, C])
+        })
+    };
+    let first = log(&two(KIM, 3600));
+    let second = log(&two(LEE, 3601)).replace("agent is idle", "agent waits");
+    let of = |first: String| {
+        let both = vec![
+            package("one", &[(LOG, first)]),
+            package("two", &[(LOG, second.clone())]),
+        ];
+        let l = read(both).chains;
+        l.iter()
+            .map(|c| (c.runs, c.not_compared))
+            .collect::<Vec<_>>()
+    };
+    // at the same time as well
+    assert_eq!(of(first.clone()), [(2, 0), (2, 0)]);
+    let old = format!("<![LOG[{B}]LOG]!><time=\"02:00:12.0000000\" date=\"12-20-2026\"");
+    assert!(first.contains(&old), "{first}");
+    let without = first.replace(&old, &format!("<![LOG[{B}]LOG]!><time=\"\" date=\"\""));
+    assert_eq!(of(without), [(2, 2)]);
 }
 
 /// An entry without a time can belong to any attempt.
@@ -477,8 +527,6 @@ fn entries_of_the_same_second_in_two_files_are_one_step() {
             flows: &[],
             subject: &[],
             attempts: &Attempts::of(&[], &[]),
-            apart: true,
-            hosts: 0,
         };
         steps(&x, &reported, &lines).map(|(_, entries)| entries)
     };
@@ -547,8 +595,6 @@ fn of_updates(events: Vec<Event>) -> Vec<Found> {
         flows: &[],
         subject: &[],
         attempts: &Attempts::of(&[], &events),
-        apart: true,
-        hosts: 1,
     })
 }
 
@@ -576,9 +622,19 @@ fn an_update_that_fails_the_same_way_is_a_chain() {
 /// other, and does not cut its installation in two.
 #[test]
 fn updates_of_two_devices_stay_apart() {
+    // a device of its own, or a folder of its own in one package that names no device
+    for by_number in [true, false] {
+        updates_apart(by_number);
+    }
+}
+
+fn updates_apart(by_number: bool) {
     let on = |name: &str, list: Vec<Event>| -> Vec<Event> {
         let place = |mut e: Event| {
-            e.file = format!("{name}.zip/{}", e.file);
+            match by_number {
+                true => e.device = u32::from(name == "two"),
+                false => e.file = format!("all/{name}/{}", e.file),
+            }
             e
         };
         list.into_iter().map(place).collect()

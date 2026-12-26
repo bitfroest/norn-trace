@@ -65,7 +65,8 @@ needs a reason in its pull request.
      for the case it belongs to, never by time alone; lines of another user of the
      same app do not belong, and times are compared only on the same clock (both
      with a known zone, or both the local time of the device). Where attempts of an
-     app overlap, a line belongs to none. A message in a log of the Windows
+     app overlap, a line belongs to none. Each device has cases of its own, so an
+     entry of another one never comes into the choice. A message in a log of the Windows
      Installer ("Error 1722") decides only if the next result in its run is a
      failure and the first one: the installer goes on after some errors and writes
      others during the rollback. So the thinned out log keeps the next result and
@@ -110,9 +111,29 @@ needs a reason in its pull request.
      entries of the finding has no time, because that can be the last one; the package
      says different things, also where nobody knows when one of them was so. A rule needs one step that nothing
      can answer or hide, so a finding never ends up without advice.
-   - With several inputs, archives or host names an entry answers only where it and all
-     entries of the finding are in the same archive or folder: the same app can fail on
-     two devices at the same time.
+   - Two devices can install the same app at the same time, so entries belong together
+     only if they are of the same device (`devices.rs`, `Event::device`). Most logs do
+     not name theirs; it goes by where a file comes from. One package is one device,
+     whatever is packed in it and whatever names stand in it, because Autopilot renames
+     devices. A folder or an archive holds more than one only if it holds several
+     packages: ZIP files with a log of the agent, packages of the collector, or folders
+     side by side that each have such a log and name different devices. Files given one
+     by one are of one device unless logs of the agent come from different folders;
+     next to a package nobody knows whose they are. Two packages are of the same
+     device if both name it: the first of serial number, Intune device ID, Entra device
+     ID and host name that both state decides. If they share a name and each has another
+     one that the other does not know, that proves nothing: event logs can still have the
+     name of the image both were installed from. If one does not name its device they
+     count as two, and a hypothesis stays open. Folders side by side without a name of
+     the device count as one: a single folder must not lose anything. The step of an
+     answer that another device would give stays, and says so.
+   - The same holds for everything that is put together by app, name, code or time:
+     attempts and what cuts them off, successes that resolve or contradict a failure,
+     `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
+     and restarts. `Flow::on` gives an app as one device had it. Still over all
+     devices: the state of an app in the list of apps and its history, stored results
+     of the registry, the runs of remediations and the groups of a rule with
+     `together`.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.
@@ -475,10 +496,13 @@ observed, never why: no wording of it names a cause, and it changes no finding.
   An attempt with a step more or less, or in another order, is not part of the chain. It
   is counted (`other_runs`) and not described as a variant: that a step is missing in the
   log does not say that it did not happen.
-- **Never together:** another device (folder of the log of the agent), session, account,
-  revision, action, or clock (zone known or not). With several inputs whose paths can be
-  equal there are no chains at all. Where a package can hold several devices, the logs of
-  an attempt have to come from one archive and one folder below it.
+- **Never together:** another device (`Event::device`), session, account, revision,
+  action, or clock (zone known or not). Packages that lie unpacked side by side and do not
+  name their devices count as one device in `devices.rs`, so that a single folder loses
+  nothing. A chain would put two devices together there, so its attempts also have to
+  come from one folder of logs, and where there are several, the other logs of an attempt
+  from the same part of the package. Two packages that name the same device are one row
+  of attempts. With several devices each chain says which logs it is from.
 - **Attempts that end well** are compared as well: a step that fails in each attempt and is
   made good each time is a repetition somebody wants to see, and to leave it out would say
   that the attempts with these steps all failed. The title stays "Failure chains",

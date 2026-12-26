@@ -7,7 +7,7 @@
 //! the report itself that do not fit together.
 
 use crate::analyze::{Analysis, Hit};
-use crate::assess::{key_of, Standing};
+use crate::assess::{key_of, Key, Standing};
 use crate::attempts::NOT_DETECTED;
 use crate::evidence::clock;
 use crate::flows::exit_ok;
@@ -222,13 +222,14 @@ fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
         else {
             continue;
         };
-        let name = |i: usize| key_of(key, &events[i].message);
+        // the same thing is one of the same device
+        let name = |i: usize| Some((events[i].device, key_of(key, &events[i].message)?));
         let mut lines: Vec<usize> = (list.iter().flat_map(|h| &h.events).copied())
             .filter(|&i| !(r.contradicted_not.iter()).any(|x| x.is_match(&events[i].message)))
             .collect();
         lines.sort_by_key(|&i| (events[i].utc, i));
-        let names: HashSet<String> = lines.iter().filter_map(|&i| name(i)).collect();
-        let mut done: HashMap<String, Vec<(bool, DateTime<Utc>, usize)>> = HashMap::new();
+        let names: HashSet<Key> = lines.iter().filter_map(|&i| name(i)).collect();
+        let mut done: HashMap<Key, Vec<(bool, DateTime<Utc>, usize)>> = HashMap::new();
         for e in events.iter().filter(|e| success.is_match(&e.message)) {
             if let (Some(k), Some((zone, t))) = (name(e.idx), clock(e)) {
                 if names.contains(&k) {
@@ -237,7 +238,7 @@ fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
             }
         }
         done.values_mut().for_each(|l| l.sort_unstable());
-        let mut at: HashMap<String, usize> = HashMap::new();
+        let mut at: HashMap<Key, usize> = HashMap::new();
         for i in lines {
             let (Some(k), Some((zone, t))) = (name(i), clock(&events[i])) else {
                 continue;
@@ -268,7 +269,7 @@ fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
                     at.insert(k.clone(), out.len());
                     out.push(Found {
                         what: What::Entries,
-                        subject: Subject::Named(k),
+                        subject: Subject::Named(k.1),
                         sides,
                         count: 1,
                         rule: Some(rule),

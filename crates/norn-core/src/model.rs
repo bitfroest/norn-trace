@@ -68,6 +68,10 @@ pub struct Event {
     pub file: String,
     /// 1-based line number of the record start in `file` (0 if not line based).
     pub line: usize,
+    /// Which device of the input it is of ([`crate::devices`]). Two devices can do
+    /// the same thing at the same time.
+    #[serde(skip)]
+    pub device: u32,
     pub local: Option<NaiveDateTime>,
     /// Offset in minutes east of UTC, if known.
     pub offset_min: Option<i32>,
@@ -114,6 +118,7 @@ impl Event {
             source: source.to_string(),
             file: file.to_string(),
             line,
+            device: 0,
             local: None,
             offset_min: None,
             utc: None,
@@ -570,6 +575,9 @@ pub struct Flow {
     pub still_failed: Vec<crate::users::StillFailed>,
     #[serde(skip)]
     pub users: crate::users::Users,
+    /// The app as each device had it; empty unless there are several in the input.
+    #[serde(skip)]
+    pub devices: std::collections::BTreeMap<u32, Flow>,
     /// Attempts that failed before a later success ("" if none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub earlier: String,
@@ -586,6 +594,20 @@ pub struct Hint {
 }
 
 impl Flow {
+    /// The app on one device; none if this one does not have it.
+    pub fn on(&self, device: u32) -> Option<&Flow> {
+        match self.devices.is_empty() {
+            true => Some(self),
+            false => self.devices.get(&device),
+        }
+    }
+    /// The app on each device.
+    pub fn on_each(&self) -> Vec<&Flow> {
+        match self.devices.is_empty() {
+            true => vec![self],
+            false => self.devices.values().collect(),
+        }
+    }
     /// The name, or what is known instead of it.
     pub fn title(&self) -> String {
         match (&self.name, &self.hint) {
@@ -639,6 +661,9 @@ pub struct AppAttempt {
     /// The state stored in the registry that reports this attempt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored: Option<StoredState>,
+    /// The device it ran on ([`crate::devices`]).
+    #[serde(skip)]
+    pub device: u32,
     /// First and last event.
     pub first: usize,
     pub last: usize,

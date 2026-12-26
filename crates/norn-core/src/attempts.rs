@@ -186,6 +186,7 @@ fn done(o: Open, events: &[Event], local_only: bool, who: Who) -> Option<AppAtte
         execution: execution.map(Option::unwrap_or_default),
         error: o.error,
         stored: None,
+        device: events.get(o.first).map_or(0, |e| e.device),
         first: o.first,
         last: o.last,
         ran: ran_at,
@@ -207,8 +208,9 @@ fn done(o: Open, events: &[Event], local_only: bool, who: Who) -> Option<AppAtte
 }
 
 /// Key of the attempts nobody else can be told for: lines of a package log
-/// without exactly one running installation.
-type Slot = (Option<String>, bool);
+/// without exactly one running installation. User, whether it is one of these, and
+/// the device.
+type Slot = (Option<String>, bool, u32);
 
 /// The agent and the package write the exit code of one run at most this far apart.
 const SAME_EXIT_SECONDS: i64 = 60;
@@ -221,8 +223,8 @@ struct Machine<'a> {
     open: BTreeMap<Slot, Open>,
     out: Vec<Open>,
     /// Index into `out` of installations that ran when the agent was started
-    /// anew: only the log of the package can still tell how they ended.
-    cut: Vec<usize>,
+    /// anew: only the log of the package can still tell how they ended. By device.
+    cut: BTreeMap<u32, Vec<usize>>,
 }
 
 impl Machine<'_> {
@@ -231,11 +233,16 @@ impl Machine<'_> {
         Some(self.events.get(to)?.utc? - self.events.get(from)?.utc?)
     }
 
+    fn device(&self, n: &Noted) -> u32 {
+        self.events.get(n.event).map_or(0, |e| e.device)
+    }
+
     /// An exit code of the package that no running installation of the agent
     /// can take: the installation the agent lost by its restart, if there is
     /// exactly one.
     fn end_cut(&mut self, n: &Noted, code: &str) -> bool {
-        let [i] = self.cut[..] else {
+        let device = self.device(n);
+        let Some(&[i]) = self.cut.get(&device).map(|l| &l[..]) else {
             return false;
         };
         let longest = chrono::Duration::minutes(LONGEST_RUN_MINUTES);
@@ -245,7 +252,7 @@ impl Machine<'_> {
         {
             return false;
         }
-        self.cut.clear();
+        self.cut.remove(&device);
         let o = &mut self.out[i];
         o.at = At::Result;
         o.package = true;
@@ -261,7 +268,7 @@ impl Machine<'_> {
         if slot.1 || known.is_some_and(|o| o.at > At::Check) {
             return;
         }
-        let from: Slot = (None, true);
+        let from: Slot = (None, true, slot.2);
         let same = self.open.get(&from).is_some_and(|o| {
             let limit = chrono::Duration::seconds(SAME_EXIT_SECONDS);
             o.at == At::Result
@@ -315,13 +322,15 @@ impl Machine<'_> {
     }
 
     fn feed(&mut self, n: &Noted) {
-        let mut slot: Slot = (n.user.clone(), n.package);
+        let device = self.device(n);
+        let mut slot: Slot = (n.user.clone(), n.package, device);
         if n.package {
             // the package says nothing about the session: it belongs to the
             // installation of the agent that is running, if there is exactly one
             let running: Vec<&Slot> = self
                 .open
                 .iter()
+                .filter(|(k, _)| k.2 == device)
                 .filter(|(k, o)| !k.1 && matches!(o.at, At::Installation | At::Result))
                 .map(|(k, _)| k)
                 .collect();
@@ -340,15 +349,17 @@ impl Machine<'_> {
         }
         match &n.signal {
             Signal::AgentStart => {
-                let all: Vec<Slot> = self.open.keys().cloned().collect();
-                self.cut.clear();
+                let mine = |k: &&Slot| k.2 == device;
+                let all: Vec<Slot> = self.open.keys().filter(mine).cloned().collect();
+                let mut cut = Vec::new();
                 for s in all {
                     if let Some(o) = self.close(&s) {
                         if o.at == At::Installation && o.started {
-                            self.cut.push(self.out.len() - 1);
+                            cut.push(self.out.len() - 1);
                         }
                     }
                 }
+                self.cut.insert(device, cut);
             }
             Signal::Processing => {
                 self.close(&slot);

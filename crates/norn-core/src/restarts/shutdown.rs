@@ -11,6 +11,7 @@ use crate::assess::{push_note, Standing};
 use crate::model::{Event, Severity, TzBasis};
 use crate::rules::Rule;
 use chrono::{DateTime, Duration, Utc};
+use std::collections::BTreeMap;
 
 /// The request (User32 1074) is the begin of a shutdown if the shutdown follows
 /// within this time. `shutdown /t` announces it long before.
@@ -75,7 +76,13 @@ fn mark(e: &Event) -> Option<Mark> {
 
 /// The starts in the order of time.
 pub fn starts(events: &[Event]) -> Vec<Start> {
+    starts_on(events, None)
+}
+
+/// Those of one device, or of all of them.
+pub fn starts_on(events: &[Event], device: Option<u32>) -> Vec<Start> {
     let mut marks: Vec<(DateTime<Utc>, usize, Mark)> = (events.iter())
+        .filter(|e| device.is_none_or(|d| d == e.device))
         .filter_map(|e| Some((e.utc?, e.idx, mark(e)?)))
         .collect();
     marks.sort_by_key(|m| (m.0, m.1));
@@ -175,14 +182,15 @@ fn concerned(r: &Rule) -> bool {
 /// severity nor the state: a failure is over only when a later success of the
 /// same thing says so (`resolved_by`), whatever Windows did at that moment.
 /// `at`: a time as the report shows it for a line.
+/// `down`: the shutdowns of each device.
 pub fn note(
     rules: &[Rule],
     events: &[Event],
-    down: &[Shutdown],
+    down: &BTreeMap<u32, &[Shutdown]>,
     at: &dyn Fn(DateTime<Utc>, &Event) -> String,
     hits: &mut [Hit],
 ) {
-    if down.is_empty() {
+    if down.values().all(|d| d.is_empty()) {
         return;
     }
     for h in hits.iter_mut() {
@@ -191,7 +199,7 @@ pub fn note(
         }
         let found = h.events.iter().filter_map(|&i| {
             let e = &events[i];
-            Some((within(down, e)?, e))
+            Some((within(down.get(&e.device)?, e)?, e))
         });
         let found: Vec<(Shutdown, &Event)> = found.collect();
         let Some((d, e)) = found.last() else { continue };
@@ -531,7 +539,13 @@ mod tests {
             let down: Vec<_> = (starts(&events).iter())
                 .filter_map(|s| s.shutdown)
                 .collect();
-            note(&rules, &events, &down, &|t, _| t.to_string(), &mut hits);
+            note(
+                &rules,
+                &events,
+                &BTreeMap::from([(0, &down[..])]),
+                &|t, _| t.to_string(),
+                &mut hits,
+            );
             let ms = began.elapsed().as_millis();
             let found = hits.iter().filter(|h| h.during_shutdown > 0).count();
             println!(

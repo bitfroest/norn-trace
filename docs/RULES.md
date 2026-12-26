@@ -33,6 +33,7 @@ Generated from `crates/norn-core/rules/builtin.yaml` by `tools/gen_rules_md.py`.
     same_file: '...'           #   a later line of the same file reports success
                                # correlate, follows, resolved_by, needs and restart compare times: where the zone
                                #   of one is not known and the order cannot be told, the finding says so
+                               # with several devices in the input, all of them and matters_with stay on the device of the hit
   needs:                      # optional: the severity holds only near a hit of these rules
     rules: [OTHER-RULE]
     within: 60                 #   minutes before or after; otherwise context

@@ -74,7 +74,8 @@ type Step = BTreeSet<Part>;
 struct Target {
     kind: Kind,
     id: String,
-    /// The folder of the log that shows the attempt: one per device.
+    device: u32,
+    /// The folder of the log that shows the attempt, see [`Homes`].
     home: String,
     session: String,
     account: String,
@@ -121,19 +122,11 @@ pub struct Input<'a> {
     pub flows: &'a [Flow],
     pub subject: &'a [Option<String>],
     pub attempts: &'a Attempts,
-    /// The paths of several inputs differ.
-    pub apart: bool,
-    /// Host names of devices the package knows.
-    pub hosts: usize,
 }
 
 /// The chains of a package: those that fail before those that end well, then the one with
 /// the most attempts first.
 pub fn find(x: &Input) -> Vec<Found> {
-    // without it nobody knows which of two devices wrote an entry
-    if !x.apart {
-        return Vec::new();
-    }
     let reported = reported(x);
     let mut cases = Vec::new();
     let mut left = HashMap::new();
@@ -245,35 +238,16 @@ fn steps(x: &Input, reported: &Reported, lines: &[usize]) -> Option<(Vec<Step>, 
     Some((out, entries))
 }
 
-// ---- the places of a package
+// ---- the places of the logs
 
-fn folder(path: &str) -> &str {
-    path.rsplit_once(['/', '\\']).map_or("", |(d, _)| d)
-}
-
-/// The places of the logs of this kind.
-struct Homes<'a> {
-    /// First and last entry of each log. A rotated one counts for itself: nothing says
-    /// that it begins where the one before it ends.
-    logs: HashMap<&'a str, (usize, usize)>,
-    /// Archives ("" for none) that can hold more than one device, and how long the path
-    /// is that the folders of the logs in it have in common.
-    crowded: BTreeMap<&'a str, usize>,
-}
-
-/// The archive of the files in a folder; the folder can be the archive itself.
-fn archive_of(folder: &str) -> &str {
-    match folder.to_ascii_lowercase().ends_with(".zip") {
-        true => folder,
-        false => archive(folder).0,
-    }
-}
-
-/// The innermost ZIP archive of a path, and the path in it.
-fn archive(path: &str) -> (&str, &str) {
-    let zip = |i: &usize| path[..*i].to_ascii_lowercase().ends_with(".zip");
-    let at = path.match_indices('/').map(|(i, _)| i).rfind(zip);
-    at.map_or(("", path), |i| (&path[..i], &path[i + 1..]))
+/// The folder of a file in its package: the same for two packages of one device.
+fn home(path: &str) -> &str {
+    let dir = path.rsplit_once(['/', '\\']).map_or("", |(d, _)| d);
+    // an archive with nothing but the file is a folder as well
+    let zip = |n: usize| dir[..n].to_ascii_lowercase().ends_with(".zip");
+    let ends = dir.match_indices('/').map(|x| x.0).chain([dir.len()]);
+    let package = ends.into_iter().find(|&n| zip(n));
+    package.map_or(dir, |n| dir[n..].trim_start_matches('/'))
 }
 
 /// Length of the folder two folders are in.
@@ -288,53 +262,57 @@ fn shared(a: &str, b: &str) -> usize {
     n
 }
 
+/// The logs of this kind. Whose an entry is says [`Event::device`]. Packages that lie
+/// unpacked side by side and do not name their devices count as one there, so that a
+/// single folder loses nothing. A chain would then put two devices together: it
+/// stays in one folder of logs.
+struct Homes<'a> {
+    /// First and last entry of each log of a device. A rotated one counts for itself:
+    /// nothing says that it begins where the one before it ends.
+    logs: HashMap<(u32, &'a str), (usize, usize)>,
+    /// Devices with such logs in several folders, and how long the path is that these
+    /// have in common.
+    several: BTreeMap<u32, usize>,
+}
+
 impl<'a> Homes<'a> {
-    fn of(x: &Input<'a>, is: impl Fn(&Event) -> bool) -> Homes<'a> {
-        let mut logs: HashMap<&str, (usize, usize)> = HashMap::new();
-        for e in x.events.iter().filter(|e| e.utc.is_some() && is(e)) {
-            logs.entry(&e.file).or_insert((e.idx, e.idx)).1 = e.idx;
+    fn of(events: &'a [Event], is: impl Fn(&Event) -> bool) -> Homes<'a> {
+        let mut logs: HashMap<(u32, &str), (usize, usize)> = HashMap::new();
+        for e in events.iter().filter(|e| e.utc.is_some() && is(e)) {
+            let log = logs.entry((e.device, &e.file)).or_insert((e.idx, e.idx));
+            log.1 = e.idx;
         }
-        let folders: BTreeSet<&str> = logs.keys().map(|f| folder(f)).collect();
-        let mut homes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for home in folders {
-            homes.entry(archive_of(home)).or_default().push(home);
+        let mut homes: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
+        for (device, file) in logs.keys() {
+            homes.entry(*device).or_default().insert(home(file));
         }
-        let more_hosts = x.hosts > homes.len().max(1);
-        let crowded = homes.iter().filter(|(_, l)| more_hosts || l.len() > 1);
-        let below = |l: &[&str]| match l {
-            [first, more @ ..] if !more.is_empty() => {
-                let all = more.iter().map(|b| shared(first, b));
-                all.min().unwrap_or(0)
-            }
-            // one log and several names: only what lies beside it is known
-            [one] => archive_of(one).len(),
-            _ => 0,
+        let common = |l: &BTreeSet<&str>| {
+            let (first, last) = (l.first()?, l.last()?);
+            // in the order of the names these two have the least in common
+            (l.len() > 1).then(|| shared(first, last))
         };
         Homes {
-            crowded: crowded.map(|(a, l)| (*a, below(l))).collect(),
+            several: (homes.iter())
+                .filter_map(|(d, l)| Some((*d, common(l)?)))
+                .collect(),
             logs,
         }
     }
 
-    /// What a file came with: its archive; where that can hold several devices also the
-    /// folder below the one their logs have in common.
-    fn package<'b>(&self, path: &'b str) -> (&'b str, &'b str) {
-        let (archive, _) = archive(path);
-        let Some(&n) = self.crowded.get(archive) else {
-            return (archive, "");
+    /// The folder that tells logs of one device apart from others that can be of another
+    /// one; "" if there is no doubt.
+    fn part<'b>(&self, device: u32, home: &'b str) -> &'b str {
+        let Some(&n) = self.several.get(&device) else {
+            return "";
         };
-        let rest = path.get(n..).unwrap_or_default().trim_start_matches('/');
-        (archive, rest.split_once('/').map_or("", |x| x.0))
-    }
-
-    /// Whether a file can be of the device whose log is in `home`.
-    fn same_device(&self, home: &str, file: &str) -> bool {
-        self.package(&format!("{home}/")) == self.package(file)
+        let rest = home.get(n..).unwrap_or_default();
+        rest.split_once('/').map_or(rest, |x| x.0)
     }
 
     /// Whether the log with this entry goes on before it, and behind it.
-    fn goes_on(&self, x: &Input, event: usize) -> Option<(bool, bool)> {
-        let (from, to) = *self.logs.get(x.events.get(event)?.file.as_str())?;
+    fn goes_on(&self, events: &[Event], event: usize) -> Option<(bool, bool)> {
+        let e = events.get(event)?;
+        let (from, to) = *self.logs.get(&(e.device, e.file.as_str()))?;
         Some((from < event, to > event))
     }
 }
@@ -353,17 +331,16 @@ fn one_clock(events: &[Event], mut list: impl Iterator<Item = usize>) -> Option<
 // ---- attempts of apps
 
 fn apps(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Left) {
-    let is_agent = |e: &Event| flows::is_app_source(&e.source);
-    let homes = Homes::of(x, is_agent);
+    let homes = Homes::of(x.events, |e| flows::is_app_source(&e.source));
     // the lines of each attempt: once over the package, not once per attempt
     let mut lines: HashMap<(&str, usize), Vec<usize>> = HashMap::new();
-    // a reported entry without a time can belong to any of them
-    let mut timeless: BTreeSet<&str> = BTreeSet::new();
+    // a reported entry without a time can belong to any of them on its device
+    let mut timeless: BTreeSet<(u32, &str)> = BTreeSet::new();
     for (i, app) in x.subject.iter().enumerate() {
         let Some(app) = app.as_deref() else { continue };
         if x.events[i].utc.is_none() {
             if reported.contains_key(&i) {
-                timeless.insert(app);
+                timeless.insert((x.events[i].device, app));
             }
             continue;
         }
@@ -375,7 +352,7 @@ fn apps(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Left) 
         let alone = alone(&f.attempts);
         for (n, a) in f.attempts.iter().enumerate() {
             let of = lines.get(&(f.id.as_str(), n)).map_or(&[][..], |l| l);
-            let case = (alone[n] && !timeless.contains(f.id.as_str()))
+            let case = (alone[n] && !timeless.contains(&(a.device, f.id.as_str())))
                 .then(|| attempt(x, reported, &homes, f, a, of))
                 .flatten();
             match case {
@@ -386,15 +363,16 @@ fn apps(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Left) 
     }
 }
 
-/// Per attempt whether no other one of the app was under way: with two at once a line
-/// belongs to none.
+/// Per attempt whether no other one of the app was under way on the device: with two at
+/// once a line belongs to none.
 fn alone(list: &[AppAttempt]) -> Vec<bool> {
     let mut out = vec![true; list.len()];
     let mut order: Vec<usize> = (0..list.len()).collect();
-    order.sort_by_key(|&i| (list[i].first, i));
+    order.sort_by_key(|&i| (list[i].device, list[i].first, i));
     // the one that ends last so far
     let mut open: Option<usize> = None;
     for i in order {
+        open = open.filter(|&o| list[o].device == list[i].device);
         if let Some(o) = open.filter(|&o| list[o].last >= list[i].first) {
             (out[o], out[i]) = (false, false);
         }
@@ -420,24 +398,28 @@ fn attempt(
     }
     // the log of the agent goes on before and behind it, or it has the stage an
     // attempt begins or ends with
-    let home = folder(&x.events.get(a.first)?.file);
     let stage = |s: Option<&crate::model::Stage>, name: &str| s.is_some_and(|s| s.name == name);
-    let begins = homes.goes_on(x, a.first)?.0 || stage(a.stages.first(), attempts::DETECTION);
-    let ends = homes.goes_on(x, a.last)?.1 || stage(a.stages.last(), attempts::AFTERWARDS);
+    let begins =
+        homes.goes_on(x.events, a.first)?.0 || stage(a.stages.first(), attempts::DETECTION);
+    let ends = homes.goes_on(x.events, a.last)?.1 || stage(a.stages.last(), attempts::AFTERWARDS);
     if !begins || !ends {
         return None;
     }
     // with several users an attempt has to say whose it is
-    if a.session.is_empty() && !f.users.is_one() {
+    let users = &f.on(a.device)?.users;
+    if a.session.is_empty() && !users.is_one() {
         return None;
     }
-    let mine = |i: &usize| f.users.session(*i).is_none_or(|s| s == flows::user_of(a));
+    let mine = |i: &usize| users.session(*i).is_none_or(|s| s == flows::user_of(a));
     let lines: Vec<usize> = lines.iter().copied().filter(mine).collect();
-    let agent = |e: &Event| flows::is_app_source(&e.source);
+    let own = home(&x.events.get(a.first)?.file);
     for &i in &lines {
         let e = &x.events[i];
-        // two devices wrote into the same attempt
-        if agent(e) && folder(&e.file) != home || !homes.same_device(home, &e.file) {
+        let there = home(&e.file);
+        // it can be of another device
+        if flows::is_app_source(&e.source) && there != own
+            || homes.part(a.device, there) != homes.part(a.device, own)
+        {
             return None;
         }
     }
@@ -450,7 +432,8 @@ fn attempt(
         target: Target {
             kind: Kind::App,
             id: f.id.clone(),
-            home: home.to_string(),
+            device: a.device,
+            home: own.to_string(),
             session: a.session.clone(),
             account: a.execution.as_ref().map_or(String::new(), |c| c.label()),
             revision: a.revision.clone(),
@@ -515,17 +498,17 @@ fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Lef
         let own = is_system(e) && e.component.ends_with("WindowsUpdateClient");
         own && matches!(e.thread.as_str(), "19" | "20")
     };
-    let homes = Homes::of(x, is_system);
-    let mut lines: BTreeMap<(String, (&str, &str)), Vec<usize>> = BTreeMap::new();
+    let homes = Homes::of(x.events, is_system);
+    let mut lines: BTreeMap<(String, u32, &str), Vec<usize>> = BTreeMap::new();
     for e in x.events {
         if (reported.contains_key(&e.idx) || ends(e)) && e.utc.is_some() {
             if let Some(id) = update_id(&e.message) {
-                let device = homes.package(&e.file);
-                lines.entry((id, device)).or_default().push(e.idx);
+                let part = homes.part(e.device, home(&e.file));
+                lines.entry((id, e.device, part)).or_default().push(e.idx);
             }
         }
     }
-    for ((id, _), lines) in lines {
+    for ((id, ..), lines) in lines {
         let mut begun = false;
         for list in lines.split_inclusive(|&i| ends(&x.events[i])) {
             let Some(&last) = list.last().filter(|&&i| ends(&x.events[i])) else {
@@ -545,7 +528,6 @@ fn updates(x: &Input, reported: &Reported, cases: &mut Vec<Case>, left: &mut Lef
 
 fn update(x: &Input, reported: &Reported, id: &str, list: &[usize], last: usize) -> Option<Case> {
     let result = &x.events[last];
-    let home = folder(&result.file);
     let local = one_clock(x.events, list.iter().copied())?;
     let hits: Vec<usize> = (list.iter().copied())
         .filter(|i| reported.contains_key(i))
@@ -556,7 +538,8 @@ fn update(x: &Input, reported: &Reported, id: &str, list: &[usize], last: usize)
         target: Target {
             kind: Kind::Update,
             id: id.to_string(),
-            home: home.to_string(),
+            device: result.device,
+            home: home(&result.file).to_string(),
             session: String::new(),
             account: String::new(),
             revision: String::new(),
@@ -631,7 +614,8 @@ pub struct Chain {
     pub kind: Kind,
     /// The app or the update.
     pub subject: String,
-    /// For whom, with which account, revision and action; "" if the logs do not tell.
+    /// For whom, with which account, revision and action, and from which logs if there can
+    /// be several devices; "" if the logs do not tell.
     pub context: String,
     pub steps: Vec<ChainStep>,
     /// How each of the attempts ended.
@@ -704,11 +688,24 @@ pub fn places(list: &[Found]) -> HashMap<usize, ChainRef> {
 }
 
 pub fn report(a: &Analysis, mask: &dyn Fn(&str) -> String) -> Vec<Chain> {
+    let places: BTreeSet<_> = (a.chains.iter())
+        .map(|f| (f.target.device, &f.target.home))
+        .collect();
+    let several = places.len() > 1 || a.events.iter().any(|e| e.device > 0);
     let chains = a.chains.iter().enumerate();
-    chains.map(|(i, f)| chain(a, mask, i + 1, f)).collect()
+    chains
+        .map(|(i, f)| chain(a, mask, i + 1, f, several))
+        .collect()
 }
 
-fn chain(a: &Analysis, mask: &dyn Fn(&str) -> String, number: usize, f: &Found) -> Chain {
+/// `several`: there can be more than one device, so the chain says which logs it is from.
+fn chain(
+    a: &Analysis,
+    mask: &dyn Fn(&str) -> String,
+    number: usize,
+    f: &Found,
+    several: bool,
+) -> Chain {
     let time = |i: usize| crate::report::fmt_time(a, i);
     let t = &f.target;
     let subject = mask(&match (&f.name, t.kind) {
@@ -733,6 +730,11 @@ fn chain(a: &Analysis, mask: &dyn Fn(&str) -> String, number: usize, f: &Found) 
         (!t.account.is_empty()).then(|| format!("context {}", t.account)),
         (!t.revision.is_empty()).then(|| format!("revision {}", t.revision)),
         (!t.action.is_empty()).then(|| t.action.clone()),
+        several.then(|| {
+            let file = &a.events[f.runs[0].first].file;
+            let folder = file.rsplit_once(['/', '\\']).map_or(file.as_str(), |x| x.0);
+            format!("logs in {}", mask(folder))
+        }),
     ]
     .into_iter()
     .flatten()

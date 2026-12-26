@@ -243,8 +243,6 @@ pub struct Facts {
     settings: Vec<Setting>,
     /// All of it is about one device, as far as the package tells.
     one_device: bool,
-    /// The path of a file tells which package it is of.
-    apart: bool,
     one_user: bool,
     account: Account,
     /// The last time of the package.
@@ -321,7 +319,6 @@ impl Facts {
         Facts {
             settings,
             one_device,
-            apart: apart(x.inputs),
             one_user: account != Account::Other && x.accounts <= 1 && users(x.events, x.flows) <= 1,
             account,
             // the logs can end long before the package was made
@@ -409,13 +406,6 @@ impl Facts {
             (Fact::WinhttpDirect, Some(_)) | (Fact::UserProxySet, None) => Err(MISSING),
             _ => Ok(Told::Setting((*newest).clone())),
         }
-    }
-
-    /// Whether these files are of one device: the same app can fail on two of them at
-    /// the same time.
-    pub(super) fn same_device<'a>(&self, files: impl Iterator<Item = &'a str>) -> bool {
-        let package = |f: &'a str| archive(f).or_else(|| f.split('/').next());
-        self.one_device || self.apart && files.map(package).collect::<BTreeSet<_>>().len() <= 1
     }
 
     /// When the output of a tool in this file was read. Without a time of the file or
@@ -626,13 +616,6 @@ fn setting(e: &Event) -> Option<Setting> {
         file: e.file.clone(),
         from: From::Entry(e.idx),
     })
-}
-
-/// Whether paths of several inputs differ: those of the files in a folder start below
-/// it, and two archives can have the same name.
-pub(crate) fn apart(inputs: &[std::path::PathBuf]) -> bool {
-    let names: BTreeSet<_> = inputs.iter().filter_map(|p| p.file_name()).collect();
-    inputs.len() == 1 || names.len() == inputs.len() && !inputs.iter().any(|p| p.is_dir())
 }
 
 /// The outermost archive a file came in.
