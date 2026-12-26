@@ -100,7 +100,7 @@ fn a_start_of_the_agent_on_another_device_cuts_nothing_off() {
             on(device, "intunemanagementextension", &start),
         ];
         let mut events = parts.concat();
-        crate::timeline::resolve_utc(&mut events, Some(0), &[]);
+        crate::timeline::resolve_utc(&mut events, Some(0), &[], &[]);
         let (events, _) = crate::timeline::merge(events);
         let flow = crate::flows::build(&events, false).flows.remove(0);
         let codes = |a: &&crate::model::AppAttempt| crate::attempts::exit_code(a) == Some(1603);
@@ -135,7 +135,7 @@ fn the_account_of_an_attempt_is_the_one_of_its_device() {
         .replace("10:01:00.0", "10:00:40.0");
     for other in [on(1, "intunemanagementextension", &start), agent(1, &other)] {
         let mut events = [agent(0, &own), other].concat();
-        crate::timeline::resolve_utc(&mut events, Some(0), &[]);
+        crate::timeline::resolve_utc(&mut events, Some(0), &[], &[]);
         let (events, _) = crate::timeline::merge(events);
         let flow = crate::flows::build(&events, false).flows.remove(0);
         let mine = flow.attempts.iter().find(|a| a.device == 0).unwrap();

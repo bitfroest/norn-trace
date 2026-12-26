@@ -321,6 +321,25 @@ pub struct Report {
     pub windows: Vec<crate::handoff::Window>,
 }
 
+/// The devices of several whose text logs have no time zone. Their names are masked
+/// already.
+fn zone_gaps(a: &Analysis, devices: &[String]) -> Vec<Gap> {
+    let one = |(device, n): (&u32, &usize)| {
+        let name = devices.get(*device as usize)?;
+        Some(Gap {
+            kind: crate::model::GapKind::Time,
+            sources: Vec::new(),
+            what: format!("Time zone of the text logs of {name}"),
+            why: format!("{n} entries without time zone, and nothing of this device states one; treated as UTC, the zone of another device is not taken"),
+            impact: "offset to the event logs (UTC) and to the other devices may be off by hours; to correct it read this device alone with --tz +01:00 or similar, because --tz counts for all devices".into(),
+        })
+    };
+    match a.tz.local_only {
+        true => Vec::new(),
+        false => a.tz.unknown_on.iter().filter_map(one).collect(),
+    }
+}
+
 pub fn fmt_time(a: &Analysis, idx: usize) -> Option<String> {
     a.events.get(idx)?.time_text(a.tz.local_only)
 }
@@ -1097,17 +1116,18 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         findings,
         flows,
         clusters,
-        gaps: a
-            .gaps
-            .iter()
-            .map(|g| Gap {
+        gaps: {
+            let own = a.gaps.iter().map(|g| Gap {
                 kind: g.kind,
                 sources: g.sources.iter().map(|s| ms(s)).collect(),
                 what: m(&g.what),
                 why: m(&g.why),
                 impact: g.impact.clone(),
-            })
-            .collect(),
+            });
+            let mut all: Vec<Gap> = own.chain(zone_gaps(a, &devices)).collect();
+            all.sort_by_key(|g| g.kind);
+            all
+        },
         areas: a.areas.clone(),
         device: crate::parse::dsreg::rows(&a.dsreg, &m, &mp),
         installed: a.installed.iter().map(|(k, v)| (m(k), mv(v))).collect(),

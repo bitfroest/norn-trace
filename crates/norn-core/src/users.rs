@@ -415,7 +415,7 @@ mod tests {
     fn an_installation_for_the_device_ends_it_for_the_user() {
         let open = |parts: &[Vec<Event>]| {
             let mut events = parts.concat();
-            crate::timeline::resolve_utc(&mut events, Some(0), &[]);
+            crate::timeline::resolve_utc(&mut events, Some(0), &[], &[]);
             for (i, e) in events.iter_mut().enumerate() {
                 e.idx = i;
             }

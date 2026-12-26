@@ -954,7 +954,7 @@ mod tests {
             let mut line = ime(16, "10:01:20", "a failure");
             line[0].file = file.into();
             ev.splice(ev.len() - 1..ev.len() - 1, line);
-            crate::timeline::resolve_utc(&mut ev, Some(0), &[]);
+            crate::timeline::resolve_utc(&mut ev, Some(0), &[], &[]);
             for (i, e) in ev.iter_mut().enumerate() {
                 e.idx = i;
             }

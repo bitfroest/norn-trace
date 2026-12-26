@@ -245,6 +245,7 @@ Alle Quellen kommen auf eine gemeinsame UTC-Zeitachse. Den Geräte-Offset nimmt
 es aus Logs, die ihn angeben (PSADT, ConfigMgr-Bias, Suffixe wie `+0100`), oder
 aus dem Log von norn-collect; sonst
 werden Zeiten als «ohne Zeitzonenbezug» markiert und eine Lücke gemeldet.
+Bei mehreren Geräten hat jedes seinen eigenen, keines übernimmt den eines anderen.
 Eine Datei, die mitten in ihrem letzten Eintrag endet, ist ebenfalls eine Lücke, mit
 Zeilennummer. Beruht ein Befund auf der Reihenfolge zweier Einträge, von denen einer
 keine bekannte Zeitzone hat, und liegen sie so nah beieinander, dass es darauf ankommt,

@@ -92,9 +92,29 @@ struct Device {
     names: Names,
     /// Where its first package lies: the input, and the place in it.
     place: String,
+    /// It is known from files given one by one only.
+    loose: bool,
 }
 
 impl Devices {
+    /// Per device the one whose clock it has: its own. Files given one by one next to
+    /// one device count for themselves, but most likely they are of the same one or come
+    /// from the same place, and mostly nothing in them says a zone. They share the clock
+    /// unless both name themselves and are two. Next to several devices nobody knows
+    /// which.
+    pub fn clocks(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = (0..self.list.len() as u32).collect();
+        let with_files: BTreeSet<u32> = self.of.iter().copied().collect();
+        let both: Vec<u32> = with_files.into_iter().collect();
+        if let [a, b] = both[..] {
+            let (x, y) = (&self.list[a as usize], &self.list[b as usize]);
+            if x.loose != y.loose && x.names.same(&y.names) != Some(false) {
+                out[b as usize] = a;
+            }
+        }
+        out
+    }
+
     /// The device a file of this input belongs to that is not in the list of files, by
     /// the folder it has in common with one of them. An input without any is a device
     /// of its own.
@@ -108,7 +128,11 @@ impl Devices {
         let known = self.list.iter().position(|d| d.place == place);
         let k = known.unwrap_or_else(|| {
             let names = Names::default();
-            self.list.push(Device { names, place });
+            self.list.push(Device {
+                names,
+                place,
+                loose: false,
+            });
             self.list.len() - 1
         });
         k as u32
@@ -232,24 +256,31 @@ pub fn of(
         let place = format!("{}/{place}", input(n).trim_end_matches('/'));
         (place.trim_end_matches('/').to_string(), list)
     });
-    let mut all: Vec<(Names, String, Vec<usize>)> = (packages.chain(loose))
-        .filter(|(_, list)| !list.is_empty())
-        .map(|(place, list)| (names(&list), place, list))
+    let packages = packages.map(|(place, list)| (place, list, false));
+    let loose = loose.into_iter().map(|(place, list)| (place, list, true));
+    let mut all: Vec<(Names, String, Vec<usize>, bool)> = (packages.chain(loose))
+        .filter(|(_, list, _)| !list.is_empty())
+        .map(|(place, list, loose)| (names(&list), place, list, loose))
         .collect();
     // the one that knows most names first: whether another one fits only that one does
     // not depend on the order of the inputs
     all.sort_by_key(|x| std::cmp::Reverse(x.0 .0.iter().map(BTreeMap::len).sum::<usize>()));
-    for (own, place, list) in all {
+    for (own, place, list, loose) in all {
         let same = |d: &usize| out.list[*d].names.same(&own) == Some(true);
         let mut fits = (0..out.list.len()).filter(same);
         // of two it is none for certain
         let known = fits.next().filter(|_| fits.next().is_none());
         let k = known.unwrap_or_else(|| {
             let names = Names::default();
-            out.list.push(Device { names, place });
+            out.list.push(Device {
+                names,
+                place,
+                loose,
+            });
             out.list.len() - 1
         });
         out.list[k].names.join(&own);
+        out.list[k].loose &= loose;
         list.iter().for_each(|&i| out.of[i] = k as u32);
     }
     out

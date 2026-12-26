@@ -139,6 +139,22 @@ needs a reason in its pull request.
      once for "single files". The other way would be to drop equal lines; but then two
      devices that write the same line in the same second lose one, without a word. A
      second entry that says where it is from can be seen, a missing one cannot.
+   - The time zone comes from the device itself too (#149): what a collector noted, its
+     zone rule and the logs that state an offset count for the entries of the same device,
+     in all of its packages. The devices are known before the times are resolved, so
+     nothing has to be guessed for that. A device that says nothing keeps its local
+     times: they stand in the common timeline as if they were UTC, with "?" behind them
+     and `time_basis` `unknown`, just as text logs next to an event log do when it is
+     read alone. Leaving them out or putting them at the end would hide them, and
+     every other place would be a guess as well. The report has a gap for each of these
+     devices, because `--tz` counts for all of them: the zone of one is to be corrected by
+     reading it alone. The order against another device can then be off by hours; nothing
+     but the timeline puts entries of two devices in an order.
+     One exception is an assumption: files given one by one next to a single device use its
+     clock, and it theirs (`Devices::clocks`), as before. Mostly such a file was copied from
+     that device and has no zone of its own. It ends where both name themselves and are
+     two, and with more than one device beside the files. In everything else they still
+     count for themselves.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
@@ -399,7 +415,8 @@ needs a reason in its pull request.
   that writes UTC without saying so would be put in a wrong order there; this is the
   price, because nothing in such a line tells it from local time and a warning that
   stands at every finding is read by nobody. The report says once that the zone is not
-  known (gap "Time zone of the logs" or "of the text logs"). (2) Lost blocks of an event log name their source, so
+  known (gap "Time zone of the logs" or "of the text logs", with several devices
+  for each of them). (2) Lost blocks of an event log name their source, so
   what rests on that log can lose one level of confidence. Whole blocks hold many
   events, and a success or a restart may be among them; a single entry that was being
   written is not in the same class. The header of a log in use is behind what is in the

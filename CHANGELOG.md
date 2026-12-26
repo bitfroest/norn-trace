@@ -419,6 +419,15 @@
 - **JSON: `id` alone is no key any more** in `flows`, `apps` and `remediations`, it is
   `id` and `device`. A script that looks an app up by its `id` finds the first of several
   when more than one device was read. With one device nothing changes.
+- **A package without a time zone no longer takes the one of another device** (#149). With
+  two packages in one analysis, one of them without a zone, its local times were read with
+  the offset, the zone rule or the nearest log of the other and could be wrong by
+  hours, without a word. Only what the same device says counts now. If there is nothing,
+  the times stay as they are in the log, marked "?", and the report has a gap that names
+  the device. Two packages of one device still share the zone, as does a file next to a
+  single package unless it names another device; next to packages of several devices it
+  has none. `--tz` counts for all devices as before. An output of dsregcmd in an archive
+  read next to a folder also got the time at which the package in the folder was made.
 - A failure chain names its device as the other lists do (`chains[].device` in JSON), and
   the attempts it says were not compared are those of this device (#148).
 - An anchor in the HTML report stands there once, also when a rule has several findings:

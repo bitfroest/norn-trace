@@ -9,9 +9,9 @@ use super::*;
 use crate::report::Report;
 
 const IME: &str = "Logs/IME/IntuneManagementExtension.log";
-type Files = Vec<(&'static str, String)>;
+pub(super) type Files = Vec<(&'static str, String)>;
 
-fn open(a: &Analysis) -> Report {
+pub(super) fn open(a: &Analysis) -> Report {
     crate::report::build(a, false)
 }
 /// The same files in the folders a and b.
@@ -29,8 +29,8 @@ fn archives(a: &Files, b: &Files) -> Analysis {
     let all = [("a/logs.zip", zip_of(a)), ("b/logs.zip", zip_of(b))];
     read_disk(&all, &["a/logs.zip", "b/logs.zip"])
 }
-type Read = fn(&Files, &Files) -> Analysis;
-const WAYS: [Read; 2] = [folders, archives];
+pub(super) type Read = fn(&Files, &Files) -> Analysis;
+pub(super) const WAYS: [Read; 2] = [folders, archives];
 
 #[test]
 fn a_pending_restart_is_of_the_package_that_says_it() {

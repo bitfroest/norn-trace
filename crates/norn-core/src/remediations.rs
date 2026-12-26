@@ -2629,7 +2629,7 @@ mod tests {
             let mut g = Log::new("healthscripts");
             hourly(&mut g, runs);
             let mut ev = g.events();
-            crate::timeline::resolve_utc(&mut ev, None, &[]);
+            crate::timeline::resolve_utc(&mut ev, None, &[], &[]);
             let list = build(&ev, &[], &[], &BTreeMap::new());
             let found = |ev: &[Event]| {
                 let mut hits = Vec::new();

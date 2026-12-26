@@ -389,6 +389,7 @@ mod tests {
         Stated {
             root: root.into(),
             local: day.and_hms_opt(11, 0, 0).unwrap(),
+            device: 0,
             offset_min,
             rule: None,
         }

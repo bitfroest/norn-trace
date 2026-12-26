@@ -643,13 +643,15 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     // what a collector left out while building the package, and the offset of the
     // device it noted
     let mut stated = Vec::new();
-    for f in &bundle.files {
+    for (n, f) in bundle.files.iter().enumerate() {
         if f.kind == FileKind::Data && crate::collector::is_log(&f.path) {
             let text = crate::secrets::clean_text(crate::collector::text_of(f)).0;
             gaps.extend(crate::collector::gaps(&text));
             let at = crate::collector::offset(&text);
             stated.extend(at.map(|(local, offset_min)| timeline::Stated {
                 root: crate::collector::root(&f.path).to_string(),
+                // the file for now, as with the entries
+                device: n as u32,
                 local,
                 offset_min,
                 rule: None,
@@ -725,6 +727,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
 
     let mut devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
+    for s in stated.iter_mut() {
+        s.device = devices.of[s.device as usize];
+    }
     for p in noted.iter_mut() {
         let own = |f: &crate::input::BundleFile| {
             crate::collector::is_log(&f.path) && crate::collector::root(&f.path) == p.root
@@ -807,7 +812,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             impact: "these entries may be in the wrong place in the timeline".into(),
         });
     }
-    let tz = timeline::resolve_utc(&mut all, opts.tz, &stated);
+    let tz = timeline::resolve_utc(&mut all, opts.tz, &stated, &devices.clocks());
     let mut period: HashMap<&str, (DateTime<Utc>, DateTime<Utc>)> = HashMap::new();
     for (file, t) in all.iter().filter_map(|e| Some((e.file.as_str(), e.utc?))) {
         let p = period.entry(file).or_insert((t, t));
@@ -819,7 +824,16 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
     drop(period);
-    if tz.local_only {
+    let several = devices.clocks().len() > 1;
+    if tz.local_only && several {
+        gaps.push(Gap {
+            kind: GapKind::Time,
+            sources: Vec::new(),
+            what: "Time zone of the logs".into(),
+            why: "no source of any device states a time zone; the times of each device are its own local time".into(),
+            impact: "none within one device; entries of different devices may be off by hours against each other, and nothing says by how much".into(),
+        });
+    } else if tz.local_only {
         gaps.push(Gap {
             kind: GapKind::Time,
             sources: Vec::new(),
@@ -827,7 +841,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             why: "no source of the package states a time zone; all times are the local time of the device".into(),
             impact: "none within this package; to compare with other sources in UTC set --tz +01:00 or similar".into(),
         });
-    } else if tz.unknown_events > 0 {
+    // of several devices the report names each one, see `report::zone_gaps`
+    } else if tz.unknown_events > 0 && !several {
         gaps.push(Gap {
             kind: GapKind::Time,
             sources: Vec::new(),
@@ -1951,7 +1966,7 @@ pub(crate) fn judged(
     mut events: Vec<Event>,
     ds: Option<&dsreg::DsregState>,
 ) -> (Vec<Rule>, Vec<Event>, Vec<Hit>) {
-    timeline::resolve_utc(&mut events, Some(0), &[]);
+    timeline::resolve_utc(&mut events, Some(0), &[], &[]);
     events.sort_by_key(|e| e.utc);
     for (i, e) in events.iter_mut().enumerate() {
         e.idx = i;
@@ -2020,7 +2035,7 @@ fn only_times_with_a_zone_tell_the_period_of_a_log() {
 pub(crate) fn judged_with_remediations(
     mut events: Vec<Event>,
 ) -> (Vec<Rule>, Vec<Event>, Vec<Hit>) {
-    timeline::resolve_utc(&mut events, Some(0), &[]);
+    timeline::resolve_utc(&mut events, Some(0), &[], &[]);
     let (events, _) = timeline::merge(events);
     let rules = crate::rules::load(None).unwrap();
     let list = crate::remediations::build(&events, &[], &[], &BTreeMap::new());
@@ -2303,7 +2318,7 @@ mod tests {
         ds: Option<&dsreg::DsregState>,
     ) -> Vec<String> {
         let mut events = events;
-        timeline::resolve_utc(&mut events, Some(0), &[]);
+        timeline::resolve_utc(&mut events, Some(0), &[], &[]);
         for (i, e) in events.iter_mut().enumerate() {
             e.idx = i;
         }
@@ -2411,7 +2426,7 @@ mod tests {
         for _ in 0..5 {
             events.push(at("[EventID 62407] Microsoft-Windows-Shell-Core: Name=CommercialOOBE_ESPDevicePreparation_PolicyProvidersInstallation_TimedOut", "evtx:microsoft-windows-shell-core/operational", 11));
         }
-        timeline::resolve_utc(&mut events, Some(0), &[]);
+        timeline::resolve_utc(&mut events, Some(0), &[], &[]);
         for (i, e) in events.iter_mut().enumerate() {
             e.idx = i;
         }

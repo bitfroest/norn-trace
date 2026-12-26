@@ -541,9 +541,11 @@ pub(super) fn updates(events: &[Event], device: u32) -> Vec<Answer> {
         .collect()
 }
 
-/// UTC of a time the collector noted for the package a file is in.
-fn made(stated: &[Stated], file: &str) -> Time {
-    let of = stated.iter().filter(|s| file.starts_with(&s.root));
+/// UTC of a time the collector noted for the package a file is in. The paths alone do
+/// not tell it: those of a folder read next to an archive begin with nothing.
+fn made(p: &On, file: &str) -> Time {
+    let own = p.stated.iter().filter(|s| s.device == p.device);
+    let of = own.filter(|s| file.starts_with(&s.root));
     let s = of.max_by_key(|s| s.root.len())?;
     Some((
         false,
@@ -591,7 +593,7 @@ fn signed_in(p: &On) -> Vec<Answer> {
         let says = format!("AzureAdPrt: {}", if yes { "YES" } else { "NO" });
         let last = accounts.entry(name.to_string());
         let last = last.or_insert_with(|| Last::new(q));
-        let at = at.or_else(|| made(p.stated, file));
+        let at = at.or_else(|| made(p, file));
         last.put("dsregcmd", yes, says, Place::File(file.clone(), 0), at);
     }
     let mut sessions: BTreeMap<String, usize> = BTreeMap::new();
@@ -687,7 +689,7 @@ fn restart(p: &On) -> Option<Answer> {
     let own = p.pending.iter().find(|x| x.0 == p.device).map(|x| &x.1);
     if let Some((pending, file)) = own.and_then(|x| Some((x, x.file.as_ref()?))) {
         let place = Place::File(file.clone(), 0);
-        let at = made(p.stated, file);
+        let at = made(p, file);
         let strong = pending.signs.iter();
         let strong = strong.filter(|s| s.set == Some(true) && !s.weak);
         let names: Vec<&str> = strong.map(|s| s.text.as_str()).collect();

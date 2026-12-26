@@ -3,7 +3,7 @@
 use crate::model::{Event, TzBasis};
 use crate::zone::{Offset, ZoneRule};
 use chrono::{DateTime, Datelike, Duration, NaiveDateTime, Timelike, Utc, Weekday};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// A detected backwards jump within one file.
@@ -22,6 +22,8 @@ pub struct TzReport {
     pub samples: usize,
     pub inferred_events: usize,
     pub unknown_events: usize,
+    /// The same by device (see [`Event::device`]).
+    pub unknown_on: BTreeMap<u32, usize>,
     pub offsets_seen: Vec<i32>,
     /// An entry took the offset of a log that states one.
     pub from_logs: bool,
@@ -88,9 +90,17 @@ fn detect_jumps_raw(events: &[Event]) -> Vec<TimeJump> {
 
 /// Resolve UTC for all events. `user_offset`: minutes east of UTC from --tz.
 /// `stated`: local times and offsets a collector noted for the device; unlike
-/// one in a log an offset of 0 counts here. With packages of several collectors
-/// every file takes its offset from its own package (there may be two devices).
-pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Stated]) -> TzReport {
+/// one in a log an offset of 0 counts here. Only what is of the same device says
+/// something about an entry; `clocks` ([`crate::devices::Devices::clocks`]) names the
+/// one whose clock each device has, a device beyond it has its own. With packages of
+/// several collectors on one device every file takes its offset from its own package.
+pub fn resolve_utc(
+    events: &mut [Event],
+    user_offset: Option<i32>,
+    stated: &[Stated],
+    clocks: &[u32],
+) -> TzReport {
+    let stated = OfDevices::new(stated, clocks);
     let mut rep = TzReport {
         user_offset,
         ..Default::default()
@@ -98,17 +108,20 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Sta
     // samples of explicit offsets (local time, offset)
     // Only local-time logs that state their offset are evidence for the device
     // zone (PSADT/ConfigMgr bias, "+0100" suffixes); UTC logs ("Z") are not.
-    let mut samples: Vec<(Option<&str>, Sample)> = events
+    let mut samples: Vec<(Package, Sample)> = events
         .iter()
         .filter(|e| e.utc.is_none())
         .filter(|e| {
             e.offset_min.is_some_and(|o| o != 0) || e.source == "psadt" && e.offset_min.is_some()
         })
-        .filter_map(|e| Some((home(stated, &e.file), (e.local?, e.offset_min?, false))))
+        .filter_map(|e| {
+            let at = (e.local?, e.offset_min?, false);
+            Some((stated.package(e.device, &e.file), at))
+        })
         .collect();
-    samples.extend(stated.iter().map(|s| {
+    samples.extend(stated.by_clock.values().flatten().map(|s| {
         let at = (s.local, s.offset_min, true);
-        (home(stated, &s.root), at)
+        (stated.package(s.device, &s.root), at)
     }));
     samples.sort();
     rep.samples = samples.len();
@@ -118,7 +131,7 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Sta
     rep.offsets_seen = seen;
     let inferred_offsets = match user_offset {
         Some(_) => vec![None; events.len()],
-        None => infer(events, &samples, stated),
+        None => infer(events, &samples, &stated),
     };
     let mut known = false;
     let mut inferred: Option<(NaiveDateTime, NaiveDateTime)> = None;
@@ -153,6 +166,7 @@ pub fn resolve_utc(events: &mut [Event], user_offset: Option<i32>, stated: &[Sta
             e.utc = Some(to_utc(local, 0));
             e.tz = TzBasis::Unknown;
             rep.unknown_events += 1;
+            *rep.unknown_on.entry(e.device).or_default() += 1;
         }
         known |= e.tz != TzBasis::Unknown;
     }
@@ -172,6 +186,8 @@ fn to_utc(local: NaiveDateTime, off_min: i32) -> DateTime<Utc> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stated {
     pub root: String,
+    /// The device the package is of.
+    pub device: u32,
     pub local: NaiveDateTime,
     pub offset_min: i32,
     /// The rule of the zone, if the collector noted one that fits the offset.
@@ -183,27 +199,51 @@ type Sample = (NaiveDateTime, i32, bool);
 /// The reference points before and behind the clock was set back.
 type SetBack = (Sample, Sample);
 
-/// The package a file belongs to. None with one package only (what lies next to
-/// it is about the same device), and for a file outside of all of them.
-fn home<'a>(stated: &'a [Stated], file: &str) -> Option<&'a str> {
-    let first = &stated.first()?.root;
-    if stated.iter().all(|s| s.root == *first) {
-        return None;
-    }
-    stated
-        .iter()
-        .map(|s| s.root.as_str())
-        .filter(|r| file.starts_with(r))
-        .max_by_key(|r| r.len())
+/// A package: the device whose clock it has, and its folder. No folder with one
+/// package of the device only (what lies next to it is about the same one), and for a
+/// file outside of all of them.
+type Package<'a> = (u32, Option<&'a str>);
+
+/// What the collectors noted, by the device whose clock it is.
+struct OfDevices<'a> {
+    clocks: &'a [u32],
+    by_clock: BTreeMap<u32, Vec<&'a Stated>>,
 }
 
-/// The zone rule for the files of the package `own` (see `home`).
-fn rule_of<'a>(stated: &'a [Stated], own: Option<&str>) -> Option<&'a ZoneRule> {
-    let first = &stated.first()?.root;
-    let single = stated.iter().all(|s| s.root == *first);
-    // outside of several packages: nobody knows which one it belongs to
-    let root = own.or(single.then_some(first.as_str()))?;
-    stated.iter().find(|s| s.root == root)?.rule.as_ref()
+impl<'a> OfDevices<'a> {
+    fn new(stated: &'a [Stated], clocks: &'a [u32]) -> Self {
+        let by_clock = BTreeMap::new();
+        let mut out = OfDevices { clocks, by_clock };
+        for s in stated {
+            let own = out.by_clock.entry(out.clock(s.device)).or_default();
+            own.push(s);
+        }
+        out
+    }
+    fn clock(&self, device: u32) -> u32 {
+        (self.clocks.get(device as usize).copied()).unwrap_or(device)
+    }
+    fn of(&self, clock: u32) -> &[&'a Stated] {
+        self.by_clock.get(&clock).map_or(&[], Vec::as_slice)
+    }
+    /// The package a file of this device belongs to.
+    fn package(&self, device: u32, file: &str) -> Package<'a> {
+        let clock = self.clock(device);
+        let own = self.of(clock);
+        let several = own.iter().any(|s| s.root != own[0].root);
+        let roots = own.iter().map(|s| s.root.as_str());
+        let root = roots.filter(|r| several && file.starts_with(r));
+        (clock, root.max_by_key(|r| r.len()))
+    }
+    /// The zone rule for the files of a package.
+    fn rule(&self, (clock, root): Package) -> Option<&'a ZoneRule> {
+        let own = self.of(clock);
+        let first = own.first()?.root.as_str();
+        let single = own.iter().all(|s| s.root == first);
+        // outside of several packages: nobody knows which one it belongs to
+        let root = root.or(single.then_some(first))?;
+        own.iter().find(|s| s.root == root)?.rule.as_ref()
+    }
 }
 
 /// The offset of `t` by the rule instead of the one of its reference point, and
@@ -252,16 +292,18 @@ fn set_back_by_rule(rule: &ZoneRule, file: &[Event]) -> Vec<SetBack> {
 /// file.
 fn infer(
     events: &[Event],
-    samples: &[(Option<&str>, Sample)],
-    stated: &[Stated],
+    samples: &[(Package, Sample)],
+    stated: &OfDevices,
 ) -> Vec<Option<(Sample, bool)>> {
-    let mut sets: HashMap<Option<&str>, (Vec<Sample>, Vec<SetBack>)> = HashMap::new();
+    let mut sets: HashMap<Package, (Vec<Sample>, Vec<SetBack>)> = HashMap::new();
     let mut out = Vec::with_capacity(events.len());
     // the events of one file stand together, in the order of the file
-    for file in events.chunk_by(|a, b| a.file == b.file) {
-        let own = home(stated, &file[0].file);
+    for file in events.chunk_by(|a, b| (a.device, &a.file) == (b.device, &b.file)) {
+        let own = stated.package(file[0].device, &file[0].file);
         let (points, ends) = sets.entry(own).or_insert_with(|| {
-            let of = samples.iter().filter(|s| own.is_none() || s.0 == own);
+            // a file outside of all packages goes by every one of its device
+            let of =
+                (samples.iter()).filter(|s| s.0 .0 == own.0 && (own.1.is_none() || s.0 == own));
             let mut points: Vec<Sample> = of.map(|s| s.1).collect();
             points.sort();
             let ends = clock_set_back(&points);
@@ -272,7 +314,7 @@ fn infer(
             e.local
                 .filter(|_| e.utc.is_none() && e.offset_min.is_none())
         };
-        let rule = rule_of(stated, own);
+        let rule = stated.rule(own);
         out.extend(file.iter().map(|e| {
             let t = open(e)?;
             Some(by_rule(rule, nearest(points, t)?, t))
@@ -450,6 +492,7 @@ mod tests {
         let local = NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S").unwrap();
         Stated {
             root: root.into(),
+            device: 0,
             local,
             offset_min,
             rule: None,
@@ -469,16 +512,16 @@ mod tests {
             ev("psadt.log", "2026-08-01 12:00:00", Some(120)),
             ev("ime.log", "2026-08-01 12:30:00", None),
         ];
-        let rep = resolve_utc(&mut v, None, &[]);
+        let rep = resolve_utc(&mut v, None, &[], &[]);
         assert_eq!(rep.inferred_events, 1);
         assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-08-01T10:30:00+00:00");
         let mut v = vec![ev("ime.log", "2026-12-01 12:30:00", None)];
-        let rep = resolve_utc(&mut v, Some(60), &[]);
+        let rep = resolve_utc(&mut v, Some(60), &[], &[]);
         assert_eq!(rep.inferred_events, 0);
         assert_eq!(v[0].tz, TzBasis::User);
         assert_eq!(v[0].utc.unwrap().to_rfc3339(), "2026-12-01T11:30:00+00:00");
         let mut v = vec![ev("ime.log", "2026-12-01 12:30:00", None)];
-        let rep = resolve_utc(&mut v, None, &[]);
+        let rep = resolve_utc(&mut v, None, &[], &[]);
         assert_eq!(rep.unknown_events, 1);
     }
 
@@ -491,7 +534,7 @@ mod tests {
         ] {
             let stated = [stated("", "2026-12-20 11:00:00", off)];
             let mut v = vec![ev("ime.log", "2026-12-19 10:30:00", None)];
-            let rep = resolve_utc(&mut v, None, &stated);
+            let rep = resolve_utc(&mut v, None, &stated, &[]);
             assert_eq!(v[0].utc.unwrap().to_rfc3339(), want);
             assert_eq!(v[0].tz, TzBasis::Inferred);
             assert_eq!((rep.inferred_events, rep.unknown_events), (1, 0));
@@ -500,7 +543,7 @@ mod tests {
             assert_eq!(rep.offsets_seen, [off]);
             // --tz wins
             let mut v = vec![ev("ime.log", "2026-12-19 10:30:00", None)];
-            resolve_utc(&mut v, Some(120), &stated);
+            resolve_utc(&mut v, Some(120), &stated, &[]);
             assert_eq!(v[0].tz, TzBasis::User);
             assert_eq!(v[0].utc.unwrap().to_rfc3339(), "2026-12-19T08:30:00+00:00");
         }
@@ -510,7 +553,7 @@ mod tests {
             ev("ime.log", "2026-10-20 12:30:00", None),
             ev("ime.log", "2026-12-19 10:30:00", None),
         ];
-        let rep = resolve_utc(&mut v, None, &[stated("", "2026-12-20 11:00:00", 60)]);
+        let rep = resolve_utc(&mut v, None, &[stated("", "2026-12-20 11:00:00", 60)], &[]);
         assert_eq!(v[1].utc.unwrap().to_rfc3339(), "2026-10-20T10:30:00+00:00");
         assert_eq!(v[2].utc.unwrap().to_rfc3339(), "2026-12-19T09:30:00+00:00");
         // each source gave an entry its offset
@@ -520,7 +563,7 @@ mod tests {
             ev("psadt.log", "2026-12-20 10:00:00", Some(60)),
             ev("ime.log", "2026-12-20 10:01:00", None),
         ];
-        let rep = resolve_utc(&mut v, None, &[stated("", "2026-12-20 11:00:00", 60)]);
+        let rep = resolve_utc(&mut v, None, &[stated("", "2026-12-20 11:00:00", 60)], &[]);
         assert!(rep.from_logs && !rep.from_collector);
     }
 
@@ -543,7 +586,7 @@ mod tests {
                 .map(|(t, off)| ev("psadt.log", &day(t), Some(*off)))
                 .collect();
             v.extend(lines.iter().map(|t| ev("ime.log", &day(t), None)));
-            resolve_utc(&mut v, None, &[]);
+            resolve_utc(&mut v, None, &[], &[]);
             times(&v)
         };
         // points on both sides of the step, in the repeated hour itself
@@ -596,7 +639,7 @@ mod tests {
                     .iter()
                     .map(|t| ev("ime.log", &format!("2026-{t}:00"), None)),
             );
-            resolve_utc(&mut v, None, &[]);
+            resolve_utc(&mut v, None, &[], &[]);
             times(&v)
         };
         // a late entry on a working day
@@ -630,14 +673,14 @@ mod tests {
             // outside of both: the nearest one
             ev("ime.log", "2026-12-20 05:01:00", None),
         ];
-        resolve_utc(&mut v, None, &both);
+        resolve_utc(&mut v, None, &both, &[]);
         assert_eq!(times(&v), ["04:01", "15:59", "10:01"]);
         // one package: a log next to it is about the same device
         let mut v = vec![
             ev("psadt.log", "2026-10-20 12:00:00", Some(120)),
             ev("A.zip/ime.log", "2026-10-20 12:30:00", None),
         ];
-        resolve_utc(&mut v, None, &both[..1]);
+        resolve_utc(&mut v, None, &both[..1], &[]);
         assert_eq!(times(&v), ["10:30"]);
     }
 
@@ -658,7 +701,7 @@ mod tests {
                     .iter()
                     .map(|t| ev("ime.log", &format!("2026-{t}:00"), None)),
             );
-            let rep = resolve_utc(&mut v, None, stated);
+            let rep = resolve_utc(&mut v, None, stated, &[]);
             (times(&v), rep)
         };
         let winter = [with("", "2026-12-20 11:00:00", 60)];
@@ -695,8 +738,81 @@ mod tests {
             .iter()
             .map(|f| ev(f, "2026-08-01 12:00:00", None))
             .collect();
-        resolve_utc(&mut v, None, &both);
+        resolve_utc(&mut v, None, &both, &[]);
         assert_eq!(times(&v), ["10:00", "11:00", "11:00"]);
+    }
+
+    /// What is known of one device says nothing about another (#149): neither its zone
+    /// nor its rule, its reference points or the step of its clock.
+    #[test]
+    fn a_device_has_only_its_own_zone() {
+        let on = |mut e: Event, device: u32| {
+            e.device = device;
+            e
+        };
+        let rule = ZoneRule::read(&crate::zone::tests::north().to_string());
+        let north = Stated {
+            rule: rule.clone(),
+            ..stated("", "2026-12-20 11:00:00", 60)
+        };
+        let night = |device: u32| -> Vec<Event> {
+            ["00:30", "02:50", "02:05", "07:00"]
+                .iter()
+                .map(|t| on(ev("b.log", &format!("2026-10-25 {t}:00"), None), device))
+                .collect()
+        };
+        let known = |at: &str, off: i32, device: u32| on(ev("psadt.log", at, Some(off)), device);
+        let of = |mut v: Vec<Event>, stated: &[Stated], tz: Option<i32>, clocks: &[u32]| {
+            let rep = resolve_utc(&mut v, tz, stated, clocks);
+            let own = v.iter().filter(|e| e.file == "b.log");
+            let utc = own.map(|e| e.utc.unwrap().format("%H:%M").to_string());
+            (utc.collect::<Vec<_>>(), rep)
+        };
+        let local = ["00:30", "02:50", "02:05", "07:00"];
+        let ruled = ["22:30", "00:50", "01:05", "06:00"];
+        // the rule of the device, and the one of another
+        let one = std::slice::from_ref(&north);
+        assert_eq!(of(night(0), one, None, &[]).0, ruled);
+        let (got, rep) = of(night(1), one, None, &[]);
+        assert_eq!(got, local);
+        assert_eq!((rep.unknown_events, rep.inferred_events), (4, 0));
+        assert_eq!(rep.unknown_on, BTreeMap::from([(1, 4)]));
+        // unless both have one clock
+        assert_eq!(of(night(1), one, None, &[0, 0]).0, ruled);
+        // points on both sides of the step, with those of another device in between
+        let points = |device: u32| {
+            vec![
+                known("2026-10-25 00:10:00", 120, device),
+                known("2026-10-25 08:00:00", 60, device),
+            ]
+        };
+        let far = || {
+            vec![
+                known("2026-10-25 00:30:00", -300, 0),
+                known("2026-10-25 02:40:00", -300, 0),
+                known("2026-10-25 07:00:00", -300, 0),
+            ]
+        };
+        assert_eq!(of([points(1), night(1)].concat(), &[], None, &[]).0, ruled);
+        let both = [far(), points(1), night(1)].concat();
+        let west = [stated("", "2026-12-20 11:00:00", -300)];
+        assert_eq!(of(both.clone(), &west, None, &[]).0, ruled);
+        // --tz is for every device
+        let (got, rep) = of(both, &west, Some(60), &[]);
+        assert_eq!(got, ["23:30", "01:50", "01:05", "06:00"]);
+        assert_eq!((rep.unknown_events, rep.inferred_events), (0, 0));
+        // two devices with packages in folders of the same name: the device decides
+        let two = [
+            stated("A/", "2026-12-20 11:00:00", 60),
+            Stated {
+                device: 1,
+                ..stated("A/", "2026-12-20 11:00:00", -300)
+            },
+        ];
+        let at = |device| on(ev("A/ime.log", "2026-12-20 10:00:00", None), device);
+        let mut v = vec![at(0), at(1)];
+        resolve_utc(&mut v, None, &two, &[]);
+        assert_eq!(times(&v), ["09:00", "15:00"]);
     }
 
     #[test]
@@ -720,7 +836,7 @@ mod tests {
             ev("a-1.log", "2026-01-01 10:00:00", Some(0)),
             ev("a.log", "2026-01-01 10:00:00", Some(0)),
         ];
-        resolve_utc(&mut d, None, &[]);
+        resolve_utc(&mut d, None, &[], &[]);
         let (m, dropped) = merge(d);
         assert_eq!(dropped, 1);
         assert_eq!(m.len(), 1);
@@ -735,7 +851,7 @@ mod tests {
             .iter()
             .map(|f| ev(f, t, Some(0)))
             .collect();
-        resolve_utc(&mut d, None, &[]);
+        resolve_utc(&mut d, None, &[], &[]);
         let (m, dropped) = merge(d);
         assert_eq!((m.len(), dropped), (3, 2));
     }

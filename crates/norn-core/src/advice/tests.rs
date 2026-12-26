@@ -32,6 +32,7 @@ mod devices;
 mod doubt;
 mod mixed;
 mod pairs;
+mod zones;
 
 /// Each list of files is an input of its own.
 fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {
