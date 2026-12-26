@@ -72,7 +72,9 @@ a.ref { color: var(--context); cursor: pointer; text-decoration: underline; }
 .flow { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; }
 .flow > summary { padding: 6px 10px; cursor: pointer; display: flex; gap: 10px; }
 .flow.failed > summary .outcome { color: var(--blocker); font-weight: 600; }
-.flow .steps { padding: 0 10px 8px; }
+.flow .steps { padding: 0 10px 8px; overflow-wrap: break-word; }
+/* an address or a line of a script breaks on the screen only, copied text keeps its lines */
+.flow .steps pre { white-space: pre-wrap; }
 .logs { display: flex; flex-direction: column; padding: 8px 10px; overflow: hidden; }
 .log-tools { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
 .log-tools input[type=search] { flex: 1; }

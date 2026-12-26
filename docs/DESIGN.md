@@ -178,8 +178,8 @@ needs a reason in its pull request.
      only names of apps are taken from all of them. `device` is there only with several
      devices: the host name, else another name of the device, else the package; two that
      would be called the same get their package as well. The names of every device are
-     known to the masker, not only those shown in the head. A chain (`chains.rs`) names its
-     device the same way.
+     known to the masker, not only those shown in the head. A chain (`chains.rs`) and a
+     row of the timeline (`TimelineRow`) name their device the same way.
    - A finding that matches lines stays one for the same rule and app, with the hits of all
      devices; whose they are say its lines, and the short timeline has its first and last
      hit for each device. What decides about it (a success, a restart, a start of the

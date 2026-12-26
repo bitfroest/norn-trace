@@ -373,6 +373,77 @@ const tests = {
     eq("Patch My PC", [...document.querySelectorAll("#pmpc-list tbody td:first-child")].map((c) => c.textContent), ["Reader · on <i>one</i>", "Reader"]);
     return bad;
   } },
+  ...Object.fromEntries([MIN_WIDTH, 1280].map((width) => [`a timeline row names its device if there are several, at ${width} px`, { width, run: async () => {
+    const bad = [];
+    const eq = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
+    const row = (event, more) => ({ event, time: "2026-12-20 10:00:00 UTC+01:00", severity: "warning", source: "appworkload", subject: "Contoso Reader", text: "line " + event, rule: "R", ...more });
+    const real = ["<b>one</b>", "two" + "_long".repeat(12)];
+    const open = MOCK.cmds.open_paths, mask = MOCK.cmds.set_mask;
+    let rows = [];
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)), timeline: rows });
+    MOCK.cmds.set_mask = async ({ masked }) => ({ ...(await open({ args: { paths: ["a.zip"] } })), masked, timeline: rows.map((r) => r.device ? { ...r, device: masked ? r.device : real[r.event % 2] } : r) });
+    const cells = (n) => [...document.querySelectorAll(`#tl-body td:nth-child(${n})`)].map((c) => c.textContent);
+    const search = (q) => { byId("tl-search").value = q; byId("tl-search").dispatchEvent(new Event("input")); };
+    // one device: the row as it always was
+    rows = [row(0), row(1, { subject: null })];
+    await load("a.zip"); await view("timeline");
+    eq("one device", byId("tl-body").innerHTML.includes("on "), false);
+    eq("subjects of one device", cells(4), ["Contoso Reader", ""]);
+    // several: behind the subject, alone without one, nothing if it is not known
+    rows = [row(0, { device: "<host-1>" }), row(1, { device: "<host-2>" }), row(2, { device: "<host-1>", subject: null }), row(3)];
+    await load("a.zip"); await view("timeline");
+    eq("masked", cells(4), ["Contoso Reader · on <host-1>", "Contoso Reader · on <host-2>", "on <host-1>", "Contoso Reader"]);
+    eq("the lines", cells(5), ["line 0", "line 1", "line 2", "line 3"]);
+    search("host-1"); eq("search for a device", cells(5), ["line 0", "line 2"]);
+    search("on <host-2>"); eq("search for what is shown", cells(5), ["line 1"]);
+    search("");
+    byId("mask").click(); await tick(100);
+    eq("without Mask", cells(4), [`Contoso Reader · on ${real[0]}`, `Contoso Reader · on ${real[1]}`, `on ${real[0]}`, "Contoso Reader"]);
+    if (byId("tl-body").querySelector("b")) bad.push("the name of a device is read as HTML");
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      const v = byId("timeline");
+      if (v.scrollWidth > v.clientWidth) bad.push(`${theme}: the view is ${v.scrollWidth} px wide instead of ${v.clientWidth}`);
+    }
+    // what is marked and copied is what is shown
+    getSelection().selectAllChildren(byId("tl-body").rows[0]);
+    eq("copied", getSelection().toString().includes(`Contoso Reader · on ${real[0]}\tline 0`), true);
+    getSelection().removeAllRanges();
+    MOCK.cmds.open_paths = open; MOCK.cmds.set_mask = mask;
+    return bad;
+  } }])),
+  "long addresses in an open remediation or flow break": { width: MIN_WIDTH, run: async () => {
+    const bad = [];
+    const long = "https://graph.example.com/beta/" + "deviceManagement-".repeat(12), script = "if ($true) {\n\n    Write-Output '" + long + "'  \n}";
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)),
+      remediations: [{ id: "22222222-aaaa", state: "script error", reason: long, versions: [], execution: { account: "system" }, runs: 1, history: [], run_list: [], events: [],
+        lookup: { permission: "P", query: long, facts: long, output: long }, detect_output: script, detect_error: long, errors: [long], registry: [["K", long]],
+        scripts: [{ role: "detection", version: "1", path: long, size: 1, sha256: "0a".repeat(32), head: script.split("\n") }] }],
+      flows: [{ id: "app", name: "Reader", kind: "win32", outcome: "Failed", last_exit_code: 1, relations: [{ kind: "supersedes", name: long, rule: "R" }], steps: [{ event: 0, time: "10:00", kind: "k", status: "s", detail: long }] }] });
+    await load("a.zip");
+    for (const v of ["remediations", "flows"]) {
+      await view(v);
+      for (const d of byId(v).querySelectorAll("details")) d.open = true;
+      for (const theme of ["light", "dark"]) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        for (const e of [byId(v), ...byId(v).querySelectorAll("*")]) {
+          if (e.scrollWidth > e.clientWidth && e.clientWidth) { bad.push(`${v}, ${theme}: ${e.tagName}.${e.className} is ${e.scrollWidth} px wide instead of ${e.clientWidth}`); break; }
+        }
+      }
+    }
+    // a break on the screen is none in the text
+    await view("remediations");
+    const pre = [...document.querySelectorAll("#rem-list pre")];
+    for (const [i, want] of [[0, long], [1, script]]) {
+      getSelection().selectAllChildren(pre[i]);
+      if (getSelection().toString() !== want) bad.push(`copied: ${JSON.stringify(getSelection().toString())} instead of ${JSON.stringify(want)}`);
+    }
+    getSelection().removeAllRanges();
+    document.documentElement.classList.remove("dark");
+    MOCK.cmds.open_paths = open;
+    return bad;
+  } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

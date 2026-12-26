@@ -412,6 +412,9 @@
   with different names are written as before.
 - The short timeline has the first and the last hit of a finding for each device it is
   about (#148), with the hits of that device. The entries of a finding can be of several.
+- A row of the timeline in the window names its device behind the subject if there are
+  several (#148), as the other lists do. The search finds it by that name. `timeline[]`
+  has `device` in JSON then. With one device nothing changes.
 - An app state the registry has in two packages of one device is listed once (#148), unless
   it changed in between. The copy could answer the question whether the app is installed
   with "installed" next to the "not installed" of the logs.
@@ -545,6 +548,9 @@
   another one says so next to its outcome (reports and window, JSON:
   `still_failed` per flow), and the key events do not pair the two.
 - Failed actions in German MSI logs ("Rückgabewert 3") are found (#115).
+- Long addresses, paths and script lines in an open remediation break in a narrow window.
+  The whole view had to be scrolled sideways before. Copied text has no additional
+  line breaks.
 
 ## [0.8.0] - 2026-12-24
 
