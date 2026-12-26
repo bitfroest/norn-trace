@@ -11,17 +11,19 @@
 //!    system and user can have different formats, and packages with both
 //!    `16.12.2026` and `10/27/2026` exist.
 //!
+//! With several devices only the logs of the same one count.
+//!
 //! Without any of these the month is read first and the file is reported as
 //! unclear, never silently.
 
 use crate::model::Event;
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Order {
     MonthFirst,
     DayFirst,
@@ -117,14 +119,24 @@ type Headers = Vec<(usize, Header)>;
 const NEAR_MIN: i64 = 5;
 
 /// Correct the dates of ambiguous MSI logs with the evidence of the package.
-/// `mtimes`: modification time per file. Returns the files that stay unclear.
-pub fn resolve(events: &mut [Event], mtimes: &HashMap<String, NaiveDateTime>) -> Vec<String> {
+/// `mtimes`: modification time per file. `clocks`: with several devices the one whose
+/// logs count for each ([`crate::devices::Devices::clocks`]); a log of another one says
+/// nothing (#149). Returns the files that stay unclear.
+pub fn resolve(
+    events: &mut [Event],
+    mtimes: &HashMap<String, NaiveDateTime>,
+    clocks: &[u32],
+) -> Vec<String> {
+    let of = |e: &Event| (clocks.get(e.device as usize).copied()).unwrap_or(e.device);
     // files in input order: index range and headers
     let mut files: Vec<(Range<usize>, Headers)> = Vec::new();
     let mut start = 0;
     while start < events.len() {
         let mut end = start + 1;
-        while end < events.len() && events[end].file == events[start].file {
+        while end < events.len()
+            && (events[end].device, &events[end].file)
+                == (events[start].device, &events[start].file)
+        {
             end += 1;
         }
         if events[start].source == "msi" {
@@ -143,19 +155,19 @@ pub fn resolve(events: &mut [Event], mtimes: &HashMap<String, NaiveDateTime>) ->
     if !files.iter().any(|(_, h)| open(h)) {
         return Vec::new();
     }
-    let mut others: Vec<NaiveDateTime> = events
+    let mut others: Vec<(u32, NaiveDateTime)> = events
         .iter()
         .filter(|e| e.source != "msi" && !e.source.starts_with("evtx:"))
         .filter(|e| !e.source.starts_with("etl:"))
-        .filter_map(|e| e.local)
+        .filter_map(|e| Some((of(e), e.local?)))
         .collect();
     others.sort_unstable();
-    let near = |t: Option<NaiveDateTime>| {
+    let near = |device: u32, t: Option<NaiveDateTime>| {
         t.is_some_and(|t| {
-            let i = others.partition_point(|x| *x < t - Duration::minutes(NEAR_MIN));
+            let i = others.partition_point(|x| *x < (device, t - Duration::minutes(NEAR_MIN)));
             others
                 .get(i)
-                .is_some_and(|x| *x <= t + Duration::minutes(NEAR_MIN))
+                .is_some_and(|x| *x <= (device, t + Duration::minutes(NEAR_MIN)))
         })
     };
     let one_of = |month: bool, day: bool| match (month, day) {
@@ -163,8 +175,8 @@ pub fn resolve(events: &mut [Event], mtimes: &HashMap<String, NaiveDateTime>) ->
         (false, true) => Some(Order::DayFirst),
         _ => None,
     };
-    let by_logs = |h: &[(usize, Header)]| {
-        let hit = |o| h.iter().any(|(_, h)| h.ambiguous && near(h.at(o)));
+    let by_logs = |device: u32, h: &[(usize, Header)]| {
+        let hit = |o| h.iter().any(|(_, h)| h.ambiguous && near(device, h.at(o)));
         one_of(hit(Order::MonthFirst), hit(Order::DayFirst))
     };
     let by_mtime = |file: &str, h: &[(usize, Header)]| {
@@ -184,14 +196,21 @@ pub fn resolve(events: &mut [Event], mtimes: &HashMap<String, NaiveDateTime>) ->
                 // no question here, but an answer for the others
                 return h.iter().filter(|(_, h)| h.slash).find_map(|(_, h)| h.own);
             }
-            by_logs(h).or_else(|| by_mtime(&events[range.start].file, h))
+            let first = &events[range.start];
+            by_logs(of(first), h).or_else(|| by_mtime(&first.file, h))
         })
         .collect();
-    let seen = |o: Order| orders.contains(&Some(o));
-    let package = one_of(seen(Order::MonthFirst), seen(Order::DayFirst));
+    let devices: Vec<u32> = (files.iter())
+        .map(|(range, _)| of(&events[range.start]))
+        .collect();
+    let known: HashSet<(u32, Order)> = (devices.iter().zip(&orders))
+        .filter_map(|(device, order)| Some((*device, (*order)?)))
+        .collect();
     let mut unclear = Vec::new();
-    for ((range, h), order) in files.iter().zip(orders.iter_mut()) {
+    for (((range, h), order), device) in files.iter().zip(orders.iter_mut()).zip(devices) {
         if order.is_none() && open(h) {
+            let seen = |o: Order| known.contains(&(device, o));
+            let package = one_of(seen(Order::MonthFirst), seen(Order::DayFirst));
             *order = package;
             if package.is_none() {
                 unclear.push(events[range.start].file.clone());
@@ -256,39 +275,48 @@ mod tests {
         // another MSI log of the package has a day above 12
         let mut e = msi("05/08/2026", "a.log");
         e.extend(msi("30/07/2026", "b.log"));
-        assert!(resolve(&mut e, &none).is_empty());
+        assert!(resolve(&mut e, &none, &[]).is_empty());
         assert_eq!(day(&e, "a.log"), "2026-08-05 08:02:26.368");
         assert_eq!(day(&e, "b.log"), "2026-07-30 08:02:26.368");
         // … or a month-first date
         let mut e = msi("05/08/2026", "a.log");
         e.extend(msi("07/30/2026", "b.log"));
-        assert!(resolve(&mut e, &none).is_empty());
+        assert!(resolve(&mut e, &none, &[]).is_empty());
         assert_eq!(day(&e, "a.log"), "2026-05-08 08:02:26.368");
         // the runner log runs at that minute
         let mut e = msi("05/08/2026", "a.log");
         e.extend(log("2026-08-05 07:59:22 Starting"));
-        assert!(resolve(&mut e, &none).is_empty());
+        assert!(resolve(&mut e, &none, &[]).is_empty());
         assert_eq!(day(&e, "a.log"), "2026-08-05 08:02:26.368");
         // file time
         let mut e = msi("05/08/2026", "a.log");
         let t = NaiveDate::from_ymd_opt(2026, 8, 5)
             .and_then(|d| d.and_hms_opt(6, 2, 28))
             .unwrap();
-        assert!(resolve(&mut e, &HashMap::from([("a.log".to_string(), t)])).is_empty());
+        assert!(resolve(&mut e, &HashMap::from([("a.log".to_string(), t)]), &[]).is_empty());
         assert_eq!(day(&e, "a.log"), "2026-08-05 08:02:26.368");
+    }
+
+    #[test]
+    fn files_of_one_path_on_two_devices_are_two() {
+        let mut e = msi("05/08/2026", "a.log");
+        let mut other = msi("30/07/2026", "a.log");
+        other.iter_mut().for_each(|e| e.device = 1);
+        e.extend(other);
+        assert_eq!(resolve(&mut e, &HashMap::new(), &[]), ["a.log"]);
     }
 
     #[test]
     fn no_evidence_is_reported() {
         let mut e = msi("05/08/2026", "a.log");
-        assert_eq!(resolve(&mut e, &HashMap::new()), ["a.log"]);
+        assert_eq!(resolve(&mut e, &HashMap::new(), &[]), ["a.log"]);
         assert_eq!(day(&e, "a.log"), "2026-05-08 08:02:26.368");
         // a log with dots says nothing about one with slashes
         let mut e = msi("05/08/2026", "a.log");
         e.extend(msi("16.12.2026", "b.log"));
-        assert_eq!(resolve(&mut e, &HashMap::new()), ["a.log"]);
+        assert_eq!(resolve(&mut e, &HashMap::new(), &[]), ["a.log"]);
         // the same number twice is no question
         let mut e = msi("07/07/2026", "a.log");
-        assert!(resolve(&mut e, &HashMap::new()).is_empty());
+        assert!(resolve(&mut e, &HashMap::new(), &[]).is_empty());
     }
 }

@@ -163,6 +163,8 @@ needs a reason in its pull request.
      Next to a device with a known zone it is "?", also if the package read alone would show
      "local": the time is the same, but it must not be compared with those above and
      below it, and "local" would read as if it could.
+     Day or month of an MSI log is decided by the logs of the same device too
+     (`parse/msidate.rs`), with the same exception: two devices can have two formats.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs

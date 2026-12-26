@@ -802,7 +802,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
 
     // time
-    let unclear_dates = parse::msidate::resolve(&mut all, &bundle.mtimes);
+    let unclear_dates = parse::msidate::resolve(&mut all, &bundle.mtimes, &devices.clocks());
     if !unclear_dates.is_empty() {
         gaps.push(Gap {
             kind: GapKind::Time,

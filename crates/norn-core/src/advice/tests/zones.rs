@@ -360,3 +360,70 @@ fn summer_and_winter_are_one_zone_for_a_file_next_to_a_package() {
         assert!(zone_gaps(&x).is_empty());
     }
 }
+
+/// Day or month of an MSI log is decided by its own device too.
+#[test]
+fn the_date_of_an_msi_log_is_not_read_by_another_device() {
+    let msi = |date: &str| {
+        format!("=== Verbose logging started: {date}  07:59:23  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\WINDOWS\\System32\\MsiExec.exe ===\r\nMSI (s) (94:A4) [08:02:26:368]: Product: Contoso Reader -- installed.\r\n")
+    };
+    const MSI: &str = "Logs/IME/reader_msi.log";
+    let open: Files = vec![(LOG, silent()), (MSI, msi("05/08/2026"))];
+    let day_first: Files = vec![(LOG, silent()), (MSI, msi("30/07/2026"))];
+    // a log of the other device at the minute the installation has if the day is first
+    let runs = silent()
+        .replace("12-19-2026", "8-5-2026")
+        .replace("10:0", "07:59:0");
+    assert!(runs.contains("8-5-2026"), "{runs}");
+    let near: Files = vec![(LOG, runs)];
+    let date = |a: &Analysis| {
+        let mut l = a.events.iter().filter(|e| e.source == "msi");
+        let e = l.find(|e| !e.local.unwrap().to_string().starts_with("2026-07-30"));
+        e.unwrap().local.unwrap().date().to_string()
+    };
+    for other in [&day_first, &near] {
+        for read in WAYS {
+            for x in [read(&open, other), read(other, &open)] {
+                assert_eq!(date(&x), "2026-05-08");
+                assert!(x
+                    .gaps
+                    .iter()
+                    .any(|g| g.what.starts_with("Day and month of 1")));
+            }
+        }
+    }
+    // on one device it does
+    let mut both = open.clone();
+    both.push(("Logs/IME/other_msi.log", msi("30/07/2026")));
+    assert_eq!(
+        date(&read_disk(&[("x.zip", zip_of(&both))], &["x.zip"])),
+        "2026-08-05"
+    );
+}
+
+/// The same exception as with the zone: a log next to a single package.
+#[test]
+fn a_loose_msi_log_is_read_by_the_package_next_to_it() {
+    let msi = |date: &str| {
+        format!("=== Verbose logging started: {date}  07:59:23  Build type: SHIP UNICODE 5.00.10011.00  Calling process: C:\\WINDOWS\\System32\\MsiExec.exe ===\r\n")
+    };
+    let pack = |host: &str| {
+        let mut files = behind(host);
+        files.push(("Logs/IME/other_msi.log", msi("30/07/2026")));
+        zip_of(&files)
+    };
+    let files = [
+        ("p.zip", pack("PC-1")),
+        ("reader_msi.log", msi("05/08/2026").into_bytes()),
+        ("q.zip", pack("PC-2")),
+    ];
+    let date = |inputs: &[&str]| {
+        let x = read_disk(&files, inputs);
+        let mut l = x.events.iter().filter(|e| e.source == "msi");
+        let e = l.find(|e| !e.file.contains("other_msi")).unwrap();
+        e.local.unwrap().date().to_string()
+    };
+    assert_eq!(date(&["p.zip", "reader_msi.log"]), "2026-08-05");
+    assert_eq!(date(&["reader_msi.log", "p.zip"]), "2026-08-05");
+    assert_eq!(date(&["p.zip", "reader_msi.log", "q.zip"]), "2026-05-08");
+}

@@ -433,6 +433,10 @@
   only from what lies next to it is a gap in the report that names both. `--tz` counts for
   all devices as before. An output of dsregcmd in an archive
   read next to a folder also got the time at which the package in the folder was made.
+- **Day or month of an MSI log is no longer decided by the logs of another device** (#149).
+  `05/08/2026` could become August because an installation on the other device ran at that
+  minute or wrote its dates that way. Without an answer from its own device the date is
+  listed as unclear.
 - A failure chain names its device as the other lists do (`chains[].device` in JSON), and
   the attempts it says were not compared are those of this device (#148).
 - An anchor in the HTML report stands there once, also when a rule has several findings:
