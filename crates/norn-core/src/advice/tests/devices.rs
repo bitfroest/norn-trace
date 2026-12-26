@@ -29,6 +29,15 @@ fn disk(inputs: &[Files]) -> Value {
 }
 /// Files on the disk; `inputs` are given to the analysis, with "" for all of them.
 fn on_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Value {
+    state(&json_of(&read_disk(files, inputs))).clone()
+}
+/// How many devices these files are of.
+fn count(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> usize {
+    let a = read_disk(files, inputs);
+    let all: std::collections::BTreeSet<u32> = a.events.iter().map(|e| e.device).collect();
+    all.len()
+}
+fn read_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Analysis {
     static CALL: AtomicUsize = AtomicUsize::new(0);
     let call = CALL.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("norn-devices-{}-{call}", std::process::id()));
@@ -46,7 +55,7 @@ fn on_disk(files: &[(&str, Vec<u8>)], inputs: &[&str]) -> Value {
         ..Default::default()
     });
     std::fs::remove_dir_all(&dir).unwrap();
-    state(&json_of(&a.unwrap())).clone()
+    a.unwrap()
 }
 fn zip_of(files: &[(&str, String)]) -> Vec<u8> {
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -253,6 +262,17 @@ fn unpacked_packages_side_by_side_are_two_devices_if_they_say_so() {
     };
     assert_eq!(of("PC-4711", "PC-4712"), "open");
     assert_eq!(of("PC-4711", "PC-4711"), "confirmed");
+}
+
+/// Logs of something else in another folder, or next to the only package, are of the device.
+#[test]
+fn what_lies_next_to_the_logs_of_one_device_is_of_it() {
+    let other = line(20, "10:05:00", "something else").into_bytes();
+    let (a, b) = ("a/AppWorkload.log", "b/setup.log");
+    let files = [(a, failed().into_bytes()), (b, other.clone())];
+    assert_eq!(count(&files, &[a, b]), 1);
+    let pack = zip_of(&[(LOG, failed())]);
+    assert_eq!(count(&[("a.zip", pack), ("setup.log", other)], &[""]), 1);
 }
 
 /// An event log can still have the name of the image, and two devices are installed from
