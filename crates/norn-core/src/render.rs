@@ -2387,7 +2387,11 @@ pub fn html(r: &Report) -> String {
             esc(&row.source),
             // below the source: the kind has two lines already, so no row gets higher
             html_chain_mark(r, row),
-            esc(row.subject.as_deref().unwrap_or("")),
+            esc(&match (&row.subject, on_device(&row.device_name)) {
+                (Some(subject), on) => format!("{subject}{on}"),
+                // without a subject the device stands alone
+                (None, on) => on.trim_start_matches(" · ").to_string(),
+            }),
             esc(&row.text)
         );
     }

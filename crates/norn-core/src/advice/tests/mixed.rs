@@ -176,6 +176,27 @@ fn a_row_of_the_timeline_names_its_device() {
     let masked = of(true);
     assert_eq!(masked.len(), 3, "{masked:?}");
     assert!(names(&masked).iter().all(|n| !n.contains("PC-")));
+    // the HTML report has it behind the subject, as the window does
+    for (masked, names) in [(false, &of(false)), (true, &of(true))] {
+        let r = crate::report::build(&a, masked);
+        let page = crate::render::html(&r);
+        for t in &r.timeline {
+            let row = page.split(&format!("<tr id=\"ev-{}\"", t.event)).nth(1);
+            let row = row.unwrap().split("</tr>").next().unwrap();
+            let name = t.device_name.replace('<', "&lt;").replace('>', "&gt;");
+            assert!(names.iter().any(|x| x.1 == t.device_name));
+            let want = match t.subject {
+                Some(_) => format!(" · on {name}</td>"),
+                None => format!("<td>on {name}</td>"),
+            };
+            // a placeholder stands there as a chip
+            let want = crate::render::chip_placeholders(&want);
+            assert!(row.contains(&want), "{want}: {row}");
+        }
+    }
+    let one = crate::render::html(&unmasked(&inputs[..1]));
+    let rows = one.split("<h2>Timeline").nth(1).unwrap();
+    assert!(!rows.split("</table>").next().unwrap().contains("on PC-1"));
     // with one device there is nothing to tell apart
     for r in [read(&inputs[..1]), read(&inputs[2..])] {
         let rows = r["timeline"].as_array().unwrap();
