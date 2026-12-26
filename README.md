@@ -65,7 +65,8 @@ Since 0.4.0 the window and the CLI are in English.
     evidence line or a timeline row (`timeline`, `key_events`) rests on:
     `stated` (UTC or an offset in the entry), `assumed_user` (`--tz`),
     `assumed_package` (offset of other sources in the package), `unknown` (local
-    time of the device) or `no_time`.
+    time of the device) or `no_time`. With several devices a row of `timeline`
+    has `device`, the name the window shows behind its subject.
   - Findings of one failed installation stand together: the most exact one is
     the main finding, the others are under it. Attempts of an app that failed
     with the same exit code, without a success in between, share one: the most

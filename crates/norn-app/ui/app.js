@@ -674,7 +674,10 @@ function contextText(x) {
 // a hint stands next to the id, never as the name
 const flowTitle = (f) => f.name || (f.hint ? `${f.hint.text} (from the ${f.hint.source}) · ${f.id}` : f.id);
 // with several devices in the package an app is there once for each (render.rs, on_device)
-const onDevice = (x) => x.device ? ` · on ${esc(x.device)}` : "";
+const onDeviceText = (x) => x.device ? ` · on ${x.device}` : "";
+const onDevice = (x) => esc(onDeviceText(x));
+// behind the subject of a timeline row, alone if there is none
+const rowSubject = (r) => r.subject ? esc(r.subject) + onDevice(r) : onDevice(r).replace(" · ", "");
 // standing and time of the last failure, as at the findings; nothing if it did not fail
 const flowStanding = (f) => f.standing ? `<span class="badge">${esc(f.standing)}</span> <span class="muted">last failed ${esc(f.last_failed || "(no time)")}</span>` : "";
 const flowOld = (f) => f.standing === "historical" ? " old" : "";
@@ -896,9 +899,9 @@ function renderTimeline() {
   $("tl-col-2").textContent = key ? "Kind" : "Severity";
   $("tl-col-3").textContent = key ? "Rule" : "Source";
   if (key) return renderKeyEvents(q);
-  const rows = report.timeline.filter((r) => !q || (r.text + " " + r.source + " " + (r.subject || "")).toLowerCase().includes(q));
+  const rows = report.timeline.filter((r) => !q || (r.text + " " + r.source + " " + (r.subject || "") + onDeviceText(r)).toLowerCase().includes(q));
   $("tl-note").textContent = report.timeline_truncated || rows.length > TIMELINE_ROWS ? `Timeline shortened${(report.chains || []).length ? ", behind that only steps of the chains above" : ""}; complete in the Logs view.` : "";
-  $("tl-body").innerHTML = rows.filter((r, i) => i < TIMELINE_ROWS || chainOf(r.chain)).map((r) => `<tr class="click${chainOf(r.chain) ? " ch" : ""}" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span>${chainMark(r.chain)}</td><td>${esc(r.source)}</td><td>${esc(r.subject || "")}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
+  $("tl-body").innerHTML = rows.filter((r, i) => i < TIMELINE_ROWS || chainOf(r.chain)).map((r) => `<tr class="click${chainOf(r.chain) ? " ch" : ""}" data-event="${r.event}"><td>${esc(r.time || "")}</td><td><span class="sev ${esc(r.severity)}">${sevLabel(r.severity)}</span>${chainMark(r.chain)}</td><td>${esc(r.source)}</td><td>${rowSubject(r)}</td><td class="mono">${withCodes(r.text)}</td></tr>`).join("");
 }
 $("tl-search").addEventListener("input", renderTimeline);
 $("tl-kind").addEventListener("change", renderTimeline);

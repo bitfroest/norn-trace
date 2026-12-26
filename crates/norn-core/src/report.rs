@@ -255,6 +255,9 @@ pub struct TimelineRow {
     pub severity: String,
     pub source: String,
     pub subject: Option<String>,
+    /// The device it is of; "" with one device in the input.
+    #[serde(rename = "device", skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     pub text: String,
     pub rule: Option<String>,
     /// The chain it is a step of, see [`Report::chains`].
@@ -920,6 +923,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
                 .flatten()
                 .map(|id| m(&a.subject_label(&id)))
                 .or_else(|| pmpc_label.get(&e.idx).map(|l| m(l))),
+            device_name: device(e.device),
             text: crate::model::cut(&m(first_line(e.text(masked))), 400),
             rule: s.as_ref().map(|(_, id)| id.clone()),
             chain: in_chain.get(&e.idx).copied(),

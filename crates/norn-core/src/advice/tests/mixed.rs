@@ -157,6 +157,33 @@ fn every_output_names_the_device_and_masks_it() {
 }
 
 #[test]
+fn a_row_of_the_timeline_names_its_device() {
+    let inputs = [
+        named("PC-1", vec![(LOG, failed(20, 10))]),
+        named("PC-2", vec![(LOG, good(20, 12))]),
+        vec![(LOG, failed(20, 14))],
+    ];
+    let a = analyse("", &inputs);
+    let of = |masked: bool| {
+        let r = crate::report::build(&a, masked);
+        let rows = r.timeline.iter();
+        rows.map(|t| (a.events[t.event].device, t.device_name.clone()))
+            .collect::<BTreeSet<_>>()
+    };
+    // one name for each device, the one its flows have
+    let names = |l: &BTreeSet<(u32, String)>| l.iter().map(|x| x.1.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&of(false)), ["PC-1", "PC-2", "d2.zip"]);
+    let masked = of(true);
+    assert_eq!(masked.len(), 3, "{masked:?}");
+    assert!(names(&masked).iter().all(|n| !n.contains("PC-")));
+    // with one device there is nothing to tell apart
+    for r in [read(&inputs[..1]), read(&inputs[2..])] {
+        let rows = r["timeline"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|t| t.get("device").is_none()));
+    }
+}
+
+#[test]
 fn devices_that_would_be_called_the_same_get_their_package_too() {
     let of = |serial: &str, log: String| {
         let more = json!({ "device": { "hostname": "PC-1", "serial": serial } });

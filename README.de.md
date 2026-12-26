@@ -65,7 +65,8 @@ Ab 0.4.0 sind Fenster und CLI auf Englisch.
     einer Zeile der Zeitachse (`timeline`, `key_events`) beruht: `stated` (UTC
     oder ein Offset im Eintrag), `assumed_user` (`--tz`), `assumed_package`
     (Offset aus anderen Quellen des Pakets), `unknown` (Ortszeit des Geräts)
-    oder `no_time`.
+    oder `no_time`. Bei mehreren Geräten hat eine Zeile von `timeline` auch
+    `device`, den Namen, den das Fenster hinter dem Betreff zeigt.
   - Befunde einer fehlgeschlagenen Installation stehen zusammen: der genaueste
     ist der Hauptbefund, die anderen stehen darunter. Versuche einer App, die
     ohne Erfolg dazwischen mit demselben Exit-Code scheiterten, haben einen
