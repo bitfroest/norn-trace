@@ -340,8 +340,9 @@
   on another, a restart of one counted as the restart another was waiting for, and an
   installation or a start of the agent on one cut off the attempt on another. The same
   held for `correlate`, `follows`, `needs`, `matters_with`, contradictions and repeated
-  installations. Each of them now looks at one device. The list of apps, stored results
-  and remediations still show all devices together.
+  installations. Each of them now looks at one device, so a series on two devices is
+  listed once for each. The list of apps, stored results, remediations and rules with
+  `together` still mix all devices.
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

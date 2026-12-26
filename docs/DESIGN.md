@@ -130,7 +130,8 @@ needs a reason in its pull request.
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
      and restarts. `Flow::on` gives an app as one device had it. Still over all
      devices: the state of an app in the list of apps and its history, stored results
-     of the registry, the runs of remediations and the questions about sources.
+     of the registry, the runs of remediations and the groups of a rule with
+     `together`.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.
