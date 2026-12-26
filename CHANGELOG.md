@@ -410,6 +410,11 @@
   once. With several folders, or files of the same name, each path in the report now
   begins with as much of the folders above as tells them apart. One folder and archives
   with different names are written as before.
+- The short timeline has the first and the last hit of a finding for each device it is
+  about (#148), with the hits of that device. The entries of a finding can be of several.
+- An app state the registry has in two packages of one device is listed once (#148), unless
+  it changed in between. The copy could answer the question whether the app is installed
+  with "installed" next to the "not installed" of the logs.
 - **Two masked packages are not one device** (#148) because both call theirs `<host-1>`.
 - **JSON: `id` alone is no key any more** in `flows`, `apps` and `remediations`, it is
   `id` and `device`. A script that looks an app up by its `id` finds the first of several

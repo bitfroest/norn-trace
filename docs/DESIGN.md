@@ -144,7 +144,7 @@ needs a reason in its pull request.
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
      and restarts. `Flow::on` gives an app as one device had it. The states and
      results the registry stores belong to the device of their file and are compared
-     only with its logs. A remediation has an entry for each device too, with the runs,
+     only with its logs; the same state in two packages of one device is there once. A remediation has an entry for each device too, with the runs,
      scripts and stored results of that device; only the name of a policy counts for
      all. A rule with `together` has its windows for each device and user, and what was
      there at a time (sign-ins, network, starts of Windows) is asked of that device.
@@ -164,6 +164,10 @@ needs a reason in its pull request.
      would be called the same get their package as well. The names of every device are
      known to the masker, not only those shown in the head. A chain (`chains.rs`) names its
      device the same way.
+   - A finding that matches lines stays one for the same rule and app, with the hits of all
+     devices; whose they are say its lines, and the short timeline has its first and last
+     hit for each device. What decides about it (a success, a restart, a start of the
+     agent) counts only on the device of the line.
    - The output of a tool has no time: it was read when the package was made. That
      moment is the last time of the package, or later if the collector or the time of
      the file says so. A file that is older than the package counts from its own time.
