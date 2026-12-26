@@ -27,6 +27,7 @@ const WINHTTP: &str = "Check which proxy WinHTTP has";
 const USER: &str = "Check which proxy or proxy script the user has";
 const WHICH: &str = "Find out whether the service behind this entry uses WinHTTP";
 
+mod devices;
 mod doubt;
 
 /// Each list of files is an input of its own.

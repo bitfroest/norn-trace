@@ -470,8 +470,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     }
     // at most one gap per file: any other says more
     let mut cut_ends: Vec<Gap> = Vec::new();
-    for (f, mut p) in bundle.files.iter().zip(parsed) {
+    // what each file says about its device
+    let mut named_by: Vec<Vec<crate::coords::Fact>> = vec![Vec::new(); bundle.files.len()];
+    for (n, (f, mut p)) in bundle.files.iter().zip(parsed).enumerate() {
         let known = gaps.len();
+        let (facts_before, events_before) = (facts.len(), all.len());
         let at = held.next().flatten();
         if p.secrets.is_empty() && !matches!(f.kind, FileKind::Evtx | FileKind::Etl) {
             clean.extend(at);
@@ -602,6 +605,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             log_spans.push((name, first, last));
         }
         all.extend(p.events);
+        named_by[n].extend_from_slice(facts.since(facts_before));
+        // the file for now, its device once all of them are known
+        for e in &mut all[events_before..] {
+            e.device = n as u32;
+        }
     }
 
     let incomplete: BTreeSet<&str> = (gaps.iter())
@@ -667,13 +675,15 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             file: None,
         })
         .collect();
-    for f in &bundle.files {
+    for (n, f) in bundle.files.iter().enumerate() {
         if roots
             .iter()
             .any(|r| crate::collector::is_system(&f.path, r))
         {
             let text = crate::secrets::clean_text(crate::collector::text_of(f)).0;
+            let before = facts.len();
             facts.extend(crate::coords::from_system(&text));
+            named_by[n].extend_from_slice(facts.since(before));
             if let Some(rule) = crate::zone::ZoneRule::read(&text) {
                 let of = |s: &&mut timeline::Stated| crate::collector::is_system(&f.path, &s.root);
                 // a rule that contradicts the noted offset is not the one of the device
@@ -697,6 +707,10 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         ..Default::default()
     };
     drop(noted);
+    let devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
+    for e in all.iter_mut() {
+        e.device = devices[e.device as usize];
+    }
     phase("collect results", &mut t);
     crate::progress::report(&opts.progress, "time", 0, 1);
     if etl_count > 0 && !etl_note.is_empty() {

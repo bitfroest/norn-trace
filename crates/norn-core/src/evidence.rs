@@ -8,7 +8,9 @@
 //! the same user, the same run in a log of the Windows Installer, or the same thing
 //! by the `operation` pattern of the rule. That something stands close in time is
 //! never enough, and an entry without a certain time decides nothing. An entry that
-//! is a hit itself speaks for itself.
+//! is a hit itself speaks for itself. With several packages in the input each device
+//! ([`crate::devices`]) has operations of its own: what one of them says decides
+//! nothing for another.
 //!
 //! A message in a log of the Windows Installer counts only where the installation
 //! stopped at the action it is about: the installer goes on after some errors, and it
@@ -251,6 +253,9 @@ pub struct Verdict {
     /// Those entries, one per case.
     pub for_it: Vec<usize>,
     pub against_it: Vec<usize>,
+    /// Nothing decides one of the cases, but an entry about the same thing on another
+    /// device would.
+    pub elsewhere: bool,
 }
 
 /// Where a hypothesis stands for a whole finding.
@@ -284,15 +289,32 @@ impl Verdict {
     }
 }
 
-/// What a line belongs to.
+/// What a line belongs to, on its device.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Operation<'a> {
+struct Operation<'a> {
+    device: u32,
+    what: What<'a>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum What<'a> {
     /// An attempt of an app, for one user.
     Attempt(&'a str, usize),
     /// A run in a log of the Windows Installer that belongs to no app.
     Run(usize),
     /// What the rule calls the same thing.
     Named(usize, String),
+}
+
+impl Operation<'_> {
+    /// The app or the name, which is the same on every device.
+    fn thing(&self) -> Option<&str> {
+        match &self.what {
+            What::Attempt(app, _) => Some(app),
+            What::Named(_, name) => Some(name),
+            What::Run(_) => None,
+        }
+    }
 }
 
 struct Case<'a> {
@@ -309,6 +331,9 @@ type Timed = (bool, DateTime<Utc>, usize);
 
 /// The entries that decide something, by operation and pattern.
 type Decisive<'k, 'a> = HashMap<(&'k Operation<'a>, Side), Vec<Timed>>;
+
+/// The devices with such an entry, by app or name of the thing and pattern.
+type Devices = HashMap<(String, Side), BTreeSet<u32>>;
 
 /// The analysis as far as it is needed here.
 pub struct Package<'a> {
@@ -327,20 +352,28 @@ pub(crate) fn clock(e: &Event) -> Option<(bool, DateTime<Utc>)> {
 }
 
 impl<'a> Package<'a> {
+    /// The operation on the device of this line.
+    fn on(&self, i: usize, what: What<'a>) -> Operation<'a> {
+        let device = self.events[i].device;
+        Operation { device, what }
+    }
+
     /// The attempt a line belongs to, if it is about the user of that attempt.
     fn attempt(&self, by_id: &HashMap<&str, &'a Flow>, i: usize) -> Option<Operation<'a>> {
         let app = self.subject.get(i)?.as_deref()?;
         let n = self.attempts.operation(app, i)?;
         let flow = by_id.get(app)?;
         let same_user = users::of_line(flow, i) == users::of_attempt(flow, flow.attempts.get(n)?);
-        same_user.then_some(Operation::Attempt(app, n))
+        same_user.then(|| self.on(i, What::Attempt(app, n)))
     }
 
     /// The runs in the logs of the Windows Installer.
     fn runs(&self, by_id: &HashMap<&str, &'a Flow>) -> Runs<'a> {
-        let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        // two folders can hold files with the same path
+        let mut by_file: BTreeMap<(&str, u32), Vec<usize>> = BTreeMap::new();
         for e in self.events.iter().filter(|e| e.source == "msi") {
-            by_file.entry(e.file.as_str()).or_default().push(e.idx);
+            let file = (e.file.as_str(), e.device);
+            by_file.entry(file).or_default().push(e.idx);
         }
         let mut out = Runs::default();
         // per attempt the failed runs, and whether the last run is one of them
@@ -416,7 +449,7 @@ impl<'a> Package<'a> {
         runs: &Runs<'a>,
         i: usize,
     ) -> Option<Operation<'a>> {
-        let run = runs.of.get(&i).map(|&n| Operation::Run(n));
+        let run = runs.of.get(&i).map(|&n| self.on(i, What::Run(n)));
         (self.attempt(by_id, i))
             .filter(|o| run.is_none() || !runs.unclear.contains(o))
             .or(run)
@@ -487,7 +520,7 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
     let name = |rule: usize, i: usize| {
         let re = p.rules[rule].evidence.as_ref()?.operation.as_ref()?;
         let c = re.captures(&p.events[i].message)?;
-        Some(Operation::Named(rule, c.get(1)?.as_str().to_lowercase()))
+        Some(p.on(i, What::Named(rule, c.get(1)?.as_str().to_lowercase())))
     };
     let cases: Vec<Vec<Case>> = (hits.iter())
         .map(|h| of(h).map_or(Vec::new(), |_| cases(p, h, &by_id, &runs, &name)))
@@ -501,16 +534,18 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
     for (h, list) in hits.iter().zip(&cases) {
         for o in list.iter().filter_map(|c| c.operation.as_ref()) {
             wanted.entry(o).or_default().insert(h.rule);
-            match o {
-                Operation::Attempt(app, _) => _ = apps.insert(app),
-                Operation::Named(rule, _) => _ = named.insert(*rule),
-                Operation::Run(n) => _ = of_runs.insert(*n),
+            match &o.what {
+                What::Attempt(app, _) => _ = apps.insert(app),
+                What::Named(rule, _) => _ = named.insert(*rule),
+                What::Run(n) => _ = of_runs.insert(*n),
             }
         }
     }
     let rules: BTreeSet<usize> = asked().map(|h| h.rule).collect();
     let mut by_source: HashMap<&str, Vec<(Side, &Rule)>> = HashMap::new();
     let mut found: Decisive = HashMap::new();
+    let several = p.events.iter().any(|e| e.device != p.events[0].device);
+    let mut devices = Devices::new();
     for e in p.events {
         let app = p.subject.get(e.idx).and_then(|s| s.as_deref());
         let of_app = app.is_some_and(|a| apps.contains(a));
@@ -536,6 +571,14 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
                 p.operation(&by_id, &runs, e.idx),
                 by_name.then(|| name(side.0, e.idx)).flatten(),
             ];
+            if several {
+                let name = operations[1].as_ref().and_then(|o| o.thing());
+                let things = app.filter(|_| of_app).into_iter().chain(name);
+                for x in things {
+                    let on = devices.entry((x.to_string(), side)).or_default();
+                    on.insert(e.device);
+                }
+            }
             for o in operations.iter().flatten() {
                 if let Some((o, _)) = wanted.get_key_value(o).filter(|x| x.1.contains(&side.0)) {
                     (found.entry((*o, side)).or_default()).push((zone, time, e.idx));
@@ -547,7 +590,7 @@ pub fn judge(p: &Package, hits: &[Hit]) -> Vec<Option<Judged>> {
         list.sort_unstable();
     }
     (hits.iter().zip(&cases))
-        .map(|(h, list)| Some(verdicts(p, h.rule, of(h)?, list, &found)))
+        .map(|(h, list)| Some(verdicts(p, h.rule, of(h)?, list, &found, &devices)))
         .collect()
 }
 
@@ -601,7 +644,14 @@ fn cases<'a>(
     out
 }
 
-fn verdicts(p: &Package, rule: usize, c: &Compiled, cases: &[Case], found: &Decisive) -> Judged {
+fn verdicts(
+    p: &Package,
+    rule: usize,
+    c: &Compiled,
+    cases: &[Case],
+    found: &Decisive,
+    devices: &Devices,
+) -> Judged {
     let mut out = Judged {
         cases: cases.len(),
         verdicts: vec![Verdict::default(); c.hypotheses.len()],
@@ -627,6 +677,14 @@ fn verdicts(p: &Package, rule: usize, c: &Compiled, cases: &[Case], found: &Deci
                 (None, Some(_)) => v.ruled_out += 1,
                 (None, None) => {}
             }
+            v.elsewhere |= yes.is_none() && no.is_none() && {
+                let other = |o: &Operation, speaks_for: bool| {
+                    let on = devices.get(&(o.thing()?.to_string(), (rule, n, speaks_for)))?;
+                    Some(on.iter().any(|d| *d != o.device))
+                };
+                (case.operation.iter())
+                    .any(|o| [true, false].iter().any(|s| other(o, *s) == Some(true)))
+            };
             v.for_it.extend(yes);
             v.against_it.extend(no);
         }

@@ -16,6 +16,7 @@ pub mod collector;
 pub mod contradict;
 pub mod coords;
 pub mod days;
+pub mod devices;
 pub mod etw;
 pub mod eventlog;
 pub mod evidence;

@@ -93,6 +93,17 @@ impl Facts {
             .min_by_key(|f| f.prio)
     }
 
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+    /// Those that were added after the first `n`.
+    pub fn since(&self, n: usize) -> &[Fact] {
+        &self.all[n..]
+    }
+
     /// How many devices the sources name.
     pub fn hosts(&self) -> usize {
         let short = |v: &str| v.split('.').next().unwrap_or(v).to_lowercase();

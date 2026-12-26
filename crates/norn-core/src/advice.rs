@@ -322,6 +322,8 @@ pub fn self_test(r: &Rule) -> Vec<String> {
 pub struct Entries {
     pub cases: usize,
     pub found: Vec<usize>,
+    /// Another device has one.
+    pub elsewhere: bool,
 }
 
 /// Per hit and step the entries that answer it. The operations are those of the
@@ -361,10 +363,14 @@ pub fn entries(p: &Package, hits: &[Hit]) -> Vec<Vec<Entries>> {
             (p.rules[h.rule].steps.iter())
                 .map(|s| match &s.entry {
                     None => Entries::default(),
-                    Some(_) => Entries {
-                        cases: j.cases,
-                        found: verdicts.next().unwrap_or_default().for_it,
-                    },
+                    Some(_) => {
+                        let v = verdicts.next().unwrap_or_default();
+                        Entries {
+                            cases: j.cases,
+                            found: v.for_it,
+                            elsewhere: v.elsewhere,
+                        }
+                    }
                 })
                 .collect()
         })
@@ -517,6 +523,7 @@ fn by_entry(
     let e = a.answering.get(at).and_then(|l| l.get(step));
     let e = e.unwrap_or(&none);
     match e.found.len() {
+        0 if e.elsewhere => return Err(facts::DEVICES.into()),
         0 => return Err(facts::MISSING.into()),
         n if n < e.cases => {
             return Err(format!(
@@ -525,10 +532,6 @@ fn by_entry(
             ))
         }
         _ => {}
-    }
-    let all = a.hits[at].events.iter().chain(&e.found);
-    if !(a.facts).same_device(all.map(|&i| a.events[i].file.as_str())) {
-        return Err(facts::DEVICES.into());
     }
     // the last ones, each text once
     let mut seen = BTreeSet::new();

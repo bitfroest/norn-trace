@@ -326,6 +326,15 @@
   assessment names the action (#115).
 
 ### Fixed
+- **An entry of another device decides no hypothesis** (#147). With several packages in
+  one analysis, an entry about the same app within the time window could confirm or
+  rule out a hypothesis of a finding on another device, and its fix then stood there as
+  proven by the log. An entry now counts only for its own device, also where one of
+  another device stands before it. Two packages of one device belong together if both
+  name it (serial number, Intune or Entra device ID, host name); if one does not, the
+  hypothesis stays open. A single package, a folder and loose files of one folder are
+  one device as before. The answers to steps use the same check, so two packages of
+  one device can answer each other's steps now.
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

@@ -68,6 +68,10 @@ pub struct Event {
     pub file: String,
     /// 1-based line number of the record start in `file` (0 if not line based).
     pub line: usize,
+    /// Which device of the input it is of ([`crate::devices`]). Two devices can do
+    /// the same thing at the same time.
+    #[serde(skip)]
+    pub device: u32,
     pub local: Option<NaiveDateTime>,
     /// Offset in minutes east of UTC, if known.
     pub offset_min: Option<i32>,
@@ -114,6 +118,7 @@ impl Event {
             source: source.to_string(),
             file: file.to_string(),
             line,
+            device: 0,
             local: None,
             offset_min: None,
             utc: None,
