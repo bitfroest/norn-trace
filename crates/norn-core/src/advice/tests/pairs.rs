@@ -270,3 +270,60 @@ fn a_masked_report_shows_no_name_of_a_device() {
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(list(&v, "flows").len(), 2 * 2);
 }
+
+#[test]
+fn a_later_success_in_the_short_timeline_is_one_of_the_same_device() {
+    let a = || vec![(LOG, failed(20, 10)), (HS, check(10, false))];
+    let b = || vec![(IME, good(20, 12)), (HS_OLD, check(12, true))];
+    let pairs = |r: &Report| r.key_events.iter().filter(|k| !k.pair.is_empty()).count();
+    let one = open(&analyse("", &[[a(), b()].concat()]));
+    assert!(pairs(&one) >= 4, "{:#?}", one.key_events);
+    for read in WAYS {
+        let r = open(&read(&a(), &b()));
+        assert_eq!(pairs(&r), 0, "{:#?}", r.key_events);
+        // each row says where it was
+        let named = |k: &&crate::keyevents::KeyEvent| k.text.contains(" · on ");
+        assert_eq!(
+            r.key_events.iter().filter(named).count(),
+            r.key_events.len()
+        );
+    }
+}
+
+#[test]
+fn the_error_output_of_a_script_is_no_part_of_a_failure_elsewhere() {
+    const POLICY: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+    const AGENT: &str = "Logs/IME/AgentExecutor.log";
+    let output = || {
+        let l = [
+            "ExecutorLog AgentExecutor gets invoked".to_string(),
+            format!("Adding argument remediationScript with value C:\\Windows\\IMECache\\HealthScripts\\{POLICY}_1\\detect.ps1"),
+            "error from script =denied".to_string(),
+        ];
+        let one = |(i, m): (usize, &String)| line(20, &format!("10:00:0{i}"), m);
+        l.iter().enumerate().map(one).collect::<String>()
+    };
+    let rules = |r: &Report| {
+        let l = r.findings.iter().filter(|f| f.rule_id.contains("STDERR"));
+        l.count()
+    };
+    let (failure, script) = (vec![(HS, check(10, false))], vec![(AGENT, output())]);
+    let alone = open(&analyse("", &[script.clone()]));
+    assert_eq!(
+        rules(&alone),
+        1,
+        "{:?}",
+        alone
+            .findings
+            .iter()
+            .map(|f| &f.rule_id)
+            .collect::<Vec<_>>()
+    );
+    // one finding for each script on one device
+    let one = open(&analyse("", &[[failure.clone(), script.clone()].concat()]));
+    assert_eq!(rules(&one), 0);
+    for read in WAYS {
+        assert_eq!(rules(&open(&read(&failure, &script))), 1);
+        assert_eq!(rules(&open(&read(&script, &failure))), 1);
+    }
+}
