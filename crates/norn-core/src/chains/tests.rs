@@ -370,6 +370,62 @@ fn the_folder_above_two_devices_is_not_theirs() {
     assert_eq!(home("in/d.ZIP/x.zip/Logs/a.log"), "x.zip/Logs");
 }
 
+/// A step out of the log of an installer: in the folder of the attempt it counts, in the one
+/// beside it nobody knows whose it is.
+#[test]
+fn a_step_from_the_folder_beside_is_none_of_the_attempt() {
+    let one = log(&[attempt(1, 3600, &[A, B, C]), attempt(1, 7200, &[A, B, C])]);
+    let two = log(&[attempt(1, 20000, &[A, B, C])]).replace("agent is idle", "agent waits");
+    let both = package(
+        "d",
+        &[
+            ("PC1/IME/AppWorkload.log", one),
+            ("PC2/IME/AppWorkload.log", two),
+        ],
+    );
+    let mut a = analysed(vec![both]);
+    let subject = flows::build(&a.events, true).subject;
+    let mut of = |folder: &str| {
+        for e in a.events.iter_mut().filter(|e| e.message == B) {
+            e.source = "psadt".into();
+            e.file = format!("d.zip/{folder}/Software/app.log");
+        }
+        let attempts = Attempts::of(&a.flows, &a.events);
+        let l = find(&Input {
+            rules: &a.rules,
+            events: &a.events,
+            hits: &a.hits,
+            flows: &a.flows,
+            subject: &subject,
+            attempts: &attempts,
+        });
+        l.iter().map(|f| f.runs.len()).collect::<Vec<_>>()
+    };
+    assert_eq!(of("PC1"), [2]);
+    assert!(of("PC2").is_empty());
+}
+
+/// Two users on one device do not make the user of an attempt on another one unclear.
+#[test]
+fn the_users_of_another_device_do_not_count() {
+    let nobody: String = log(&[3600, 7200].map(|at| attempt(1, at, &[A, B, C])))
+        .lines()
+        .filter(|l| !l.contains("Processing user session"))
+        .map(|l| format!("{l}\r\n"))
+        .collect();
+    let two = [KIM, LEE].map(|user| Try {
+        user,
+        ..attempt(1, if user == KIM { 20000 } else { 24000 }, &[A, B, C])
+    });
+    let two = log(&two).replace("agent is idle", "agent waits");
+    let both = vec![
+        package("one", &[(LOG, nobody)]),
+        package("two", &[(LOG, two)]),
+    ];
+    let l = read(both).chains;
+    assert_eq!(l.iter().map(|c| c.runs).collect::<Vec<_>>(), [2], "{l:#?}");
+}
+
 /// Two packages of one device, made one after the other, are one row of attempts.
 #[test]
 fn two_packages_of_one_device_are_one() {
