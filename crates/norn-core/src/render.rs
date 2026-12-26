@@ -2647,22 +2647,45 @@ fn standing_class(f: &Finding) -> &'static str {
     }
 }
 
-/// "(see RULE-ID)" in an assessment becomes a link to that finding.
-fn link_rules(html: &str) -> String {
+/// The anchor of a finding; a page has each once. The first finding of a rule has the
+/// name of the rule. A later one has its own only where a link can lead to it: it is
+/// about a device that those before it are not about.
+fn anchor(r: &Report, f: &Finding) -> Option<String> {
+    let mut before = std::collections::BTreeSet::new();
+    let of_rule = r.findings.iter().filter(|x| x.rule_id == f.rule_id);
+    for (n, x) in of_rule.enumerate() {
+        if std::ptr::eq(x, f) {
+            return match n {
+                0 => Some(format!("f-{}", f.rule_id)),
+                _ if x.on.is_subset(&before) => None,
+                // no rule has a dot in its ID where a text refers to it
+                _ => Some(format!("f-{}.{}", f.rule_id, n + 1)),
+            };
+        }
+        before.extend(&x.on);
+    }
+    None
+}
+
+/// "(see RULE-ID)" in the assessment of `f` becomes a link to that finding, of several
+/// to the first one about a device `f` is about.
+fn link_rules(html: &str, r: &Report, f: &Finding) -> String {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"\(see ([A-Z0-9-]+)\)").unwrap())
-        .replace_all(html, "(see <a href=\"#f-$1\">$1</a>)")
+        .replace_all(html, |c: &regex::Captures| {
+            let rule = &c[1];
+            let mut of_rule = r.findings.iter().filter(|x| x.rule_id == rule);
+            let to = of_rule.find(|x| !x.on.is_disjoint(&f.on));
+            let to = to.and_then(|x| anchor(r, x));
+            let to = to.unwrap_or_else(|| format!("f-{rule}"));
+            format!("(see <a href=\"#{to}\">{rule}</a>)")
+        })
         .into_owned()
 }
 
 fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     let sev = f.severity.as_str();
-    // a page has each anchor once: the first finding of the rule
-    let first = r.findings.iter().find(|x| x.rule_id == f.rule_id);
-    let anchor = match first.is_some_and(|x| std::ptr::eq(x, f)) {
-        true => format!(" id=\"f-{}\"", esc(&f.rule_id)),
-        false => String::new(),
-    };
+    let anchor = anchor(r, f).map_or(String::new(), |id| format!(" id=\"{}\"", esc(&id)));
     let _ = write!(
         o,
         "<div class=\"card {sev}\" data-sev=\"{sev}\"{anchor}><h3><span class=\"sev {sev}\">{}</span>{}{}</h3>",
@@ -2675,7 +2698,7 @@ fn html_finding(o: &mut String, r: &Report, f: &Finding) {
             o,
             "<p class=\"say {}\">{}</p>",
             standing_class(f),
-            link_rules(&esc(&f.assessment))
+            link_rules(&esc(&f.assessment), r, f)
         );
     }
     if !f.components.is_empty() {

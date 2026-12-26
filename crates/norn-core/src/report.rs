@@ -760,6 +760,10 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             refs: r.def.refs.clone(),
             subject: h.subject.as_ref().map(|s| m(&a.subject_label(s))),
             device: on,
+            on: match h.device {
+                Some(d) => [d].into(),
+                None => h.events.iter().map(|&i| a.events[i].device).collect(),
+            },
             count: h.count,
             first: ev_idx.first().and_then(|i| fmt_time(a, *i)),
             last: ev_idx

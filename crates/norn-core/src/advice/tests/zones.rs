@@ -7,6 +7,7 @@ use super::mixed::collected;
 use super::pairs::{open, Files, WAYS};
 use super::*;
 use crate::model::{Gap, GapKind, TzBasis};
+use crate::report::Report;
 
 /// Time, basis and text of the entries of the logs written on this day.
 type Times = Vec<(String, TzBasis, String)>;
@@ -159,4 +160,72 @@ fn a_file_of_another_device_was_not_made_when_this_package_was() {
     let r = open(&read_disk(&files, &["p", "q.zip"]));
     let text = serde_json::to_string(&r.questions).unwrap();
     assert!(text.contains("(dsregcmd.txt, without a time)"), "{text}");
+}
+
+/// "(see RULE)" leads to the finding of the same device (its own anchor), and to the
+/// anchor of the rule where there is one device only.
+#[test]
+fn a_link_to_a_rule_leads_to_the_finding_of_the_same_device() {
+    const OTHER: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+    let log = |app: &str| vec![(LOG, failed(20, 10).replace(APP, app))];
+    // the links of a finding with this text, by the device it is about
+    let link = |r: &Report, rule: &str, device: u32| {
+        let mut r = r.clone();
+        let mut own = r
+            .findings
+            .iter()
+            .find(|f| f.rule_id == rule)
+            .unwrap()
+            .clone();
+        own.rule_id = "T-SEE".into();
+        own.on = [device].into();
+        own.assessment = format!("The same code (see {rule}).");
+        r.findings.push(own);
+        let page = crate::render::html(&r);
+        let to = page.split("(see <a href=\"#").nth(1).unwrap();
+        let to = to.split('"').next().unwrap().to_string();
+        assert_eq!(page.matches(&format!(" id=\"{to}\"")).count(), 1, "{to}");
+        // the card with this anchor
+        let card = page.split(&format!(" id=\"{to}\"")).nth(1).unwrap();
+        let card = card.split("</h3>").next().unwrap().to_string();
+        (to, card)
+    };
+    let two = open(&analyse("", &[log(APP), log(OTHER)]));
+    let mut rules: Vec<&str> = two.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    rules.sort();
+    let rule = rules
+        .windows(2)
+        .find(|w| w[0] == w[1])
+        .expect("one per app")[0];
+    let of: Vec<_> = (two.findings.iter())
+        .filter(|f| f.rule_id == rule)
+        .collect();
+    assert_eq!(of.len(), 2);
+    for f in &of {
+        let device = *f.on.first().unwrap();
+        assert_eq!(f.on.len(), 1);
+        let (_, card) = link(&two, rule, device);
+        let app = if f.subject.as_ref().unwrap().contains(APP) {
+            APP
+        } else {
+            OTHER
+        };
+        assert!(card.contains(app), "{device}: {card}");
+    }
+    assert_eq!(
+        link(&two, rule, *of[0].on.first().unwrap()).0,
+        format!("f-{rule}")
+    );
+    assert_eq!(
+        link(&two, rule, *of[1].on.first().unwrap()).0,
+        format!("f-{rule}.2")
+    );
+    // both apps on one device: no other anchor than before
+    let both = failed(20, 10) + &failed(20, 14).replace(APP, OTHER);
+    let one = vec![(LOG, both)];
+    let one = open(&analyse("", &[one]));
+    let ids: Vec<&str> = one.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.iter().filter(|x| **x == rule).count() > 1, "{ids:?}");
+    assert_eq!(link(&one, rule, 0).0, format!("f-{rule}"));
+    assert!(!crate::render::html(&one).contains(&format!("id=\"f-{rule}.")));
 }

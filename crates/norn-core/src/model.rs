@@ -267,6 +267,9 @@ pub struct Finding {
     /// that would tell it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub device: String,
+    /// The devices it is about, by number: for the links of a page.
+    #[serde(skip)]
+    pub on: std::collections::BTreeSet<u32>,
     pub count: usize,
     pub first: Option<String>,
     pub last: Option<String>,

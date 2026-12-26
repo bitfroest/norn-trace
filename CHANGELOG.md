@@ -431,7 +431,8 @@
 - A failure chain names its device as the other lists do (`chains[].device` in JSON), and
   the attempts it says were not compared are those of this device (#148).
 - An anchor in the HTML report stands there once, also when a rule has several findings:
-  a link to a rule leads to the first one.
+  "(see RULE)" leads to the first one, with several devices to the first one about the
+  same device (#149).
 - **Patch My PC is read for each device** (#148). Checks and installations of the same
   app on several devices were one row: a check that found it on one resolved the failed
   installation on another, and two runners at the same time took each other's lines.
