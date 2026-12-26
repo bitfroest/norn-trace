@@ -263,6 +263,10 @@ pub struct Finding {
     pub refs: Vec<String>,
     /// App or script the finding belongs to, if any.
     pub subject: Option<String>,
+    /// Name of the device, only with several of them and for a finding without entries
+    /// that would tell it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device: String,
     pub count: usize,
     pub first: Option<String>,
     pub last: Option<String>,

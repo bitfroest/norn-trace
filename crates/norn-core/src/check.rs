@@ -170,7 +170,7 @@ fn repeated(r: &Report) -> Vec<String> {
     for f in &r.findings {
         // two parts of one rule (open and resolved) rest on other entries
         let events: Vec<usize> = f.evidence.iter().map(|e| e.event).collect();
-        if !seen.insert((&f.rule_id, &f.subject, f.severity, events)) {
+        if !seen.insert((&f.rule_id, &f.subject, &f.device, f.severity, events)) {
             out.push(format!("finding {}", name(f)));
         }
     }

@@ -60,6 +60,9 @@ pub struct AnswerOut {
     /// Whom it holds for, as far as the package says it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Name of the device, only with several of them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device: String,
     /// yes | no | not certain
     pub answer: String,
     /// Sources disagree about the same moment.
@@ -177,9 +180,11 @@ impl ClaimOut {
     }
 }
 
-/// The answers for the report, masked like the rest of it.
-pub fn report(a: &Analysis, masked: bool) -> Vec<QuestionOut> {
-    let facts = a.restarts.pending.file.as_ref().map(|_| "system.json");
+/// The answers for the report, masked like the rest of it. `devices`: their names
+/// ([`crate::devices::Devices::labels`]).
+pub fn report(a: &Analysis, devices: &[String], masked: bool) -> Vec<QuestionOut> {
+    let known = |x: &(u32, crate::restarts::Pending)| x.1.file.is_some();
+    let facts = a.restarts.each.iter().any(known).then_some("system.json");
     let dsreg = (!a.dsreg.is_empty()).then_some("dsregcmd");
     let there = |s: &super::Source| {
         let names = a.sources.iter().map(|x| x.source.as_str());
@@ -205,7 +210,8 @@ pub fn report(a: &Analysis, masked: bool) -> Vec<QuestionOut> {
             })
             .collect();
         let own = own.into_iter();
-        let mut answers: Vec<AnswerOut> = own.map(|x| answer(a, x, &order, masked)).collect();
+        let mut answers: Vec<AnswerOut> =
+            own.map(|x| answer(a, x, &order, devices, masked)).collect();
         // a contradiction is always one between sources that disagree
         answers.sort_by_key(|x| (x.contradictions.is_empty(), !x.disputed));
         let names = order.iter().enumerate();
@@ -249,7 +255,13 @@ fn summary(answers: &[AnswerOut], order: &[SourceOut]) -> String {
     text
 }
 
-fn answer(a: &Analysis, x: &Answer, order: &[SourceOut], masked: bool) -> AnswerOut {
+fn answer(
+    a: &Analysis,
+    x: &Answer,
+    order: &[SourceOut],
+    devices: &[String],
+    masked: bool,
+) -> AnswerOut {
     let q = &table()[x.question];
     let m = |s: &str| match masked {
         true => a.masker.mask(s),
@@ -273,7 +285,9 @@ fn answer(a: &Analysis, x: &Answer, order: &[SourceOut], masked: bool) -> Answer
             false => format!("{} (not in this package)", s.name),
         })
         .collect();
-    let whom = [subject.as_deref(), user.as_deref()];
+    let device = devices.get(x.device as usize).cloned().unwrap_or_default();
+    let on = (!device.is_empty()).then(|| format!("on {device}"));
+    let whom = [subject.as_deref(), user.as_deref(), on.as_deref()];
     let whom: Vec<&str> = whom.into_iter().flatten().collect();
     let head = match whom.is_empty() {
         true => String::new(),
@@ -344,6 +358,7 @@ fn answer(a: &Analysis, x: &Answer, order: &[SourceOut], masked: bool) -> Answer
     AnswerOut {
         subject,
         user,
+        device,
         answer: x.yes.map_or("not certain", yes_no).into(),
         disputed: x.disputed(),
         sources: claims,

@@ -115,6 +115,8 @@ pub struct Hit {
     pub open_order: Vec<(usize, usize)>,
     /// The groups of a rule of the kind [`crate::together`].
     pub components: Vec<crate::together::Component>,
+    /// The device, for a hit without entries that could tell it.
+    pub device: Option<u32>,
 }
 
 impl Hit {
@@ -138,6 +140,7 @@ impl Hit {
             rating: None,
             open_order: Vec::new(),
             components: Vec::new(),
+            device: None,
         }
     }
     /// Every line of the finding: counted ones and those taken over.
@@ -405,12 +408,14 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut inventory = Vec::new();
     let mut literals: Vec<(String, String)> = Vec::new();
     let mut dsreg_out: Vec<(String, dsreg::DsregState)> = Vec::new();
+    let mut dsreg_on: Vec<u32> = Vec::new();
     let mut facts = crate::coords::Facts::default();
     let mut secrets = crate::secrets::Hits::new();
     // the bytes of the text files without a secret; the tree shares them
     let mut clean = std::collections::HashSet::new();
     let mut signs = crate::together::Signs::default();
     let mut settings: Vec<crate::advice::facts::Noted> = Vec::new();
+    let mut settings_on: Vec<u32> = Vec::new();
     let mut etl_count = 0usize;
     let mut etl_note = String::new();
     let mut etl_agg = EtlAggregate::default();
@@ -491,6 +496,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         crate::secrets::add_hits(&mut secrets, std::mem::take(&mut p.secrets));
         signs.extend(n as u32, std::mem::take(&mut p.signs));
         settings.push(std::mem::take(&mut p.settings));
+        settings_on.push(n as u32);
         if f.kind == FileKind::Etl {
             etl_count += 1;
             if let Some(st) = &p.etl {
@@ -563,6 +569,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             literals.extend(ds.account_name().map(|a| ("account".into(), a.to_string())));
             facts.extend(crate::coords::from_dsreg(&ds));
             dsreg_out.push((f.path.clone(), ds));
+            dsreg_on.push(n as u32);
         }
         if !p.reg.is_empty() {
             sidecar.extend(
@@ -683,6 +690,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let roots = crate::collector::roots(&bundle.files);
     let mut noted: Vec<crate::restarts::Facts> = (roots.iter())
         .map(|root| crate::restarts::Facts {
+            device: 0,
             root: root.clone(),
             file: None,
         })
@@ -705,6 +713,7 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
             }
             let made = (stated.iter()).find(|s| crate::collector::is_system(&f.path, &s.root));
             settings.push(crate::advice::facts::noted(&f.path, &text, made));
+            settings_on.push(n as u32);
             let of =
                 |p: &&mut crate::restarts::Facts| crate::collector::is_system(&f.path, &p.root);
             if let Some(p) = noted.iter_mut().find(of) {
@@ -713,22 +722,29 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         }
     }
 
+    let mut devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
+    for p in noted.iter_mut() {
+        let own = |f: &crate::input::BundleFile| {
+            crate::collector::is_log(&f.path) && crate::collector::root(&f.path) == p.root
+        };
+        let at = bundle.files.iter().position(own);
+        p.device = at.map_or(0, |n| devices.of[n]);
+    }
     let restarts = crate::restarts::Restarts {
-        pending: crate::restarts::pending(&noted, &stated),
-        // from the events, when the report is built
+        each: crate::restarts::pending_of_each(&noted, &stated),
+        // the rest when the report is built
         ..Default::default()
     };
     drop(noted);
-    let mut devices = crate::devices::of(&bundle.files, &bundle.inputs, &named_by, &roots);
     for e in all.iter_mut() {
         e.device = devices.of[e.device as usize];
     }
     for a in apps.iter_mut() {
         a.device = devices.of[a.device as usize];
     }
-    for (device, _) in sidecar.iter_mut() {
-        *device = devices.of[*device as usize];
-    }
+    let on = sidecar.iter_mut().map(|x| &mut x.0).chain(&mut dsreg_on);
+    let on = on.chain(&mut settings_on);
+    on.for_each(|device| *device = devices.of[*device as usize]);
     signs.renumber(|n| devices.of[n as usize]);
     let mut scripts = Vec::new();
     for x in &bundle.inputs {
@@ -811,18 +827,8 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     phase("time+merge", &mut t);
     crate::progress::report(&opts.progress, "rules", 0, 1);
 
-    // future timestamps (relative to the newest evtx event or now)
-    let collected = events
-        .iter()
-        .filter(|e| e.source.starts_with("evtx:"))
-        .filter_map(|e| e.utc)
-        .max()
-        .unwrap_or_else(Utc::now);
-    let future: Vec<&Event> = events
-        .iter()
-        .filter(|e| e.utc.is_some_and(|t| t > collected + Duration::days(2)))
-        .collect();
-    if let Some(f) = future.first() {
+    // future timestamps (relative to the newest evtx event of the device or now)
+    for (f, collected) in future(&events, Utc::now()) {
         if let Some(l) = f.local {
             jumps.push(TimeJump {
                 file: f.file.clone(),
@@ -837,24 +843,27 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
     let mut last_run_from = None;
     if opts.last_run {
         let start_re = agent_start_re();
-        let cutoff = events
-            .iter()
-            .filter(|e| e.source == "intunemanagementextension" && start_re.is_match(&e.message))
-            .filter_map(|e| e.utc)
-            .max()
-            .or_else(|| {
-                events
-                    .iter()
-                    .filter_map(|e| e.utc)
-                    .max()
-                    .map(|t| t - Duration::hours(24))
-            });
-        if let Some(c) = cutoff {
-            events.retain(|e| e.utc.is_some_and(|t| t >= c));
+        // of each device: the last start of the agent and the last entry
+        let mut last: BTreeMap<u32, [Option<DateTime<Utc>>; 2]> = BTreeMap::new();
+        for e in events.iter() {
+            let [start, end] = last.entry(e.device).or_default();
+            *end = e.utc.max(*end);
+            if e.source == "intunemanagementextension" && start_re.is_match(&e.message) {
+                *start = e.utc.max(*start);
+            }
+        }
+        let from = last.into_iter().filter_map(|(device, [start, end])| {
+            Some((device, start.or(end.map(|t| t - Duration::hours(24)))?))
+        });
+        let from: BTreeMap<u32, DateTime<Utc>> = from.collect();
+        if !from.is_empty() {
+            let of = |e: &Event| from.get(&e.device).copied();
+            events.retain(|e| e.utc.zip(of(e)).is_some_and(|(t, c)| t >= c));
             for (i, e) in events.iter_mut().enumerate() {
                 e.idx = i;
             }
-            last_run_from = Some(c);
+            // of several devices the first one
+            last_run_from = from.into_values().min();
         }
     }
 
@@ -921,13 +930,17 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &events,
         &fr,
         &jumps,
-        dsreg_out.last().map(|d| &d.1),
+        &dsreg_on
+            .iter()
+            .copied()
+            .zip(dsreg_out.iter().map(|d| &d.1))
+            .collect(),
         &mut hits,
     );
     crate::repeats::hits(&rules, &events, &fr.flows, tz.local_only, &mut hits);
     let pmpc = crate::pmpc::build(&events, &unclear_dates);
     pmpc_failures(&rules, &events, &pmpc, tz.local_only, &mut hits);
-    crate::restarts::pending_hit(&rules, &restarts.pending, &mut hits);
+    crate::restarts::pending_hits(&rules, &restarts.each, &mut hits);
     phase("detectors", &mut t);
     remediation_hits(&rules, &events, &remediations, &mut hits);
     crate::repeats::remediation_hits(&rules, &events, &remediations, tz.local_only, &mut hits);
@@ -948,7 +961,11 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         &fr.flows,
         package_period(&events).1,
         tz.local_only,
-        &settings,
+        &settings_on
+            .iter()
+            .copied()
+            .zip(&settings)
+            .collect::<Vec<_>>(),
         &mut hits,
     );
     crate::msi::name_actions(&rules, &events, &mut hits);
@@ -1045,8 +1062,9 @@ pub fn run(opts: &Options) -> Result<Analysis, String> {
         attempts: &attempts,
         apps: &apps,
         dsreg: &dsreg_out,
+        dsreg_on: &dsreg_on,
         stated: &stated,
-        pending: &restarts.pending,
+        pending: &restarts.each,
         contradictions: &contradictions,
     });
     phase("states", &mut t);
@@ -1301,6 +1319,25 @@ fn periods(
         last: *last,
     }));
     db.periods(&spans, gaps)
+}
+
+/// The first entry of each device that is more than two days after the newest one of
+/// its event logs (without any: after `now`), and that time.
+fn future(events: &[Event], now: DateTime<Utc>) -> Vec<(&Event, DateTime<Utc>)> {
+    let mut newest: BTreeMap<u32, DateTime<Utc>> = BTreeMap::new();
+    for e in events.iter().filter(|e| e.source.starts_with("evtx:")) {
+        let Some(t) = e.utc else { continue };
+        let last = newest.entry(e.device).or_insert(t);
+        *last = t.max(*last);
+    }
+    let mut out: BTreeMap<u32, (&Event, DateTime<Utc>)> = BTreeMap::new();
+    for e in events {
+        let last = *newest.get(&e.device).unwrap_or(&now);
+        if e.utc.is_some_and(|t| t > last + Duration::days(2)) {
+            out.entry(e.device).or_insert((e, last));
+        }
+    }
+    out.into_values().collect()
 }
 
 fn agent_start_re() -> &'static Regex {
@@ -1667,12 +1704,70 @@ pub(crate) fn pmpc_failures(
     }
 }
 
+/// What the output of dsregcmd on this device says.
+fn dsreg_hits(
+    rules: &[Rule],
+    events: &[Event],
+    fr: &flows::FlowResult,
+    device: u32,
+    d: &dsreg::DsregState,
+    hits: &mut Vec<Hit>,
+) {
+    let mut add = |detector: &str, soft: Option<(String, &str)>| {
+        let Some(rule) = rule_index(rules, detector) else {
+            return;
+        };
+        let mut h = Hit::new(rule, None, Vec::new(), 1);
+        h.device = Some(device);
+        if let Some((note, unsure)) = soft {
+            h.rated = Some(Severity::Context);
+            h.note = note;
+            h.unsure = unsure.into();
+        }
+        hits.push(h);
+    };
+    let no = |k: &str| d.get(k).is_some_and(|v| v.eq_ignore_ascii_case("NO"));
+    if no("AzureAdJoined") {
+        add("dsreg_not_joined", None);
+    }
+    if no("AzureAdPrt") {
+        // The user part describes the account that ran the command.
+        let who = match d.execution().account == Account::System {
+            true => Some("the computer account"),
+            false => d.local_account().then_some("a local account of the device"),
+        };
+        let note = |who| {
+            format!("dsregcmd ran as {who}, which never has a PRT. This says nothing about the signed-in user.")
+        };
+        const UNSURE: &str = "Only an output made as the signed-in Entra user can show the PRT.";
+        add("dsreg_no_prt", who.map(|who| (note(who), UNSURE)));
+    }
+    if d.get("AzureAdJoined").is_some() && d.get("MdmUrl").is_none_or(|v| v.is_empty()) {
+        let syncs = events.iter().any(|e| {
+            e.device == device
+                && e.source.contains("devicemanagement-enterprise")
+                && e.thread == "209"
+                && e.message.contains("HRESULT=0x0")
+        });
+        let why = match syncs {
+            true => Some("its MDM sync ends without error"),
+            false => (fr.flows.iter().any(|f| f.on(device).is_some()))
+                .then_some("it receives apps from Intune"),
+        };
+        let note = |why| {
+            format!("The device is managed all the same: {why}. The empty MdmUrl only concerns the automatic enrollment of this account.")
+        };
+        add("dsreg_no_mdm", why.map(|why| (note(why), "")));
+    }
+}
+
 fn detectors(
     rules: &[Rule],
     events: &[Event],
     fr: &flows::FlowResult,
     jumps: &[TimeJump],
-    ds: Option<&dsreg::DsregState>,
+    // the last output of each device
+    ds: &BTreeMap<u32, &dsreg::DsregState>,
     hits: &mut Vec<Hit>,
 ) {
     let boots = events.iter().filter(|e| boot_marker(e)).map(|e| e.idx);
@@ -1781,79 +1876,34 @@ fn detectors(
         .collect();
     // A clock that was set leaves Kernel-General 1 in the System log; a jump
     // that log rules out is only an order problem of the file.
-    let sys = Boots::of(events);
-    let changes: Vec<DateTime<Utc>> = events
+    let sys = Boots::each(events);
+    let changes: Vec<(u32, DateTime<Utc>)> = events
         .iter()
         .filter(|e| {
             e.source.starts_with("evtx:system")
                 && e.component.contains("Kernel-General")
                 && e.thread == "1"
         })
-        .filter_map(|e| e.utc)
+        .filter_map(|e| Some((e.device, e.utc?)))
         .collect();
     let day = chrono::Duration::days(1);
-    let ruled_out =
-        |t: DateTime<Utc>| sys.covers(t) && !changes.iter().any(|c| (*c - t).abs() <= day);
     let mut disorder: Vec<usize> = Vec::new();
     for j in jumps {
         let ev = by_pos.get(&(j.file.as_str(), j.line)).copied();
+        // of the device; an entry that is left out does not tell it
+        let own = |device: u32| ev.is_none_or(|i| events[i].device == device);
+        let ruled_out = |t: DateTime<Utc>| {
+            let near = |c: &(u32, DateTime<Utc>)| own(c.0) && (c.1 - t).abs() <= day;
+            sys.iter().any(|(d, b)| own(*d) && b.covers(t)) && !changes.iter().any(near)
+        };
         if ruled_out(j.from.and_utc()) && ruled_out(j.to.and_utc()) {
             disorder.extend(ev);
         } else {
             add("time_jump", None, ev.into_iter().collect(), true);
         }
     }
-    if let Some(d) = ds {
-        let no = |k: &str| d.get(k).is_some_and(|v| v.eq_ignore_ascii_case("NO"));
-        if no("AzureAdJoined") {
-            add("dsreg_not_joined", None, vec![], true);
-        }
-        if no("AzureAdPrt") {
-            add("dsreg_no_prt", None, vec![], true);
-        }
-        if d.get("AzureAdJoined").is_some() && d.get("MdmUrl").is_none_or(|v| v.is_empty()) {
-            add("dsreg_no_mdm", None, vec![], true);
-        }
-    }
-    let mut soften = |det: &str, note: String, unsure: String| {
-        let Some(ri) = rule_index(rules, det) else {
-            return;
-        };
-        for h in hits.iter_mut().filter(|h| h.rule == ri) {
-            h.rated = Some(Severity::Context);
-            h.note = note.clone();
-            h.unsure = unsure.clone();
-        }
-    };
-    if let Some(d) = ds {
-        // The user part describes the account that ran the command.
-        let machine = d.execution().account == Account::System;
-        let local = d.local_account();
-        if machine || local {
-            soften(
-                "dsreg_no_prt",
-                format!(
-                    "dsregcmd ran as {}, which never has a PRT. This says nothing about the signed-in user.",
-                    if machine { "the computer account" } else { "a local account of the device" }
-                ),
-                "Only an output made as the signed-in Entra user can show the PRT.".into(),
-            );
-        }
-        let managed = events.iter().any(|e| {
-            e.source.contains("devicemanagement-enterprise")
-                && e.thread == "209"
-                && e.message.contains("HRESULT=0x0")
-        });
-        if managed || !fr.flows.is_empty() {
-            soften(
-                "dsreg_no_mdm",
-                format!(
-                    "The device is managed all the same: {}. The empty MdmUrl only concerns the automatic enrollment of this account.",
-                    if managed { "its MDM sync ends without error" } else { "it receives apps from Intune" }
-                ),
-                String::new(),
-            );
-        }
+    for (device, d) in ds {
+        dsreg_hits(rules, events, fr, *device, d, hits);
     }
     if let (false, Some(ri)) = (disorder.is_empty(), rule_index(rules, "time_jump")) {
         let n = disorder.len();
@@ -1879,7 +1929,8 @@ pub(crate) fn judged(
     let fr = flows::build(&events, false);
     let (mut hits, _) = apply_rules(&rules, &events, &fr);
     crate::msi::split(&rules, &events, &mut hits);
-    detectors(&rules, &events, &fr, &[], ds, &mut hits);
+    let ds = ds.map(|d| (0, d)).into_iter().collect();
+    detectors(&rules, &events, &fr, &[], &ds, &mut hits);
     crate::repeats::hits(&rules, &events, &fr.flows, false, &mut hits);
     link_windows(&rules, &events, &mut hits);
     let attempts = crate::installs::Attempts::of(&fr.flows, &events);
@@ -2228,7 +2279,8 @@ mod tests {
         let rules = rules::load(None).unwrap();
         let fr = flows::build(&events, false);
         let mut hits = Vec::new();
-        detectors(&rules, &events, &fr, jumps, ds, &mut hits);
+        let ds = ds.map(|d| (0, d)).into_iter().collect();
+        detectors(&rules, &events, &fr, jumps, &ds, &mut hits);
         let attempts = crate::installs::Attempts::of(&fr.flows, &events);
         crate::restarts::needed::hits(
             &rules,
@@ -2335,7 +2387,7 @@ mod tests {
         let rules = rules::load(None).unwrap();
         let fr = flows::build(&events, false);
         let (mut hits, _) = apply_rules(&rules, &events, &fr);
-        detectors(&rules, &events, &fr, &[], None, &mut hits);
+        detectors(&rules, &events, &fr, &[], &BTreeMap::new(), &mut hits);
         link_windows(&rules, &events, &mut hits);
         hits.sort_by_key(|h| {
             let d = &rules[h.rule].def;
@@ -2363,6 +2415,37 @@ mod tests {
         assert_eq!(hits[0].events, vec![0, 1]);
     }
 
+    #[test]
+    fn a_time_in_the_future_is_one_after_the_logs_of_the_device() {
+        let day = |d: u32| {
+            let t = chrono::NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
+            t.and_hms_opt(8, 0, 0).unwrap().and_utc()
+        };
+        let at = |device: u32, source: &str, d: u32| {
+            let mut e = Event::new(source, "x", d as usize, "x".into());
+            (e.device, e.utc) = (device, Some(day(d)));
+            e
+        };
+        let found = |events: &[Event]| -> Vec<(u32, usize)> {
+            let l = future(events, day(25));
+            l.iter().map(|(e, _)| (e.device, e.line)).collect()
+        };
+        let ev = |device: u32| {
+            vec![
+                at(0, "evtx:system", 5),
+                at(device, "x", 10),
+                at(device, "x", 12),
+            ]
+        };
+        assert_eq!(found(&ev(0)), [(0, 10)]);
+        // the logs of another device end earlier: that is no jump
+        assert_eq!(found(&ev(1)), []);
+        // nor does a later end there excuse one
+        let later = [ev(0), vec![at(1, "evtx:system", 12)]].concat();
+        assert_eq!(found(&later), [(0, 10)]);
+        assert_eq!(found(&[at(1, "x", 28)]), [(1, 28)]);
+    }
+
     /// The System log covers the jump and has no change of the clock.
     #[test]
     fn a_jump_the_system_log_rules_out_is_context() {
@@ -2385,9 +2468,13 @@ mod tests {
             from: at(10, 12),
             to: at(10, 8),
         }];
-        let rate = |id: &str| {
-            let entry = Event::new("x", "x.log", 5, "later".into());
-            let mut ev = vec![sys(1, "13"), sys(10, id), entry, sys(20, "13")];
+        // the entry and the change of the clock can be of another device
+        let of = |id: &str, entry_on: u32, change_on: u32| {
+            let mut entry = Event::new("x", "x.log", 5, "later".into());
+            entry.device = entry_on;
+            let mut change = sys(10, id);
+            change.device = change_on;
+            let mut ev = vec![sys(1, "13"), change, entry, sys(20, "13")];
             for (i, e) in ev.iter_mut().enumerate() {
                 e.idx = i;
             }
@@ -2398,14 +2485,21 @@ mod tests {
                 &ev,
                 &flows::build(&ev, false),
                 &jump,
-                None,
+                &BTreeMap::new(),
                 &mut hits,
             );
             assert_eq!(hits.len(), 1);
             hits[0].severity(&rules)
         };
+        let rate = |id: &str| of(id, 0, 0);
         assert_eq!(rate("13"), Severity::Context);
         assert_eq!(rate("1"), Severity::Warning, "the clock was set");
+        assert_eq!(of("13", 1, 0), Severity::Warning, "a log of another device");
+        assert_eq!(
+            of("1", 0, 1),
+            Severity::Context,
+            "the clock of another device"
+        );
     }
 
     #[test]

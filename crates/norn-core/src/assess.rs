@@ -405,7 +405,7 @@ pub fn assess(
     flows: &[Flow],
     end: Option<DateTime<Utc>>,
     local_only: bool,
-    outputs: &[Noted],
+    outputs: &[(u32, &Noted)],
     hits: &mut Vec<Hit>,
 ) {
     let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -434,9 +434,22 @@ pub fn assess(
     }
     hits.extend(extra);
     let facts = network_facts(events, outputs);
-    if !facts.is_empty() {
-        for h in hits.iter_mut().filter(|h| rules[h.rule].def.network) {
-            push_note(h, &facts);
+    for h in hits.iter_mut().filter(|h| rules[h.rule].def.network) {
+        let mut on: BTreeSet<u32> = h.events.iter().map(|&i| events[i].device).collect();
+        if on.is_empty() {
+            on.extend(facts.keys());
+        }
+        let own: BTreeSet<&str> = (on.iter())
+            .map(|d| facts.get(d).map_or("", String::as_str))
+            .collect();
+        // where the devices of the finding differ it does not say whose they are
+        match own.into_iter().collect::<Vec<_>>()[..] {
+            [""] | [] => {}
+            [one] => push_note(h, &format!("Network settings in this package: {one}.")),
+            _ => push_note(
+                h,
+                "The devices of this finding do not have the same network settings.",
+            ),
         }
     }
     needs(rules, events, hits);
@@ -450,8 +463,8 @@ pub fn assess(
 }
 
 /// Proxy settings the package itself shows (agent logs, output of netsh: `outputs`
-/// has the one whose lines are no entries).
-fn network_facts(events: &[Event], outputs: &[Noted]) -> String {
+/// has the one whose lines are no entries), by device.
+fn network_facts(events: &[Event], outputs: &[(u32, &Noted)]) -> BTreeMap<u32, String> {
     static R: OnceLock<[Regex; 3]> = OnceLock::new();
     let [direct, server, pac] = R.get_or_init(|| {
         [
@@ -460,35 +473,32 @@ fn network_facts(events: &[Event], outputs: &[Noted]) -> String {
             Regex::new(r"(?i)autoconfiguration url\s*[=:]\s*(https?://\S+)").unwrap(),
         ]
     });
-    let (mut winhttp, mut script) = (None, None);
+    // WinHTTP and the script of each device
+    let mut found: BTreeMap<u32, [Option<String>; 2]> = BTreeMap::new();
     for e in events {
         if e.source.starts_with("evtx:") || e.source.starts_with("etl:") {
             continue;
         }
         if let Some(c) = server.captures(&e.message) {
-            winhttp = Some(format!("WinHTTP proxy {}", &c[1]));
+            found.entry(e.device).or_default()[0] = Some(format!("WinHTTP proxy {}", &c[1]));
         } else if direct.is_match(&e.message) {
-            winhttp = Some("WinHTTP without proxy".to_string());
+            found.entry(e.device).or_default()[0] = Some("WinHTTP without proxy".to_string());
         }
         if let Some(c) = pac.captures(&e.message) {
-            script = Some(format!(
-                "proxy script {}",
-                c[1].trim_end_matches([',', ';', '.', ']'])
-            ));
+            let url = c[1].trim_end_matches([',', ';', '.', ']']);
+            found.entry(e.device).or_default()[1] = Some(format!("proxy script {url}"));
         }
     }
-    let of_file = || {
-        Some(match outputs.iter().find_map(Noted::winhttp)? {
+    for (device, x) in outputs {
+        let Some(proxy) = x.winhttp() else { continue };
+        let winhttp = &mut found.entry(*device).or_default()[0];
+        winhttp.get_or_insert_with(|| match proxy {
             Some(proxy) => format!("WinHTTP proxy {proxy}"),
             None => "WinHTTP without proxy".to_string(),
-        })
-    };
-    let winhttp = winhttp.or_else(of_file);
-    let l: Vec<String> = winhttp.into_iter().chain(script).collect();
-    if l.is_empty() {
-        return String::new();
+        });
     }
-    format!("Network settings in this package: {}.", l.join(", "))
+    let text = |x: [Option<String>; 2]| x.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    found.into_iter().map(|(d, x)| (d, text(x))).collect()
 }
 
 /// `needs`: the severity of the rule holds only near a hit of the named

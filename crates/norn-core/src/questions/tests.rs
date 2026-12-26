@@ -569,7 +569,10 @@ fn updates(events: Vec<Event>) -> Vec<Judged> {
         let l = a.claims.iter().map(|c| (c.source, c.stands)).collect();
         (a.subject, a.yes, l)
     };
-    super::read::updates(&events).into_iter().map(of).collect()
+    super::read::updates(&events, 0)
+        .into_iter()
+        .map(of)
+        .collect()
 }
 
 #[test]

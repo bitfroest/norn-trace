@@ -34,6 +34,9 @@ mod mixed;
 
 /// Each list of files is an input of its own.
 fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {
+    analyse_with(rules, inputs, false)
+}
+fn analyse_with(rules: &str, inputs: &[Vec<(&str, String)>], last_run: bool) -> Analysis {
     static CALL: AtomicUsize = AtomicUsize::new(0);
     let call = CALL.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("norn-advice-{}-{call}", std::process::id()));
@@ -64,6 +67,7 @@ fn analyse(rules: &str, inputs: &[Vec<(&str, String)>]) -> Analysis {
     let a = analyze::run(&Options {
         inputs: paths,
         rules_dir: (!rules.is_empty()).then_some(own),
+        last_run,
         ..Default::default()
     });
     std::fs::remove_dir_all(&dir).unwrap();

@@ -51,7 +51,7 @@ pub struct Found {
     /// App or product.
     subject: Subject,
     /// The device of both sides.
-    device: u32,
+    pub(crate) device: u32,
     sides: [Side; 2],
     /// How often the same is there; the sides are those of the last time.
     count: usize,

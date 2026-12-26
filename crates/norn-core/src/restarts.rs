@@ -15,6 +15,7 @@ use crate::rules::Rule;
 use crate::timeline::Stated;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Detector: a sign that Windows or an installer waits for a restart.
 pub const PENDING: &str = "restart_pending";
@@ -138,7 +139,11 @@ pub struct Pending {
 /// The section of the report.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Restarts {
+    /// With several devices what holds for all of them ([`overall`]).
     pub pending: Pending,
+    /// What each device says, by its number.
+    #[serde(skip)]
+    pub each: Vec<(u32, Pending)>,
     /// The starts of Windows in the System log, the newest ones in the order of
     /// time.
     pub list: Vec<list::Restart>,
@@ -147,7 +152,10 @@ pub struct Restarts {
 }
 
 /// The facts file of one package of norn-collect.
+#[derive(Clone)]
 pub struct Facts {
+    /// The device of the package.
+    pub device: u32,
     /// Folder of the package.
     pub root: String,
     /// Path and text; none if the package has no such file.
@@ -257,8 +265,80 @@ pub fn pending(packages: &[Facts], stated: &[Stated]) -> Pending {
     }
 }
 
-/// The finding for a restart that is pending, or for a weak sign of it.
-pub fn pending_hit(rules: &[Rule], p: &Pending, hits: &mut Vec<Hit>) {
+/// The state of each device with a package of norn-collect; at least one entry.
+pub fn pending_of_each(packages: &[Facts], stated: &[Stated]) -> Vec<(u32, Pending)> {
+    let mut by_device: BTreeMap<u32, Vec<Facts>> = BTreeMap::new();
+    for p in packages {
+        by_device.entry(p.device).or_default().push(p.clone());
+    }
+    if by_device.is_empty() {
+        by_device.insert(0, Vec::new());
+    }
+    let each = by_device.into_iter();
+    each.map(|(device, own)| (device, pending(&own, stated)))
+        .collect()
+}
+
+/// One state for the head of the section. `names`: of all devices, empty if there is
+/// only one. One device that waits for a restart decides it, whatever the others say;
+/// the text names every device that has a sign and counts the others.
+fn overall(each: &[(u32, Pending)], names: &[String]) -> Pending {
+    let rank = |s: State| match s {
+        State::Yes => 0,
+        State::Weak => 1,
+        State::Unknown => 2,
+        State::NoSign => 3,
+    };
+    let mut list: Vec<&(u32, Pending)> = each.iter().collect();
+    list.sort_by_key(|x| rank(x.1.state));
+    let Some((_, first)) = list.first() else {
+        return Pending::default();
+    };
+    let mut out = first.clone();
+    if names.len() < 2 {
+        return out;
+    }
+    let of = |s: State| list.iter().filter(move |x| x.1.state == s);
+    let signs = of(State::Yes).chain(of(State::Weak));
+    let named = |(d, p): &(u32, Pending)| {
+        let name = names.get(*d as usize).map_or("", String::as_str);
+        format!("{name}: {}", p.text)
+    };
+    let mut text: Vec<String> = signs.map(|x| named(x)).collect();
+    let none = of(State::NoSign).count();
+    let unknown = names.len() - none - text.len();
+    let count = |n: usize| {
+        if n == 1 {
+            "1 device".into()
+        } else {
+            format!("{n} devices")
+        }
+    };
+    if none > 0 {
+        text.push(format!("No sign was set on {}.", count(none)));
+    }
+    if unknown > 0 {
+        text.push(format!(
+            "The package of {} does not say it.",
+            count(unknown)
+        ));
+        if rank(out.state) > rank(State::Unknown) {
+            out.state = State::Unknown;
+        }
+    }
+    out.text = text.join(" ");
+    out
+}
+
+/// The finding for a restart that is pending, or for a weak sign of it. One for each
+/// device.
+pub fn pending_hits(rules: &[Rule], each: &[(u32, Pending)], hits: &mut Vec<Hit>) {
+    for (device, p) in each {
+        pending_hit(rules, *device, p, hits);
+    }
+}
+
+fn pending_hit(rules: &[Rule], device: u32, p: &Pending, hits: &mut Vec<Hit>) {
     let detector = match p.state {
         State::Yes => PENDING,
         State::Weak => FILE_RENAMES,
@@ -268,21 +348,26 @@ pub fn pending_hit(rules: &[Rule], p: &Pending, hits: &mut Vec<Hit>) {
     if let Some(rule) = rules.iter().position(of) {
         let mut h = Hit::new(rule, None, Vec::new(), 1);
         h.note = p.text.clone();
+        h.device = Some(device);
         hits.push(h);
     }
 }
 
-/// The section as the report shows it. `time`: the time of an entry, `m` masks a
-/// text, `path` a path.
+/// The section as the report shows it. `names`: of the devices, as it shows them;
+/// `time`: the time of an entry, `m` masks a text, `path` a path.
 pub fn for_report(
     r: &Restarts,
+    names: &[String],
     events: &[Event],
     time: &dyn Fn(usize) -> Option<String>,
     m: &dyn Fn(&str) -> String,
     path: &dyn Fn(&str) -> String,
 ) -> Restarts {
     let mut r = r.clone();
-    r.pending.text = m(&r.pending.text);
+    for (_, p) in r.each.iter_mut() {
+        p.text = m(&p.text);
+    }
+    r.pending = overall(&r.each, names);
     r.pending.file = r.pending.file.as_deref().map(path);
     for s in r.pending.signs.iter_mut() {
         (s.id, s.text) = (m(&s.id), m(&s.text));
@@ -311,6 +396,7 @@ mod tests {
     fn facts(root: &str, pending: Value) -> Facts {
         let text = json!({"reboot": {"uptime_hours": 5.0, "pending": pending}}).to_string();
         Facts {
+            device: 0,
             root: root.into(),
             file: Some((format!("{root}system.json"), text)),
         }
@@ -358,6 +444,7 @@ mod tests {
     fn a_missing_value_is_unknown() {
         assert_eq!(pending(&[], &[]).state, State::Unknown);
         let none = Facts {
+            device: 0,
             root: String::new(),
             file: None,
         };
@@ -379,6 +466,7 @@ mod tests {
         }
         for text in ["", "{", "[1]", r#"{"reboot": 5}"#] {
             let f = Facts {
+                device: 0,
                 root: String::new(),
                 file: Some(("system.json".into(), text.into())),
             };
@@ -429,6 +517,7 @@ mod tests {
         assert_eq!(of(&[no(), yes()], &at(21, 20)), State::Yes);
         // the newest says nothing: the older one is no answer
         let silent = Facts {
+            device: 0,
             root: "b/".into(),
             file: None,
         };

@@ -364,6 +364,21 @@
   user on two devices could make one finding, and the sign-ins, the starts of Windows
   and the network of one device decided what counted on another. Each device has its own
   windows now, and a finding for each.
+- **Questions that one device answered for all of them** (#148):
+  - *Which source the report follows* gives an answer for each device
+    (`questions[].answers[].device` in JSON). An app that is missing on one and
+    installed on another was one question, and the newer result won.
+  - *Restart pending* took the newest package, so its "no sign" hid the device that
+    waits. One that waits decides the state now, the text names each device with a
+    sign, and each has its finding.
+  - Only the last output of `dsregcmd` was judged; now it is the last one of each
+    device. An output made as the computer account excuses only its own device.
+  - `--last-run` starts at the last start of the agent of each device.
+  - A time in the future, and a jump of the clock the System log rules out, are
+    measured by the event logs of the same device.
+  - The network settings a finding names are those of its device.
+
+  A finding without entries names its device (`findings[].device` in JSON).
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

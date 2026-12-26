@@ -134,6 +134,11 @@ needs a reason in its pull request.
      scripts and stored results of that device; only the name of a policy counts for
      all. A rule with `together` has its windows for each device and user, and what was
      there at a time (sign-ins, network, starts of Windows) is asked of that device.
+     The same goes for what the package says as a whole: the questions of
+     `questions.rs`, a pending restart, dsregcmd, `--last-run`, the network settings
+     behind a finding and what counts as a time in the future. A finding without
+     entries carries the number of its device (`Hit::device`), so that two devices
+     with the same one have two.
    - The list of apps and scripts has an entry for each device (`of_each_device`), not
      one with several outcomes. An entry is a whole: outcome, standing, attempts,
      account and last exit code belong together, and everything that lists or counts
@@ -554,7 +559,9 @@ Graph resource `deviceHealthScript` (beta,
 `restarts.rs` answers what a package says about restarts of the device.
 
 - **Pending** comes from `reboot.pending` in the `system.json` of norn-collect,
-  of the newest package if there are several. The names of the signs are in
+  of the newest package of a device if there are several. With several devices the
+  head has one state: "yes" if one of them waits, else a weak sign, else "unknown" if
+  the package of one does not say it. The names of the signs are in
   `SIGNS`; a sign that is set and not in the list counts as a strong one. The state
   is "no sign" only if both marks of Windows itself (servicing and Windows Update)
   are in the file as false and no sign is null: norn-collect writes null for a sign

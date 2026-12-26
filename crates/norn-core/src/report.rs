@@ -618,6 +618,8 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             s.to_string()
         }
     };
+    let devices = a.devices.labels(&m, &mp);
+    let device = |n: u32| devices.get(n as usize).cloned().unwrap_or_default();
     // logical source names come from file names
     let ms = |s: &str| {
         if masked {
@@ -708,6 +710,12 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             true => r.def.reason.clone(),
             false => crate::later::finish(&m(&h.note)),
         };
+        let on = h.device.map(device).unwrap_or_default();
+        if !on.is_empty() {
+            assessment = format!("On {on}: {assessment}")
+                .trim_end_matches([':', ' '])
+                .into();
+        }
         if let Some(x) = &uncertain_order {
             let blank = if assessment.is_empty() { "" } else { " " };
             assessment.push_str(&format!("{blank}{}", x.text));
@@ -727,6 +735,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             advice: crate::advice::build(a, at, masked),
             refs: r.def.refs.clone(),
             subject: h.subject.as_ref().map(|s| m(&a.subject_label(s))),
+            device: on,
             count: h.count,
             first: ev_idx.first().and_then(|i| fmt_time(a, *i)),
             last: ev_idx
@@ -778,8 +787,6 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
         }
     }
 
-    let devices = a.devices.labels(&m, &mp);
-    let device = |n: u32| devices.get(n as usize).cloned().unwrap_or_default();
     let flows: Vec<Flow> = a
         .flows
         .iter()
@@ -1211,8 +1218,15 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .map(|(k, n, f, l, ex)| (k, n, f, l, crate::model::cut(&m(&ex), 300)))
             .collect(),
         contradictions: crate::contradict::report(a, masked),
-        questions: crate::questions::report(a, masked),
-        restarts: crate::restarts::for_report(&a.restarts, &a.events, &|i| fmt_time(a, i), &m, &mp),
+        questions: crate::questions::report(a, &devices, masked),
+        restarts: crate::restarts::for_report(
+            &a.restarts,
+            &devices,
+            &a.events,
+            &|i| fmt_time(a, i),
+            &m,
+            &mp,
+        ),
         windows: crate::handoff::blocker_windows(a, 15, 80, masked, &m),
     };
     let wrong = crate::check::gaps(&report);

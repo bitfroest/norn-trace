@@ -158,6 +158,8 @@ pub struct Answer {
     pub subject: Subject,
     /// Whom it holds for, "" for the device or where the package does not say it.
     pub user: String,
+    /// Set by [`answers`].
+    pub device: u32,
     /// The last result of each source that has one, best source first.
     pub claims: Vec<Claim>,
     /// None: the times cannot be compared.
@@ -264,6 +266,7 @@ fn judge(question: usize, subject: Subject, user: String, mut claims: Vec<Claim>
         question,
         subject,
         user,
+        device: 0,
         claims,
         yes: lead.map(|c| c.yes),
         contradictions: Vec::new(),

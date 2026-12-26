@@ -372,3 +372,175 @@ fn a_stored_result_and_a_cached_script_stay_with_their_device() {
     let two = unmasked(&[log(), vec![(script, "exit 0".to_string())]]);
     assert_eq!(has(&two), [(false, 1), (true, 0)]);
 }
+
+// ---- what else was asked of all devices together
+
+/// A package of norn-collect: the host, whether Windows waits for a restart, and when
+/// it was made.
+fn collected(host: &str, waits: bool, at: &str) -> Files {
+    let pending = json!({ "cbs_reboot_pending": waits, "wu_reboot_required": false,
+        "computer_rename": false, "pending_file_rename": false });
+    let more = json!({ "device": { "hostname": host },
+        "reboot": { "uptime_hours": 5.0, "pending": pending } });
+    system(more, at)
+}
+
+#[test]
+fn a_device_waits_for_a_restart_whatever_a_newer_package_of_another_says() {
+    let old = |host| collected(host, true, "2026-12-20 15:00:00 +00:00");
+    let new = |host| collected(host, false, "2026-12-20 16:00:00 +00:00");
+    let of = |inputs: &[Files]| {
+        let r = unmasked(inputs);
+        let own = |f: &&crate::model::Finding| f.rule_id == "RESTART-PENDING";
+        let texts = r.findings.iter().filter(own).map(|f| f.assessment.clone());
+        let p = r.restarts.pending;
+        (p.state.as_str(), p.text, texts.collect::<Vec<_>>())
+    };
+    // the newer package of the same device says that it is over
+    let (state, _, found) = of(&[old("PC-1"), new("PC-1")]);
+    assert_eq!((state, found.len()), ("no sign", 0));
+    for inputs in [[old("PC-1"), new("PC-2")], [new("PC-2"), old("PC-1")]] {
+        let (state, text, found) = of(&inputs);
+        assert_eq!(state, "yes");
+        assert!(
+            text.starts_with("PC-1: A restart was pending at "),
+            "{text}"
+        );
+        assert!(text.ends_with(" No sign was set on 1 device."), "{text}");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("On PC-1: A restart was"), "{found:?}");
+    }
+    let (_, _, found) = of(&[old("PC-1"), old("PC-2")]);
+    assert_eq!(found.len(), 2);
+    // a device nobody collected facts of is no all-clear
+    let (state, text, _) = of(&[new("PC-1"), vec![(LOG, good(20, 10))]]);
+    assert_eq!(state, "unknown");
+    assert!(
+        text.ends_with(" The package of 1 device does not say it."),
+        "{text}"
+    );
+    // the name is masked
+    let r = read(&[old("PC-1"), new("PC-2")]);
+    let text = r["restarts"]["pending"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("<host-") && !text.contains("PC-1"),
+        "{text}"
+    );
+}
+
+/// Device and answer of every answer to the question.
+fn answers(r: &Value, id: &str) -> Vec<Vec<String>> {
+    let q = list(r, "questions").iter().find(|q| q["id"] == id);
+    fields(q.unwrap(), "answers", &["device", "answer", "disputed"])
+}
+
+#[test]
+fn each_device_answers_for_itself() {
+    let [one, two] = both((LOG, failed(20, 10)), (IME, good(20, 12)));
+    assert_eq!(answers(&one, "app-installed"), [["null", "yes", "false"]]);
+    let want = [["d0.zip", "no", "false"], ["d1.zip", "yes", "false"]];
+    assert_eq!(answers(&two, "app-installed"), want);
+    let q = list(&two, "questions")
+        .iter()
+        .find(|q| q["id"] == "app-installed");
+    let text = q.unwrap()["answers"][0]["text"].as_str().unwrap();
+    assert!(text.contains(", on d0.zip – "), "{text}");
+}
+
+#[test]
+fn a_token_on_one_device_is_none_on_another() {
+    let of = |prt: &str| {
+        let text = format!("\r\n| Device State |\r\n\r\n             AzureAdJoined : YES\r\n| SSO State |\r\n                AzureAdPrt : {prt}\r\n    Executing Account Name : CONTOSO\\kim\r\n");
+        vec![("dsregcmd.txt", text)]
+    };
+    for (inputs, no) in [
+        ([of("YES"), of("NO")], "d1.zip"),
+        ([of("NO"), of("YES")], "d0.zip"),
+    ] {
+        let mut got = answers(&read(&inputs), "user-signed-in");
+        got.sort_by(|a, b| a[1].cmp(&b[1]));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0], [no, "no", "false"]);
+    }
+}
+
+/// An output of dsregcmd that ran as this account.
+fn dsreg(joined: &str, prt: &str, who: &str) -> Files {
+    let text = format!("\r\n| Device State |\r\n\r\n             AzureAdJoined : {joined}\r\n| Tenant Details |\r\n                 MdmUrl : https://contoso.example\r\n| SSO State |\r\n                AzureAdPrt : {prt}\r\n    Executing Account Name : {who}\r\n");
+    vec![("dsregcmd.txt", text)]
+}
+/// Severity and assessment of the findings of a rule.
+fn found(inputs: &[Files], rule: &str) -> Vec<Vec<String>> {
+    let mut l = fields(
+        &read(inputs),
+        "findings",
+        &["rule_id", "severity", "assessment"],
+    );
+    l.retain(|x| x[0] == rule);
+    l
+}
+
+#[test]
+fn every_device_is_asked_whether_it_is_joined() {
+    let (yes, no) = (
+        || dsreg("YES", "YES", "CONTOSO\\kim"),
+        || dsreg("NO", "YES", "CONTOSO\\kim"),
+    );
+    let rule = "DSREG-NOT-JOINED";
+    assert_eq!(found(&[no()], rule)[0][2], "");
+    for (inputs, name) in [([yes(), no()], "On d1.zip"), ([no(), yes()], "On d0.zip")] {
+        let l = found(&inputs, rule);
+        assert_eq!(l.len(), 1, "{name}");
+        assert_eq!(l[0][2], name);
+    }
+    assert_eq!(found(&[no(), no()], rule).len(), 2);
+    // of one device the last output counts
+    let of = |files: Files| named("PC-1", files);
+    assert_eq!(found(&[of(no()), of(yes())], rule).len(), 0);
+}
+
+#[test]
+fn an_output_of_the_computer_account_excuses_no_other_device() {
+    let system = || dsreg("YES", "NO", "WORKGROUP\\PC-1$");
+    let user = || dsreg("YES", "NO", "CONTOSO\\kim");
+    let rule = "DSREG-NO-PRT";
+    assert_eq!(found(&[system()], rule)[0][1], "context");
+    for inputs in [[system(), user()], [user(), system()]] {
+        let l = found(&inputs, rule);
+        let severe = l.iter().filter(|x| x[1] != "context").count();
+        assert_eq!((l.len(), severe), (2, 1), "{l:?}");
+    }
+}
+
+#[test]
+fn a_proxy_of_another_device_is_no_setting_of_this_one() {
+    let says = |r: &Value| {
+        finding(r, "DOWNLOAD-TIMEOUT")["assessment"]
+            .to_string()
+            .contains("Network settings")
+    };
+    let [one, two] = both((LOG, timeout()), (IME, line(20, "10:05:00", PAC)));
+    assert_eq!((says(&one), says(&two)), (true, false));
+    let [one, two] = both((LOG, timeout()), (NETSH, DIRECT.into()));
+    assert_eq!((says(&one), says(&two)), (true, false));
+    // a package of the same device with the setting
+    let r = read(&[
+        named("PC-1", vec![(LOG, timeout())]),
+        named("PC-1", vec![(NETSH, DIRECT.into())]),
+    ]);
+    assert!(says(&r));
+}
+
+#[test]
+fn the_last_run_is_the_one_of_each_device() {
+    const START: &str = "[Win32App] Agent Started in OnStart";
+    let of = |day: u32| line(day, "08:00:00", START) + &failed(day, 10);
+    let inputs = [vec![(IME, of(10))], vec![(IME, of(20))]];
+    let r = crate::report::build(&analyse_with("", &inputs, true), false);
+    let flows: Vec<&str> = r.flows.iter().map(|f| f.device_name.as_str()).collect();
+    assert_eq!(flows.len(), 2, "{flows:?}");
+    // of one device the older run is left out
+    let one = [of(10) + &of(20)].map(|t| vec![(IME, t)]);
+    let r = crate::report::build(&analyse_with("", &one, true), false);
+    assert_eq!(r.flows[0].attempts.len(), 1);
+}
