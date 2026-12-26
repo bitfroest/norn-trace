@@ -373,6 +373,38 @@ const tests = {
     eq("Patch My PC", [...document.querySelectorAll("#pmpc-list tbody td:first-child")].map((c) => c.textContent), ["Reader · on <i>one</i>", "Reader"]);
     return bad;
   } },
+  "long addresses in an open remediation or flow break": { width: MIN_WIDTH, run: async () => {
+    const bad = [];
+    const long = "https://graph.example.com/beta/" + "deviceManagement-".repeat(12), script = "if ($true) {\n\n    Write-Output '" + long + "'  \n}";
+    const open = MOCK.cmds.open_paths;
+    MOCK.cmds.open_paths = async (a) => ({ ...(await open(a)),
+      remediations: [{ id: "22222222-aaaa", state: "script error", reason: long, versions: [], execution: { account: "system" }, runs: 1, history: [], run_list: [], events: [],
+        lookup: { permission: "P", query: long, facts: long, output: long }, detect_output: script, detect_error: long, errors: [long], registry: [["K", long]],
+        scripts: [{ role: "detection", version: "1", path: long, size: 1, sha256: "0a".repeat(32), head: script.split("\n") }] }],
+      flows: [{ id: "app", name: "Reader", kind: "win32", outcome: "Failed", last_exit_code: 1, relations: [{ kind: "supersedes", name: long, rule: "R" }], steps: [{ event: 0, time: "10:00", kind: "k", status: "s", detail: long }] }] });
+    await load("a.zip");
+    for (const v of ["remediations", "flows"]) {
+      await view(v);
+      for (const d of byId(v).querySelectorAll("details")) d.open = true;
+      for (const theme of ["light", "dark"]) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        for (const e of [byId(v), ...byId(v).querySelectorAll("*")]) {
+          if (e.scrollWidth > e.clientWidth && e.clientWidth) { bad.push(`${v}, ${theme}: ${e.tagName}.${e.className} is ${e.scrollWidth} px wide instead of ${e.clientWidth}`); break; }
+        }
+      }
+    }
+    // a break on the screen is none in the text
+    await view("remediations");
+    const pre = [...document.querySelectorAll("#rem-list pre")];
+    for (const [i, want] of [[0, long], [1, script]]) {
+      getSelection().selectAllChildren(pre[i]);
+      if (getSelection().toString() !== want) bad.push(`copied: ${JSON.stringify(getSelection().toString())} instead of ${JSON.stringify(want)}`);
+    }
+    getSelection().removeAllRanges();
+    document.documentElement.classList.remove("dark");
+    MOCK.cmds.open_paths = open;
+    return bad;
+  } },
   "one file dialog at a time, the window goes on": { run: async () => {
     const bad = [];
     const eq = (what, got, want) => { if (got !== want) bad.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };

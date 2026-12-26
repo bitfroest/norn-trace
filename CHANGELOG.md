@@ -535,6 +535,9 @@
   another one says so next to its outcome (reports and window, JSON:
   `still_failed` per flow), and the key events do not pair the two.
 - Failed actions in German MSI logs ("Rückgabewert 3") are found (#115).
+- Long addresses, paths and script lines in an open remediation break in a narrow window.
+  The whole view had to be scrolled sideways before. Copied text has no additional
+  line breaks.
 
 ## [0.8.0] - 2026-12-24
 
