@@ -20,5 +20,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy -j 2 --workspace --all-targets --locked -- -D warnings
+      # One job: norn-core and its tests are built next to each other otherwise and
+      # need 2.5 GB instead of 1.6 GB. The runner has 3.4 GB and no swap.
       - name: test
-        run: cargo test -j 2 --workspace --locked
+        run: cargo test -j 1 --workspace --locked
