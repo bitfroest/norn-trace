@@ -531,3 +531,57 @@ fn an_entry_of_another_device_is_not_of_the_same_installation() {
     let list = of(&[vec![(LOG, own)], other]);
     assert_eq!(with(&list, "It says").unwrap().0, ANSWERED);
 }
+
+#[test]
+fn an_answer_for_one_of_two_installations_leaves_the_step() {
+    let rule = "- { id: T-ASK, severity: warning, title: T, cause: C, fix: [{ step: Do it, effort: low, risk: none }, { step: Ask, effort: low, risk: none, answered_by: { regex: 'ANSWER', says: It says, tests: { answers: ['ANSWER'] } } }], match: { source: appworkload, regex: 'lpExitCode 1603' }, tests: { match: ['lpExitCode 1603'] } }";
+    let of = |second: &[&str]| {
+        let log = run(APP, 20, 10, &["ANSWER"]) + &run(APP, 20, 14, second);
+        rows(&json_of(&analyse(rule, &[vec![(LOG, log)]])), "T-ASK")
+    };
+    asked(
+        &of(&[]),
+        "Ask",
+        "The package says it only for 1 of 2 cases.",
+    );
+    assert_eq!(with(&of(&["ANSWER"]), "It says").unwrap().0, ANSWERED);
+}
+
+#[test]
+fn which_proxy_is_used_is_asked_only_if_one_of_the_two_is_missing() {
+    let list = |netsh: &str, enabled: u8| {
+        let me = json!({"process_user": "CONTOSO\\erika", "console_user": "CONTOSO\\erika"});
+        let mut files = user(json!({"ProxyEnable": enabled, "ProxyServer": SERVER}), me);
+        files.push((NETSH, netsh.into()));
+        of(files)
+    };
+    assert!(with(&list(DIRECT, 1), WHICH).is_some());
+    // WinHTTP has a proxy as well
+    let both = list(PROXY, 1);
+    assert!(with(&both, WHICH).is_none());
+    assert!(with(&both, "WinHTTP has the proxy ").is_some());
+    // the user has none either
+    let none = list(DIRECT, 0);
+    assert!(with(&none, WHICH).is_none());
+    assert!(with(&none, "The user has no proxy server").is_some());
+}
+
+#[test]
+fn the_place_of_an_answer_is_masked() {
+    let mut files = system(json!({}), "2026-12-20 11:00:00 +00:00");
+    let log = "Logs/Other/PC-4711-agent.log";
+    files.push((LOG, timeout()));
+    files.push((log, format!("2026-12-20T10:05:00Z ERROR {PAC}\r\n")));
+    let a = analyse("", &[files]);
+    let answer = |masked: bool| {
+        let r = crate::report::build(&a, masked);
+        let f = (r.findings.iter()).find(|f| f.rule_id == "DOWNLOAD-TIMEOUT");
+        f.unwrap().advice.answered[0].answer.clone()
+    };
+    assert!(
+        answer(false).contains("PC-4711-agent.log:1"),
+        "{}",
+        answer(false)
+    );
+    assert!(!answer(true).contains("4711"), "{}", answer(true));
+}
