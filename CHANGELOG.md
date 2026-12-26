@@ -350,6 +350,10 @@
   its host name, else by another name of the device, else by its package. The same `id`
   can therefore stand in `flows` more than once, and the head counts each entry. With
   one device nothing changes and the field is not there.
+- **A stored state is compared with the logs of its own device** (#148). The error the
+  registry of one device keeps contradicted the attempts of the same app on another,
+  or stood at them as their result. The tables of the stored states name the device
+  where there are several (`apps[].device` in JSON).
 - A restart during an installation names the line of that restart (#51). Where another
   entry had the very same time, that one could stand in the evidence.
 - **Packages with many attempts of one app are analysed much faster** (#47): for each

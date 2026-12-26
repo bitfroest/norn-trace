@@ -1122,6 +1122,7 @@ pub fn build(a: &Analysis, masked: bool) -> Report {
             .apps
             .iter()
             .map(|x| crate::state::AppState {
+                device_name: device(x.device),
                 key: mp(&x.key),
                 file: mp(&x.file),
                 name: m(&x.name),

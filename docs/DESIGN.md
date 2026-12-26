@@ -128,9 +128,10 @@ needs a reason in its pull request.
    - The same holds for everything that is put together by app, name, code or time:
      attempts and what cuts them off, successes that resolve or contradict a failure,
      `correlate`, `follows`, `needs`, `matters_with`, series of installations, MSI logs
-     and restarts. `Flow::on` gives an app as one device had it. Still over all
-     devices: stored results of the registry, the runs of remediations and the groups of
-     a rule with `together`.
+     and restarts. `Flow::on` gives an app as one device had it. The states and
+     results the registry stores belong to the device of their file and are compared
+     only with its logs. Still over all devices: the runs of remediations and the groups
+     of a rule with `together`.
    - The list of apps and scripts has an entry for each device (`of_each_device`), not
      one with several outcomes. An entry is a whole: outcome, standing, attempts,
      account and last exit code belong together, and everything that lists or counts

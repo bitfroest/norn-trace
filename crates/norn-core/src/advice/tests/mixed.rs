@@ -178,3 +178,70 @@ fn devices_that_would_be_called_the_same_get_their_package_too() {
         "{names:?}"
     );
 }
+
+// ---- states the registry stores
+
+const SESSION: &str = "[Win32App] ..................... Processing user session 1, userId: 00000000-0000-0000-0000-000000000000, userSID:  ..................... ";
+const REG: &str = "ime.reg";
+
+/// The registry of the agent: state and error code of the app for the device.
+fn stored(state: u32, code: &str) -> String {
+    format!("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\IntuneManagementExtension\\Win32Apps\\00000000-0000-0000-0000-000000000000\\{APP}_1\\EnforcementStateMessage]\r\n\"EnforcementStateMessage\"=\"{{\\\"EnforcementState\\\":{state},\\\"ErrorCode\\\":{code}}}\"\r\n")
+}
+fn in_session(hour: u32, log: fn(u32, u32) -> String) -> String {
+    line(20, &format!("{:02}:59:00", hour - 1), SESSION) + &log(20, hour)
+}
+fn differs(r: &Value) -> usize {
+    let what = |c: &&Value| c["what"] == "Stored state and log do not agree";
+    list(r, "contradictions").iter().filter(what).count()
+}
+
+#[test]
+fn a_stored_state_of_another_device_contradicts_no_attempt() {
+    let [one, two] = both((LOG, in_session(10, good)), (REG, stored(5000, "1603")));
+    assert_eq!((differs(&one), differs(&two)), (1, 0));
+    // it says nothing about the log either
+    assert_ne!(one["apps"][0]["log_state"], "");
+    assert_eq!(two["apps"][0]["log_state"], "");
+    assert_eq!(two["apps"][0]["device"], "d1.zip");
+    assert_eq!(one["apps"][0]["device"], Value::Null);
+}
+
+#[test]
+fn each_stored_state_is_compared_with_the_log_of_its_device() {
+    // on both devices log and registry agree, one of them failed
+    let a = || vec![(LOG, in_session(10, failed)), (REG, stored(5000, "1603"))];
+    let b = || vec![(LOG, in_session(12, good)), (REG, stored(1000, "0"))];
+    let of = ["attempt", "last_error", "device"];
+    for (inputs, first) in [([a(), b()], "d0.zip"), ([b(), a()], "d1.zip")] {
+        let r = read(&inputs);
+        assert_eq!(differs(&r), 0);
+        let other = if first == "d0.zip" {
+            "d1.zip"
+        } else {
+            "d0.zip"
+        };
+        let want = [["1 of 1", "0", other], ["1 of 1", "1603", first]];
+        assert_eq!(fields(&r, "apps", &of), want);
+        // the attempt shows the state of its own device
+        for f in list(&r, "flows") {
+            let failed = f["device"] == first;
+            let error = if failed { 1603 } else { 0 };
+            assert_eq!(f["attempts"][0]["stored"]["error"], error, "{f:#}");
+        }
+    }
+    // the registries the other way round
+    let a = vec![(LOG, in_session(10, failed)), (REG, stored(1000, "0"))];
+    let b = vec![(LOG, in_session(12, good)), (REG, stored(5000, "1603"))];
+    assert_eq!(differs(&read(&[a, b])), 2);
+}
+
+#[test]
+fn a_registry_of_the_same_device_in_another_package_counts() {
+    let log = || named("PC-1", vec![(LOG, in_session(10, good))]);
+    let reg = |host| named(host, vec![(REG, stored(5000, "1603"))]);
+    for inputs in [[log(), reg("PC-1")], [reg("PC-1"), log()]] {
+        assert_eq!(differs(&read(&inputs)), 1);
+    }
+    assert_eq!(differs(&read(&[log(), reg("PC-2")])), 0);
+}

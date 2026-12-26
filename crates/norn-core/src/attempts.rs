@@ -681,11 +681,13 @@ fn reports(a: &AppAttempt, x: &AppState) -> bool {
 }
 
 /// Connect the enforcement states of the registry with the attempts they
-/// report: the last one that fits. A state without one stays alone.
+/// report: the last one that fits, on the device of the state. A state without one
+/// stays alone.
 pub fn join_stored(flows: &mut [Flow], apps: &mut [AppState]) {
     for x in apps.iter_mut() {
         let id = crate::state::guid_key(&x.id);
-        let Some(f) = flows.iter_mut().find(|f| f.id == id) else {
+        let flow = flows.iter_mut().find(|f| f.id == id);
+        let Some(f) = flow.and_then(|f| f.on_mut(x.device)) else {
             continue;
         };
         let n = f.attempts.len();

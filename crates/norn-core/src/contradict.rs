@@ -50,6 +50,8 @@ pub struct Found {
     what: What,
     /// App or product.
     subject: Subject,
+    /// The device of both sides.
+    device: u32,
     sides: [Side; 2],
     /// How often the same is there; the sides are those of the last time.
     count: usize,
@@ -126,12 +128,13 @@ pub fn find(
     apps: &[AppState],
     hits: &[Hit],
 ) -> Vec<Found> {
-    let mut out: Vec<Found> = (flows.iter().filter_map(|f| exit_codes(events, f))).collect();
+    let each = flows.iter().flat_map(|f| f.on_each());
+    let mut out: Vec<Found> = each.filter_map(|f| exit_codes(events, f)).collect();
     out.extend(entries(rules, events, hits));
     let by_id: HashMap<&str, &Flow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
     out.extend(apps.iter().filter_map(|x| {
         let id = crate::state::guid_key(&x.id);
-        stored(by_id.get(id.as_str())?, x)
+        stored(by_id.get(id.as_str())?.on(x.device)?, x)
     }));
     out
 }
@@ -197,6 +200,7 @@ fn exit_codes(events: &[Event], f: &Flow) -> Option<Found> {
     Some(Found {
         what: What::ExitCodes,
         subject: Subject::App(f.id.clone()),
+        device: f.device,
         sides: [
             side("the log of the package says", package),
             side("the agent says", agent),
@@ -270,6 +274,7 @@ fn entries(rules: &[Rule], events: &[Event], hits: &[Hit]) -> Vec<Found> {
                     out.push(Found {
                         what: What::Entries,
                         subject: Subject::Named(k.1),
+                        device: k.0,
                         sides,
                         count: 1,
                         rule: Some(rule),
@@ -312,6 +317,7 @@ fn stored(f: &Flow, x: &AppState) -> Option<Found> {
     Some(Found {
         what: What::Stored,
         subject: Subject::App(f.id.clone()),
+        device: f.device,
         sides: [
             Side {
                 says,
@@ -415,8 +421,11 @@ pub fn report(a: &Analysis, masked: bool) -> Vec<Contradiction> {
     };
     (a.contradictions.iter().enumerate())
         .map(|(n, c)| {
-            let app =
-                |h: &Hit| matches!(&c.subject, Subject::App(id) if h.subject.as_ref() == Some(id));
+            let here = |h: &Hit| {
+                let on = |&i: &usize| a.events.get(i).is_some_and(|e| e.device == c.device);
+                h.events.is_empty() || h.events.iter().any(on)
+            };
+            let app = |h: &Hit| matches!(&c.subject, Subject::App(id) if h.subject.as_ref() == Some(id) && here(h));
             let failure = match c.sides[1].at {
                 At::Event(i) => i,
                 At::Registry(..) => usize::MAX,

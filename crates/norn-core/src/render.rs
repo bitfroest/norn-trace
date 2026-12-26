@@ -1195,7 +1195,7 @@ fn md_state(o: &mut String, r: &Report) {
                 a.kind,
                 md_code(&a.id),
                 md_text(&a.name),
-                md_text(&a.context),
+                md_text(&app_for(a)),
                 md_text(&a.version),
                 app_status(a),
                 md_text(&app_error(a)),
@@ -1512,7 +1512,7 @@ fn html_apps(o: &mut String, r: &Report) {
             "<tr><td>{}<div class=\"muted mono\">{}</div></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             esc(if a.name.is_empty() { "(name not in the logs)" } else { &a.name }),
             esc(&a.id),
-            esc(&a.context),
+            esc(&app_for(a)),
             esc(&a.version),
             esc(&app_status(a)),
             esc(&app_error(a)),
@@ -1848,6 +1848,12 @@ fn md_attempts(o: &mut String, r: &Report) {
         }
     }
     let _ = writeln!(o);
+}
+
+/// Who a stored state is for: the user, and the device where there are several.
+fn app_for(a: &crate::state::AppState) -> String {
+    let text = a.context.clone() + &on_device(&a.device_name);
+    text.trim_start_matches(" · ").into()
 }
 
 /// The stored state names the attempt it reports.
