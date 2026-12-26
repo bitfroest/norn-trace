@@ -511,7 +511,9 @@ observed, never why: no wording of it names a cause, and it changes no finding.
   because every step is something a rule reports. So that nobody reads the
   attempts as failed, the first line of such a chain says that they succeeded, and it
   stands behind all chains that fail, however many attempts it has.
-- **Not compared** (`not_compared`): an attempt whose state is unknown, whose log begins
+- **Not compared** (`not_compared`): an attempt that only the log of the package shows and
+  not the one of the agent (nobody says for whom it was and which revision; in packages
+  whose agent log is short these are nearly all), one whose state is unknown, whose log begins
   with it or ends with it (unless it has the detection before or after, the first and the
   last stage; each file counts for itself, because another log of the agent or a rotated
   one does not say what is missing in this one), that overlaps with another one of the app, whose user is not named although
