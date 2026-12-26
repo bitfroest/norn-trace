@@ -2657,10 +2657,15 @@ fn link_rules(html: &str) -> String {
 
 fn html_finding(o: &mut String, r: &Report, f: &Finding) {
     let sev = f.severity.as_str();
+    // a page has each anchor once: the first finding of the rule
+    let first = r.findings.iter().find(|x| x.rule_id == f.rule_id);
+    let anchor = match first.is_some_and(|x| std::ptr::eq(x, f)) {
+        true => format!(" id=\"f-{}\"", esc(&f.rule_id)),
+        false => String::new(),
+    };
     let _ = write!(
         o,
-        "<div class=\"card {sev}\" data-sev=\"{sev}\" id=\"f-{}\"><h3><span class=\"sev {sev}\">{}</span>{}{}</h3>",
-        esc(&f.rule_id),
+        "<div class=\"card {sev}\" data-sev=\"{sev}\"{anchor}><h3><span class=\"sev {sev}\">{}</span>{}{}</h3>",
         f.severity.label(),
         esc(&f.title),
         f.subject.as_ref().map(|s| format!(" – {}", esc(s))).unwrap_or_default()
